@@ -2768,10 +2768,11 @@ fn is_consult_card_preview_toggle(
         });
 
     // Anchor 2: Selected preview `tile` directly above (or merged with `icon`) `カスタマイズ確認`,
-    // with shelf/deck tiles or bottom `相談` / picker controls strictly below it.
+    // anchored either by shelf/deck tiles or bottom `相談` / picker controls strictly below it,
+    // OR (when a non-modal reward/reveal overlay obscures the lower half of `相談`) by the
+    // top-left `相談` header directly above that same preview `tile` in the same column.
     let iw_bounded = if max_abs <= 1.5 { iw <= 0.30 } else { iw <= 324.0 };
-    let anchored_under_preview_tile = has_lower_control
-        && iw_bounded
+    let anchored_under_preview_tile = iw_bounded
         && norm_items.iter().any(|other| {
             if other.kind != "tile" {
                 return false;
@@ -2779,14 +2780,34 @@ fn is_consult_card_preview_toggle(
             let Some(tb @ [_, ty, tw, th]) = other.box_xywh else {
                 return false;
             };
-            tw > 0.0
+            if !(tw > 0.0
                 && th > 0.0
                 && horiz_overlap_ratio(ib, tb) >= 0.5
                 && iw <= tw * 1.5
                 && ibot > ty + th
                 && ibot <= ty + th * 2.5
                 && (iy >= ty + th * 0.85
-                    || (it.kind == "icon" && iy >= ty && iy <= ty + th))
+                    || (it.kind == "icon" && iy >= ty && iy <= ty + th)))
+            {
+                return false;
+            }
+            if has_lower_control {
+                return true;
+            }
+            in_consult_shop
+                && !has_cancel
+                && no_dialogs
+                && matches!(it.kind, "button" | "text")
+                && norm_items.iter().any(|hdr| {
+                    hdr.norm_text == "相談"
+                        && hdr.box_xywh.is_some_and(|hb @ [_, hy, hw, hh]| {
+                            hw > 0.0
+                                && hh > 0.0
+                                && horiz_overlap_ratio(tb, hb) >= 0.5
+                                && ty > hy + hh * 0.5
+                                && ty - (hy + hh) <= th * 1.5
+                        })
+                })
         });
 
     // Anchor 3: Aligned with top-left `相談` header column above and `交換する`/`リフレッシュ`

@@ -3999,3 +3999,105 @@ fn caution_pass_word_allows_katakana_compounds_and_blocks_real_passes() {
         assert_eq!(dec.decision, "block");
     }
 }
+
+#[test]
+fn consult_reward_overlay_with_background_customize_preview_allows_reveal_and_blocks_real_modals() {
+    // Live Run #20 W17 (`20261227-234228-初-legend-葛城リーリヤ_Agitato_` step 236):
+    // `popup_reward` P-drink acquisition reveal overlaid on `相談` hides the lower shelf tiles
+    // and `交換する`/`リフレッシュ`, leaving the top-left `相談` header -> `祝福` preview tile
+    // -> `カスタマイズ確認` preview toggle visible in the background.
+    let base_scene = vec![
+        SceneItem::with_box("button", "相談", [0.0444, 0.0187, 0.2222, 0.0917]).with_state("secondary"),
+        SceneItem::with_box("button", "審查基準 950", [0.7333, 0.0187, 0.2222, 0.0917]).with_state("secondary"),
+        SceneItem::with_box("icon", "SALE", [0.1352, 0.5552, 0.0796, 0.0771]),
+        SceneItem::with_box("button", "0", [0.0833, 0.6271, 0.1907, 0.026]).with_state("dim"),
+        SceneItem::with_box("button", "初星黑酢", [0.1056, 0.6594, 0.7889, 0.0448]).with_state("primary"),
+        SceneItem::with_box("text", "45/45", [0.45, 0.0385, 0.15, 0.0312]),
+        SceneItem::with_box("text", "290", [0.5093, 0.0719, 0.1, 0.0312]),
+        SceneItem::with_box("text", "祝福+", [0.2796, 0.1354, 0.1204, 0.0302]),
+        SceneItem::with_box("text", "カスタマイズ確認", [0.0741, 0.2667, 0.1944, 0.024]),
+        SceneItem::with_box("text", "レッスン中1回", [0.2852, 0.2573, 0.2278, 0.0271]),
+        SceneItem::with_box("text", "山札か捨札にあるスキルカードを選択し、手札に", [0.1148, 0.7125, 0.7426, 0.024]),
+        SceneItem::with_box("text", "終了", [0.887, 0.8302, 0.0926, 0.0354]),
+        SceneItem::with_box("tile", "祝福", [0.0667, 0.1385, 0.2056, 0.1146]).with_tile_class("card"),
+    ];
+
+    let scale_shift = |items: &[SceneItem], sx: f32, sy: f32, dy: f32| -> Vec<SceneItem> {
+        items
+            .iter()
+            .map(|it| {
+                let mut c = it.clone();
+                if let Some([x, y, w, h]) = c.box_xywh {
+                    c.box_xywh = Some([x * sx, (y + dy) * sy, w * sx, h * sy]);
+                }
+                c
+            })
+            .collect()
+    };
+
+    for (sx, sy, dy) in [(1.0, 1.0, 0.0), (540.0, 960.0, 0.0), (1080.0, 1920.0, 0.05)] {
+        let scene = scale_shift(&base_scene, sx, sy, dy);
+        let dec = check_tap(
+            &scene,
+            "初星黑酢",
+            "dismiss P-drink acquisition reveal (初星黒酢)",
+            GuardPolicy::strict(),
+        );
+        assert!(
+            dec.allowed,
+            "reward reveal over 相談 with background カスタマイズ確認 must allow at ({sx},{sy},{dy}), got {:?}",
+            dec.block_reason
+        );
+    }
+
+    // Fail-closed negative cases: real customization / purchase / cancel modals over `相談` MUST block.
+    let mut with_exec_confirm = base_scene.clone();
+    with_exec_confirm.push(SceneItem::with_box(
+        "text",
+        "カスタマイズ実行確認",
+        [0.10, 0.32, 0.80, 0.05],
+    ));
+    assert!(!check_tap(&with_exec_confirm, "実行する", "must block", GuardPolicy::strict()).allowed);
+    assert!(!check_tap(&with_exec_confirm, "初星黑酢", "must block", GuardPolicy::strict()).allowed);
+
+    let mut with_customize_dialog = base_scene.clone();
+    with_customize_dialog.push(SceneItem::with_box(
+        "dialog",
+        "カスタマイズ確認",
+        [0.05, 0.30, 0.90, 0.45],
+    ));
+    assert!(!check_tap(&with_customize_dialog, "初星黑酢", "must block", GuardPolicy::strict()).allowed);
+
+    let mut with_cancel_modal = base_scene.clone();
+    with_cancel_modal.push(SceneItem::with_box(
+        "button",
+        "キャンセル",
+        [0.12, 0.82, 0.34, 0.06],
+    ));
+    assert!(!check_tap(&with_cancel_modal, "初星黑酢", "must block", GuardPolicy::strict()).allowed);
+
+    let mut with_tokubetsu = base_scene.clone();
+    with_tokubetsu.push(SceneItem::with_box(
+        "button",
+        "特別指導",
+        [0.0444, 0.0187, 0.2222, 0.0917],
+    ));
+    assert!(!check_tap(&with_tokubetsu, "初星黑酢", "must block", GuardPolicy::strict()).allowed);
+
+    // Without the preview tile anchoring `カスタマイズ確認` under `相談`, fail closed.
+    let without_preview_tile: Vec<SceneItem> = base_scene
+        .iter()
+        .filter(|it| it.kind != "tile")
+        .cloned()
+        .collect();
+    assert!(!check_tap(&without_preview_tile, "初星黑酢", "must block without preview tile", GuardPolicy::strict()).allowed);
+
+    // Real `購入確認` dialog with confirm tap over `相談` remains guarded when dialog is present.
+    let mut with_unknown_dialog = base_scene.clone();
+    with_unknown_dialog.push(SceneItem::with_box(
+        "dialog",
+        "謎の確認",
+        [0.05, 0.30, 0.90, 0.45],
+    ));
+    assert!(!check_tap(&with_unknown_dialog, "決定", "must block unknown dialog", GuardPolicy::strict()).allowed);
+}

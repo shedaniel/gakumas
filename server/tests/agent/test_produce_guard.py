@@ -1278,3 +1278,86 @@ def test_w3_change_pick_customize_preview_pill_allows_and_real_training_modal_bl
     assert exc_info.value.category == "blind_confirm"
 
 
+def test_w17_consult_pdrink_reveal_overlay_allows_and_real_modals_block():
+    """Run #20 W17 (`20261227-234228-初-legend-葛城リーリヤ_Agitato_` step 236):
+    `popup_reward` P-drink acquisition reveal overlaid on `相談` obscures the lower shelf
+    tiles and `交換する`/`リフレッシュ`, leaving the top-left `相談` header -> `祝福` preview
+    tile -> `カスタマイズ確認` toggle visible in the background. Dismissing the reveal must be
+    allowed, while real `カスタマイズ実行確認` / `相談` confirm modals remain strictly blocked."""
+    guard = ProduceGuard()
+    elements = [
+        El(kind="button", box=(0.0444, 0.0187, 0.2222, 0.0917), text="相談", state="secondary"),
+        El(kind="button", box=(0.7333, 0.0187, 0.2222, 0.0917), text="審查基準 950", state="secondary"),
+        El(kind="icon", box=(0.1352, 0.5552, 0.0796, 0.0771), text="SALE"),
+        El(kind="button", box=(0.0833, 0.6271, 0.1907, 0.026), text="0", state="dim"),
+        El(kind="button", box=(0.1056, 0.6594, 0.7889, 0.0448), text="初星黑酢", state="primary"),
+        El(kind="text", box=(0.45, 0.0385, 0.15, 0.0312), text="45/45"),
+        El(kind="text", box=(0.5093, 0.0719, 0.1, 0.0312), text="290"),
+        El(kind="text", box=(0.2796, 0.1354, 0.1204, 0.0302), text="祝福+"),
+        El(kind="text", box=(0.0741, 0.2667, 0.1944, 0.024), text="カスタマイズ確認"),
+        El(kind="text", box=(0.2852, 0.2573, 0.2278, 0.0271), text="レッスン中1回"),
+        El(kind="text", box=(0.1148, 0.7125, 0.7426, 0.024), text="山札か捨札にあるスキルカードを選択し、手札に"),
+        El(kind="text", box=(0.887, 0.8302, 0.0926, 0.0354), text="終了"),
+        El(kind="tile", box=(0.0667, 0.1385, 0.2056, 0.1146), text="祝福", tile_class="card"),
+    ]
+    scene = View(elements, ts=6200.0)
+    res = guard.check_tap(scene, "初星黑酢", "dismiss P-drink acquisition reveal (初星黒酢)")
+    assert res["decision"] == "allow"
+    assert res["in_consult_shop"] is True
+
+    # Real `カスタマイズ実行確認` modal over `相談` MUST remain strictly blocked.
+    with pytest.raises(GuardBlocked) as exc_exec:
+        guard.check_tap(
+            View(
+                [
+                    *elements,
+                    El(kind="button", box=(0.037, 0.1417, 0.7685, 0.05), text="カスタマイズ実行確認", state="secondary"),
+                    El(kind="button", box=(0.52, 0.87, 0.35, 0.06), text="実行する", state="primary"),
+                ],
+                ts=6201.0,
+            ),
+            "実行する",
+            "unverified training confirm",
+        )
+    assert exc_exec.value.category == "blind_confirm"
+
+    # Real `カスタマイズ確認` dialog over `相談` MUST remain strictly blocked.
+    with pytest.raises(GuardBlocked) as exc_dlg:
+        guard.check_tap(
+            View(
+                [
+                    *elements,
+                    El(kind="dialog", box=(0.05, 0.30, 0.90, 0.45), text="カスタマイズ確認"),
+                ],
+                ts=6202.0,
+            ),
+            "初星黑酢",
+            "must block customize dialog",
+        )
+    assert exc_dlg.value.category == "blind_confirm"
+
+    # Modal with `キャンセル` over `相談` MUST remain strictly blocked.
+    with pytest.raises(GuardBlocked) as exc_cancel:
+        guard.check_tap(
+            View(
+                [
+                    *elements,
+                    El(kind="button", box=(0.12, 0.82, 0.34, 0.06), text="キャンセル", state="secondary"),
+                ],
+                ts=6203.0,
+            ),
+            "初星黑酢",
+            "must block cancel modal",
+        )
+    assert exc_cancel.value.category == "blind_confirm"
+
+    # Without the anchoring preview tile below `相談`, fail closed.
+    with pytest.raises(GuardBlocked) as exc_no_tile:
+        guard.check_tap(
+            View([e for e in elements if e.kind != "tile"], ts=6204.0),
+            "初星黑酢",
+            "must block unanchored customize toggle",
+        )
+    assert exc_no_tile.value.category == "blind_confirm"
+
+
