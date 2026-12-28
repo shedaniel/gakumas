@@ -1613,3 +1613,170 @@ def test_turn1_pile_picker_recovery_without_jsonl_or_config_and_fail_closed(tmp_
     with pytest.raises(Failed, match="not in snapshot pile"):
         asyncio.run(road._maybe_recover_open_pile_picker(r_fail, battle_spec, lib, budget=0.5))
     r_fail.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("drink_name,expected_what,objective,max_rollouts", [
+    ("初星黒酢", "tutor", "mean", road.EXAM_ROLLOUTS),
+    ("ほっと緑茶", "hold", "lesson", road.SEMIFAST_ROLLOUTS),
+])
+def test_pile_drink_start_and_decide_choice_evaluate_and_override_stale_root_forced(
+    drink_name, expected_what, objective, max_rollouts, monkeypatch, caplog,
+):
+    """Wave 61B: pile drinks with choice points must run `evaluate_choices()` and override stale root `forced`."""
+    m = road.Mirror(
+        ["表情の基本", "祝福", "ラブリーウインク", "ポーズの基本"],
+        [10.] * 6,
+        30,
+        road.load_cards(),
+        drinks=["初星水", drink_name],
+        is_lesson=(objective == "lesson"),
+    )
+    m.s.turn = 2
+    m.sync_hand(["表情の基本"])
+    a = sim.drink_action(1)
+    stale_key = sim.option_key(m.s, 3)   # ポーズの基本
+    best_key = sim.option_key(m.s, 1)    # 祝福
+    second_key = sim.option_key(m.s, 2)  # ラブリーウインク
+    assert stale_key != best_key
+
+    calls: list[dict] = []
+
+    def fake_evaluate_choices(s, action, budget=1.0, **kw):
+        calls.append({"action": action, "budget": budget, **kw})
+        return [
+            ((best_key,), 5200.0, 200, 5200.0),
+            ((second_key,), 4800.0, 150, 4800.0),
+            ((stale_key,), 4100.0, 40, 4100.0),
+        ]
+
+    monkeypatch.setattr(search, "evaluate_choices", fake_evaluate_choices)
+    stats = search.Stats({a: (4100.0, 8)})
+    stats.choices[a] = (stale_key,)
+    steps: list[str] = []
+
+    async def step(msg, kind="info"):
+        steps.append(msg)
+
+    r = SimpleNamespace(step=step)
+
+    async def run_flow():
+        # 1. Background `start_choice()` -> `decide_choice(..., job=job)` path.
+        job = road.start_choice(m, a, 2.0, None, objective, max_rollouts=max_rollouts)
+        assert job is not None
+        got1 = await road.decide_choice(
+            r, m, a, stats, 2.0, None, objective, job, max_rollouts=max_rollouts,
+        )
+        # 2. Direct `decide_choice(..., job=None)` path.
+        got2 = await road.decide_choice(
+            r, m, a, stats, 1.5, None, objective, None, max_rollouts=max_rollouts,
+        )
+        return got1, got2
+
+    with caplog.at_level("INFO", logger="gk.road"):
+        got1, got2 = asyncio.run(run_flow())
+
+    assert got1 == (best_key,)
+    assert got2 == (best_key,)
+    assert r.road_choice_rows == [(best_key,), (second_key,), (stale_key,)]
+    assert len(calls) == 2
+    assert calls[0] == {"action": a, "budget": 2.0, "target": None, "objective": objective, "max_rollouts": max_rollouts}
+    assert calls[1] == {"action": a, "budget": 1.5, "target": None, "objective": objective, "max_rollouts": max_rollouts}
+    assert steps[0].startswith(f"{expected_what}: 祝福 (")
+    info_msgs = [rec.getMessage() for rec in caplog.records if rec.levelname == "INFO"]
+    assert any(
+        f"drink:{drink_name} {expected_what} top-3:" in msg
+        and "#1 祝福=5200 (n=200)" in msg
+        and "#2 ラブリーウインク=4800 (n=150)" in msg
+        and "#3 ポーズの基本=4100 (n=40)" in msg
+        for msg in info_msgs
+    ), info_msgs
+
+
+def test_non_pile_drink_empty_choices_and_rest_short_circuit_without_evaluate_choices(monkeypatch):
+    """Wave 61B: non-pile drinks, pile drinks with no choice points, and REST skip `evaluate_choices()`."""
+    called = False
+
+    def boom(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("evaluate_choices should not be called")
+
+    monkeypatch.setattr(search, "evaluate_choices", boom)
+    m = road.Mirror(
+        ["表情の基本", "祝福", "ラブリーウインク", "ポーズの基本", "目線の基本", "ひと呼吸"],
+        [10.] * 6,
+        30,
+        road.load_cards(),
+        drinks=["初星水", "初星黒酢"],
+    )
+    m.s.turn = 2
+    # Fill hand to HAND_MAX (5) so `初星黒酢` (`hand_pick`) has no legal choice points.
+    m.sync_hand(["表情の基本", "祝福", "ラブリーウインク", "ポーズの基本", "目線の基本"])
+    assert len(m.s.hand) == 5
+
+    non_pile_a = sim.drink_action(0)
+    full_hand_pile_a = sim.drink_action(1)
+    assert not sim.choice_points(m.s, non_pile_a)
+    assert not sim.choice_points(m.s, full_hand_pile_a)
+
+    r = SimpleNamespace(step=AsyncMock())
+
+    async def check(action):
+        assert road.start_choice(m, action, 2.0, None, "mean", max_rollouts=road.EXAM_ROLLOUTS) is None
+        stats = search.Stats({action: (1000.0, 10)})
+        got = await road.decide_choice(r, m, action, stats, 2.0, None, "mean", None, max_rollouts=road.EXAM_ROLLOUTS)
+        assert got == ()
+        assert r.road_choice_rows == []
+
+    for act in (sim.REST, non_pile_a, full_hand_pile_a):
+        asyncio.run(check(act))
+
+    assert called is False
+    r.step.assert_not_awaited()
+
+
+def test_play_ranked_drink_honors_explicit_evaluated_forced_over_root_stats(monkeypatch):
+    """Wave 61B: `play_ranked_drink(..., forced=...)` passes evaluated choice to `use_drink()`."""
+    import numpy as np
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    m = road.Mirror(
+        ["表情の基本", "祝福", "ラブリーウインク", "ポーズの基本"],
+        [10.] * 6,
+        30,
+        road.load_cards(),
+        drinks=["初星水", "初星黒酢"],
+    )
+    m.s.turn = 2
+    m.sync_hand(["表情の基本"])
+    a = sim.drink_action(1)
+    stale_target = sim.option_key(m.s, 3)  # ポーズの基本
+    best_target = sim.option_key(m.s, 1)   # 祝福
+    stats = search.Stats({a: (4100.0, 8)})
+    stats.choices[a] = (stale_target,)
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    hud_before = dict(
+        turns_left=8, hand=[("表情の基本", 120.)], hp=30, score=0, genki=0,
+        type="vi", mult=10., select=False, skip=True, frame=frame,
+    )
+    now = time.time() + 10.0
+    toolbar_view = View([], now, size=(540, 960))
+    use_drink_mock = AsyncMock(return_value=True)
+    reconcile_mock = AsyncMock()
+    monkeypatch.setattr(road, "read_hud", AsyncMock(return_value=hud_before))
+    monkeypatch.setattr(road, "read_battle_drinks", lambda source, **kw: (
+        [] if isinstance(source, View) else [(0, "初星水", (80, 900)), (1, "初星黒酢", (160, 900))]
+    ))
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *_: True)
+    monkeypatch.setattr(road, "use_drink", use_drink_mock)
+    monkeypatch.setattr(road, "reconcile_drink", reconcile_mock)
+
+    r = SimpleNamespace(
+        service=SimpleNamespace(cfg=CONFIG),
+        _scene=AsyncMock(return_value=toolbar_view),
+    )
+    ok = asyncio.run(road.play_ranked_drink(r, m, a, stats, hud_before, [], None, forced=(best_target,)))
+    assert ok is True
+    assert use_drink_mock.await_args.kwargs["pile_target"] == best_target
+    assert [m.s.cards[i].name for i in m.s.hand] == ["表情の基本", "祝福"]

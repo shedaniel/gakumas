@@ -5314,10 +5314,12 @@ def start_choice(
 ) -> asyncio.Task | None:
     """decide_choice's race, started from the mirror before the play is tapped: the mirror does not change
     until the play has landed, so the race is the one decide_choice would run then, and it runs while the
-    taps land (~1.5–2.5 s) instead of after. None for SKIP."""
-    if a == sim.REST or sim.is_drink_action(a):
+    taps land (~1.5–2.5 s) instead of after. None for SKIP or any action without choice points."""
+    if a == sim.REST:
         return None
     pre = m.s.copy()
+    if not sim.choice_points(pre, a):
+        return None
     kw = {"max_rollouts": max_rollouts} if max_rollouts is not None else {}
     return asyncio.create_task(asyncio.to_thread(
         lambda: search.evaluate_choices(pre, a, budget, target=goal, objective=objective, **kw)))
@@ -5339,29 +5341,44 @@ async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float,
                         objective: str, job: asyncio.Task | None = None,
                         *, max_rollouts: int | None = None) -> tuple:
     """Before the mirror plays `a`: if the play meets a choice point with more than one answer (e.g. the P
-    item 「アクティブスキルカード使用時、手札を1枚まで選択し、山札の一番下に複製」), race every answer from the
-    pre-play state with `budget` seconds each (search.evaluate_choices) and log 「copy: X (values …)」. The
-    keys to force on the mirror (the play search's own best answer when there is nothing to race)."""
+    item 「アクティブスキルカード使用時、手札を1枚まで選択し、山札の一番下に複製」, or pile drinks), race
+    every answer from the pre-play state with `budget` seconds each (search.evaluate_choices) and log
+    「<what>: X (values …)」. The keys to force on the mirror (the play search's own best answer when there is
+    nothing to race)."""
     forced = getattr(stats, "choices", {}).get(a, ())
     r.road_choice_rows = []
-    if a == sim.REST or sim.is_drink_action(a):
+    if a == sim.REST:
         await settle_task(job, wait=True)
         return forced
     pre = m.s.copy()
+    if not sim.choice_points(pre, a):
+        await settle_task(job, wait=True)
+        return forced
     with clock(r).span("think"), clock(r).phase("choice"):
         if job is None:
             job = start_choice(m, a, budget, goal, objective, max_rollouts=max_rollouts)
-        rows = await job
+        rows = await job if job is not None else []
     if not rows:
         return forced
     r.road_choice_rows = [f for f, *_ in rows]  # best first: pick_choice's fallback when none cannot be answered
     pts = sim.choice_points(pre, a, rows[0][0])
-    what = {"copy_hand_bottom": "copy", "hold_pick": "hold", "hold_hand": "hold"}.get(pts[0][0] if pts else "", "choice")
+    what = {
+        "copy_hand_bottom": "copy",
+        "hold_pick": "hold",
+        "hold_hand": "hold",
+        "hand_pick": "tutor",
+    }.get(pts[0][0] if pts else "", "choice")
     def fmt_val(m_val: float, v: float) -> str:
         if objective == "target":
             return f"{m_val:.0f}({v:.0%})" if math.isfinite(v) else f"{m_val:.0f}"
         return f"{v:.0f}"
 
+    if sim.is_drink_action(a):
+        top3 = ", ".join(
+            f"#{i + 1} {'/'.join(choice_label(k) for k in f) or '-'}={fmt_val(m_val, v)} (n={n})"
+            for i, (f, m_val, n, v) in enumerate(rows[:3])
+        )
+        log.info("%s %s top-3: %s", action_name(pre, a), what, top3)
     vals = ", ".join(f"{'/'.join(choice_label(k) for k in f) or '-'}={fmt_val(m_val, v)}"
                      for f, m_val, _, v in rows[:6])
     await r.step(f"{what}: {'/'.join(choice_label(k) for k in rows[0][0])} ({vals})")
@@ -6808,14 +6825,15 @@ def _score_border_flicker(a: int | None, b: int | None) -> bool:
 
 
 async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, names: list[str],
-                            guard: ProduceGuard | None) -> bool:
+                            guard: ProduceGuard | None, *, forced: tuple | None = None) -> bool:
     """Check the complete searched action before input. Publish its mirror state only after confirmation."""
     from gk.agent.actions import Failed
 
     if not sim.is_drink_action(a) or a not in stats:
         raise Failed(f"unranked P-drink action {a}")
     slot = sim.drink_slot(a)
-    forced = getattr(stats, "choices", {}).get(a, ())
+    if forced is None:
+        forced = getattr(stats, "choices", {}).get(a, ())
     d = m.s.drinks[slot] if 0 <= slot < len(m.s.drinks) else None
     name = d.name if d is not None else f"slot {slot}"
 
@@ -8234,11 +8252,18 @@ async def play_battle(
             await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
                          f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
         if sim.is_drink_action(a):
-            await settle_task(screen)
-            drink_label = action_name(m.s, a)
-            before = trace_state(m.s)
-            pre_state = m.s.copy()
-            if not await play_ranked_drink(r, m, a, stats, hud, names, guard):
+            choice = start_choice(m, a, budget, goal, objective, max_rollouts=search_max_rollouts)
+            try:
+                await settle_task(screen)
+                drink_label = action_name(m.s, a)
+                before = trace_state(m.s)
+                pre_state = m.s.copy()
+                forced = await decide_choice(r, m, a, stats, budget, goal, objective, choice,
+                                             max_rollouts=search_max_rollouts)
+            except BaseException:
+                await settle_task(choice, wait=True)
+                raise
+            if not await play_ranked_drink(r, m, a, stats, hud, names, guard, forced=forced):
                 if getattr(r, "road_drink_stale", False):
                     invalidate_read(r.road_drink_refusal)
                     await ahead.drop()
@@ -8261,6 +8286,7 @@ async def play_battle(
                       "prev_landed": prev_landed,
                       "best_final": round(max(finals)) if finals else None, "target": target,
                       "sim_before": before, "sim_after": trace_state(m.s),
+                      **({"choices": [[k, choice_label(got)] for k, _, got in m.s.chosen]} if m.s.chosen else {}),
                       **({"misplay": misplay} if misplay else {})}
             trace(r, drink_row)
             last_traced_t = drink_row["t"]
