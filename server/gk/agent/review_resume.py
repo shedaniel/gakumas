@@ -664,50 +664,36 @@ async def recover_failed_exit(run, root, state, source, first, guard):
     return later
 
 
-async def _passing_read(run, root, state, saved, first, guard):
-    passing_review(root, state, saved)
-    later = await run.scene(lambda v:v.ts > first.ts, "verify passing final and retry terms", timeout=18)
-    terms: set[str] = set()
+_ALLOWED_RESUME_CURRENCIES = frozenset(("free", "item-produce_continue-1", "retry_allowance"))
+
+
+def _verify_resume_views(first, later, guard, state, err_msg, *, terminal=None):
+    payments = []
     for view in (first, later):
         if guard.classify(view).dangerous or not retry._control(view, False):
-            raise ValueError("passing result or retry terms changed")
+            raise ValueError(err_msg)
         payment = retry._payment(view)
-        if (payment or {}).get("currency") == "free":
-            terms.add("free")
-        elif payment is None and retry._unmodalized_paid_retry(view):
-            terms.add("keep_only")
-        else:
-            raise ValueError("passing result or retry terms changed")
-        if not retry._ranking(view, state.retry_context):
-            raise ValueError("passing result or retry terms changed")
-    if len(terms) != 1:
-        raise ValueError("passing result or retry terms changed")
-    if "keep_only" in terms:
-        state.retry_context["keep_only"] = True
+        if not payment or payment.get("currency") not in _ALLOWED_RESUME_CURRENCIES:
+            raise ValueError(err_msg)
+        payments.append(payment)
+        obs = retry._ranking(view, state.retry_context)
+        if not obs:
+            raise ValueError(err_msg)
+        if terminal and terminal["result"] == "不合格" and (obs["rank"] <= 3 or obs["rivals"] != terminal["rivals"]):
+            raise ValueError("failed ranking not corroborated")
+    if payments[0] != payments[1]:
+        raise ValueError(err_msg)
+
+
+async def _passing_read(run, root, state, saved, first, guard):
+    passing_review(root, state, saved)
+    later = await run.scene(lambda v: v.ts > first.ts, "verify passing final and retry terms", timeout=18)
+    _verify_resume_views(first, later, guard, state, "passing result or retry terms changed")
     return later
 
 
 async def _archived_review_read(run, root, state, saved, first, guard):
     terminal = archived_review(root, state, saved, allow_failed=True)
     later = await run.scene(lambda v: v.ts > first.ts, "verify final ranking and retry terms", timeout=18)
-    terms: set[str] = set()
-    for view in (first, later):
-        if guard.classify(view).dangerous or not retry._control(view, False):
-            raise ValueError("final result or retry terms changed")
-        payment = retry._payment(view)
-        if (payment or {}).get("currency") == "free":
-            terms.add("free")
-        elif payment is None and retry._unmodalized_paid_retry(view):
-            terms.add("keep_only")
-        else:
-            raise ValueError("final result or retry terms changed")
-        obs = retry._ranking(view, state.retry_context)
-        if not obs:
-            raise ValueError("final result or retry terms changed")
-        if terminal["result"] == "不合格" and (obs["rank"] <= 3 or obs["rivals"] != terminal["rivals"]):
-            raise ValueError("failed ranking not corroborated")
-    if len(terms) != 1:
-        raise ValueError("final result or retry terms changed")
-    if "keep_only" in terms:
-        state.retry_context["keep_only"] = True
+    _verify_resume_views(first, later, guard, state, "final result or retry terms changed", terminal=terminal)
     return later

@@ -145,13 +145,13 @@ def test_w18_incomplete_final_rules_resume_and_single_char_next_control(monkeypa
     assert report["planned_tap"]["point"] == list(next(e for e in fresh.elements if e.text == "次").centre)
     assert not list(tmp_path.glob("*"))
 
-    # Paid retries must still be refused by review_resume.recover.
-    for paid in ("再挑戦チケット×1", "ジュエル50", ""):
+    # Jewel / blocked / empty retries must still be refused by review_resume.recover.
+    for blocked in ("ジュエル50", "再挑戦チケット購入", "あと0回", ""):
         st_paid = produce.ProduceState.from_dict(saved)
         st_paid.campaign_parent = saved["run_id"]
         with pytest.raises(ValueError, match="final result or retry terms changed"):
             asyncio.run(review_resume.recover(
-                Fresh([ranking_scene(paid)]), root, st_paid, saved["run_id"], ranking_scene(paid), ProduceGuard()
+                Fresh([ranking_scene(blocked)]), root, st_paid, saved["run_id"], ranking_scene(blocked), ProduceGuard()
             ))
 
     # Fail closed if saved deck does NOT account for the extra 本番前夜+ copy via a base 本番前夜 upgrade.
@@ -366,18 +366,17 @@ def test_review_resume_paid_remaining_allows_keep_final_and_blocks_retry_final(m
             ],
         })
 
-    # 1) _payment is None on あと3回, recover verifies ranking and sets keep_only=True,
-    #    and keep_final (次へ) is allowed.
+    # 1) _payment returns retry_allowance on あと3回, recover verifies ranking,
+    #    and keep_final (次へ) is allowed when EV is non-positive.
     state = produce.ProduceState.from_dict(saved)
     state.campaign_parent = source
     first = live_ranking_scene()
-    assert final_retry._payment(first) is None
-    assert final_retry._unmodalized_paid_retry(first) is True
+    assert final_retry._payment(first) == {"currency": "retry_allowance", "amount": 1, "display": "あと3回"}
 
     run = Fresh([live_ranking_scene(), live_ranking_scene()])
     later = asyncio.run(review_resume.recover(run, tmp_path, state, source, first, ProduceGuard()))
     assert state.retry_context is not None
-    assert state.retry_context.get("keep_only") is True
+    assert not state.retry_context.get("keep_only")
     obs = final_retry._ranking(later, state.retry_context)
     assert obs is not None and obs["score"] == 185549 and obs["rank"] == 3
 
@@ -395,8 +394,8 @@ def test_review_resume_paid_remaining_allows_keep_final_and_blocks_retry_final(m
     assert report["recommendation"]["action"] == "keep_final"
     assert report["planned_tap"]["label"] == "次へ"
     assert report["planned_tap"]["point"] == list(next(e for e in fresh.elements if e.text == "次へ").centre)
-    assert report["retry_review"]["payment"] is None
-    assert produce._retry_review_step_message(report["retry_review"]).endswith("· no free retry")
+    assert report["retry_review"]["payment"] == {"currency": "retry_allowance", "amount": 1, "display": "あと3回"}
+    assert produce._retry_review_step_message(report["retry_review"]).endswith("· あと3回")
     assert not (tmp_path / "unused-claim.json").exists()
 
     # 1b) Resuming via a failed empty-history attempt (e.g. crash before first history append)
@@ -421,13 +420,13 @@ def test_review_resume_paid_remaining_allows_keep_final_and_blocks_retry_final(m
         review_resume.recover(run_after_fail, tmp_path, st_after_fail, failed_id, live_ranking_scene(), ProduceGuard())
     )
     assert st_after_fail.retry_context is not None
-    assert st_after_fail.retry_context.get("keep_only") is True
+    assert not st_after_fail.retry_context.get("keep_only")
     report_after_fail = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
     asyncio.run(final_retry.review(run_after_fail, tmp_path, st_after_fail, ProduceGuard(), later_after_fail, report_after_fail))
     assert report_after_fail["recommendation"]["action"] == "keep_final"
-    assert produce._retry_review_step_message(report_after_fail["retry_review"]).endswith("· no free retry")
+    assert produce._retry_review_step_message(report_after_fail["retry_review"]).endswith("· あと3回")
 
-    # 2) Even if _evaluate strongly recommends retry_final, it MUST be blocked when _payment is None.
+    # 2) When _evaluate recommends retry_final on あと3回, review plans retry_final cleanly.
     st_retry = produce.ProduceState.from_dict(saved)
     st_retry.campaign_parent = source
     run_retry = Fresh([live_ranking_scene(), live_ranking_scene()])
@@ -445,9 +444,9 @@ def test_review_resume_paid_remaining_allows_keep_final_and_blocks_retry_final(m
     )
     report_retry = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
     asyncio.run(final_retry.review(run_retry, tmp_path, st_retry, ProduceGuard(), later_retry, report_retry))
-    assert report_retry["recommendation"]["action"] == "stop_final_retry"
-    assert report_retry["planned_tap"] is None
-    assert st_retry.retry_context is None
+    assert report_retry["recommendation"]["action"] == "retry_final"
+    assert report_retry["planned_tap"]["label"] == "再挑戦"
+    assert report_retry["planned_tap"]["final_retry"] is True
     assert not (tmp_path / "unused-claim.json").exists()
 
     # 3) Mixed retry terms across first/later frames must fail closed.
@@ -808,7 +807,8 @@ def test_run21_w18_pre_row0_resume_exam_ranking_recovery(monkeypatch, tmp_path):
     guard = ProduceGuard()
 
     # 1) Positive recovery on the actual Run #21 ranking scene (あと3回, no free badge):
-    #    recovers verified opening (stamina 45, 3 drinks incl. 初星黒酢, 30/30 deck, restriction None).
+    #    recovers verified opening (stamina 45, 3 drinks incl. 初星黒酢, 30/30 deck, restriction None)
+    #    and plans retry_final tapping 再挑戦 when EV-positive, authorizing cleanly once.
     state = produce.ProduceState.from_dict(saved)
     state.campaign_parent = source
     first = ranking_scene(free_badge=False)
@@ -816,14 +816,12 @@ def test_run21_w18_pre_row0_resume_exam_ranking_recovery(monkeypatch, tmp_path):
     later = asyncio.run(review_resume.recover(run, tmp_path, state, source, first, guard))
     ctx = state.retry_context
     assert ctx is not None and ctx.get("restriction") is None
-    assert ctx.get("keep_only") is True
+    assert not ctx.get("keep_only")
     assert ctx["config"]["stamina"] == 45
     assert ctx["config"]["drinks"] == ["初星黒酢", "アイスコーヒ一", "ブーストエキス"]
     assert len(ctx["config"]["deck"]) == 30
     assert ctx["config"]["deck_read"]["opening"] is True
 
-    # With a positive forecast on unmodalized あと3回, review evaluates cleanly (no incomplete deck stop)
-    # and holds on unverified payment rather than tapping paid 再挑戦.
     positive_dec = {
         "retry": True, "reason": "retry: mean gain +2874.2", "semantics": "last",
         "delta": 2874.25, "lower_gain": 2219.69, "midterm_included": True,
@@ -832,11 +830,17 @@ def test_run21_w18_pre_row0_resume_exam_ranking_recovery(monkeypatch, tmp_path):
     }
     monkeypatch.setattr(final_retry, "_evaluate", lambda c, o: positive_dec)
     report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
-    asyncio.run(final_retry.review(run, tmp_path, state, guard, later, report))
-    assert report["recommendation"]["action"] == "stop_final_retry"
-    assert report["recommendation"]["reason"] == "unverified retry button or payment"
+    fresh = asyncio.run(final_retry.review(run, tmp_path, state, guard, later, report))
+    assert report["recommendation"]["action"] == "retry_final"
+    assert report["planned_tap"]["label"] == "再挑戦"
+    assert report["planned_tap"]["final_retry"] is True
     assert report["retry_review"]["forecast"]["retry"] is True
-    assert not claim_unused.exists()
+    el = produce._el_for_planned_tap(fresh, report["planned_tap"])
+    audit = final_retry.authorize(tmp_path, state, guard, fresh, el, report["planned_tap"]["point"])
+    assert audit["decision"] == "allow"
+    assert audit["payment"] == {"currency": "retry_allowance", "amount": 1, "display": "あと3回"}
+    assert claim_unused.exists()
+    claim_unused.unlink()
 
     # 2) Same Run #21 recovery with a verified free daily retry badge plans retry_final cleanly.
     st_free = produce.ProduceState.from_dict(saved)

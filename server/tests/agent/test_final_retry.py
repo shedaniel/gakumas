@@ -118,7 +118,7 @@ def test_ticket_confirmation_requires_the_same_pending_reservation(tmp_path, mon
     assert plan(setup(), tmp_path, confirm(), confirm())[0]["planned_tap"] is None
 
 
-@pytest.mark.parametrize("cost", ["", "あと3回", "再挑戦チケット×2", "再挑戦チケット×10", "ジュエル50",
+@pytest.mark.parametrize("cost", ["", "あと0回", "再挑戦チケット×2", "再挑戦チケット×10", "ジュエル50",
                                   "再挑戦チケット購入", "チケット不足", "本日あと0回無料"])
 def test_unverified_payment_has_no_action(monkeypatch, tmp_path, cost):
     monkeypatch.setattr(retry, "_evaluate", forecast)
@@ -739,27 +739,30 @@ def test_live_unmodalized_paid_retry_keeps_or_holds_safely_and_resumes(monkeypat
         score_is_bound=False, scenarios=[dict(ss_plus_probability=0.125, worse_probability=0.5)],
     )
 
-    # 1. Live review (without prior ctx["keep_only"]) on あと3回 allows keep_final when retry=False.
+    # 1. Live review on あと3回 allows keep_final when retry=False.
     monkeypatch.setattr(retry, "_evaluate", keep_dec)
     st_keep = setup()
-    assert not st_keep.retry_context.get("keep_only")
     report_keep, fresh_keep = plan(st_keep, tmp_path, ranking("あと3回"), ranking("あと3回"))
     assert report_keep["recommendation"]["action"] == "keep_final"
     assert report_keep["planned_tap"]["label"] == "次へ"
-    assert report_keep["retry_review"]["payment"] is None
+    assert report_keep["retry_review"]["payment"] == {
+        "currency": "retry_allowance", "amount": 1, "display": "あと3回",
+    }
     assert ProduceGuard().check_tap(fresh_keep, "次へ", "keep_final")["decision"] == "allow"
     assert not (tmp_path / "produce/retries").exists()
 
-    # 2. Live review on あと3回 MUST hold safely when retry=True (never spend tickets/jewels).
+    # 2. Live review on あと3回 plans retry_final when retry=True (0 or 1 retry per produce allowed).
     monkeypatch.setattr(retry, "_evaluate", forecast)
     st_retry = setup()
-    report_retry, _ = plan(st_retry, tmp_path, ranking("あと3回"), ranking("あと3回"))
-    assert report_retry["recommendation"] == {
-        "action": "stop_final_retry", "reason": "unverified retry button or payment",
+    report_retry, fresh_retry = plan(st_retry, tmp_path, ranking("あと3回"), ranking("あと3回"))
+    assert report_retry["recommendation"]["action"] == "retry_final"
+    assert report_retry["planned_tap"]["label"] == "再挑戦"
+    assert report_retry["planned_tap"]["final_retry"] is True
+    assert authorize(st_retry, tmp_path, report_retry, fresh_retry)["payment"] == {
+        "currency": "retry_allowance", "amount": 1, "display": "あと3回",
     }
-    assert report_retry["planned_tap"] is None
-    assert st_retry.retry_context is None
-    assert not (tmp_path / "produce/retries").exists()
+    # Second retry for the same produce is strictly blocked.
+    assert plan(setup(), tmp_path, ranking("あと2回"), ranking("あと2回"))[0]["planned_tap"] is None
 
     # 3. Real Run #6 W18 step-36 parked resume (`unverified retry button or payment`) when local data exists.
     root = CONFIG.data
@@ -774,7 +777,7 @@ def test_live_unmodalized_paid_retry_keeps_or_holds_safely_and_resumes(monkeypat
     run_res = Fresh([run6_view(), run6_view()])
     guard = ProduceGuard()
     later = asyncio.run(review_resume.recover(run_res, root, st_res, run_id, run6_view(), guard))
-    assert st_res.retry_context is not None and st_res.retry_context.get("keep_only") is True
+    assert st_res.retry_context is not None and not st_res.retry_context.get("keep_only")
     assert st_res.retry_context["passing_trace"]["score"] == 220360
 
     monkeypatch.setattr(retry, "_evaluate", keep_dec)
@@ -867,10 +870,8 @@ def test_unverified_final_ranking_dropped_fourth_and_nd_suffix(monkeypatch, tmp_
 
     monkeypatch.setattr(retry, "_evaluate", forecast)
     report_retry, _ = plan(setup(), tmp_path, run7_view(), run7_view())
-    assert report_retry["recommendation"] == {
-        "action": "stop_final_retry", "reason": "unverified retry button or payment",
-    }
-    assert report_retry["planned_tap"] is None
+    assert report_retry["recommendation"]["action"] == "retry_final"
+    assert report_retry["planned_tap"]["label"] == "再挑戦"
     assert not (tmp_path / "produce/retries").exists()
 
     # Real Run #7 parked resume (`unverified final ranking`) when local data exists.
@@ -886,7 +887,7 @@ def test_unverified_final_ranking_dropped_fourth_and_nd_suffix(monkeypatch, tmp_
     run_res = Fresh([run7_view(), run7_view()])
     guard = ProduceGuard()
     later = asyncio.run(review_resume.recover(run_res, root, st_res, run_id, run7_view(), guard))
-    assert st_res.retry_context is not None and st_res.retry_context.get("keep_only") is True
+    assert st_res.retry_context is not None and not st_res.retry_context.get("keep_only")
     assert st_res.retry_context["passing_trace"]["score"] == 178830
     monkeypatch.setattr(retry, "_evaluate", keep_dec)
     rep_res = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
@@ -1116,15 +1117,14 @@ def test_stamina_advice_text_does_not_block_free_retry_and_real_shortage_still_b
     assert retry._control(v_free, False).text == "再挑戦"
     assert ProduceGuard().classify(v_free).dangerous is False
 
-    # Positive: stamina advice + unmodalized `あと3回` still recognized as keep-only.
+    # Positive: stamina advice + remaining retry count `あと3回` returns retry_allowance payment.
     v_paid = run13_view(cost="あと3回")
-    assert retry._payment(v_paid) is None
-    assert retry._unmodalized_paid_retry(v_paid) is True
+    assert retry._payment(v_paid) == {"currency": "retry_allowance", "amount": 1, "display": "あと3回"}
 
     # Negative: real resource/attempt shortages remain strictly blocked, even alongside `体力不足`.
     for bad in ("ジュエル不足", "再挑戦回数不足", "チケット不足", "コイン不足", "不足"):
         assert retry._payment(run13_view(_el("text", bad))) is None, bad
-        assert retry._unmodalized_paid_retry(run13_view(_el("text", bad), cost="あと3回")) is False, bad
+        assert retry._payment(run13_view(_el("text", bad), cost="あと3回")) is None, bad
 
     # Real Run #13 W18 archived review resume when local data exists:
     # repairs impossible opening `vi=98.84` -> `8.84` and authorizes free retry (`再挑戦`).
@@ -1313,3 +1313,108 @@ def test_failed_exit_retry_confirm_modal_free_retry_and_fail_closed_guards(monke
     st_used = make_state(retries_used=1)
     rep_used = asyncio.run(produce._scout_live_scene(DummyRun(), failed_exit_modal(), st_used, 16, ProduceGuard()))
     assert rep_used["planned_tap"] is None
+
+
+def test_wave61o_retry_allowance_and_confirmation_modal_flow(monkeypatch, tmp_path):
+    """Wave 61O: `再挑戦` is never jewel-spending; 0 or 1 retry per produce is allowed
+    when EV-positive on `あと[1-9]回` (no `本日あと1回無料` badge), and the subsequent
+    `再挑戦確認` confirmation modal (in-game ticket modal or remaining-count modal)
+    cleanly confirms while jewel/blocked/0-left/multi-ticket screens strictly fail closed."""
+    from gk.agent.scene import El, View
+
+    def ingame_ticket_modal(*extra, before="239", after="238", left="3/3"):
+        els = [
+            El("button", (0.037, 0.4198, 0.7667, 0.049), "再挑戦確認", "dim"),
+            El("button", (0.0815, 0.7635, 0.2074, 0.0292), "所持", "primary"),
+            El("text", (0.4037, 0.7615, 0.0926, 0.0302), before),
+            El("icon", (0.6611, 0.7167, 0.0926, 0.074), after),
+            El("button", (0.0815, 0.8052, 0.2981, 0.0292), "残り再挑戦回数", "primary"),
+            El("text", (0.6056, 0.8021, 0.0852, 0.0323), left),
+            El("button", (0.1278, 0.876, 0.3537, 0.0625), "X キャンセル", "secondary"),
+            El("button", (0.5204, 0.8781, 0.3556, 0.0583), "決定", "primary"),
+            El("text", (0.087, 0.4969, 0.7926, 0.0208), "再挑戦チケットを消費して、試験に再挑戦しますか?"),
+            El("text", (0.0889, 0.5208, 0.7981, 0.0208), "スキルカードを引く順番やライバルの行動が再抽選さ"),
+            El("text", (0.0833, 0.5406, 0.1111, 0.026), "れます"),
+            El("text", (0.087, 0.5646, 0.7704, 0.025), "プロデュース終了を選択した場合は失敗となります"),
+            El("text", (0.3556, 0.6156, 0.2426, 0.024), "再挑戦チケット"),
+            *extra,
+        ]
+        return View(els, time.time())
+
+    def remaining_count_modal(*extra, rem="あと3回"):
+        els = [
+            El("dialog", (0.1, 0.45, 0.8, 0.05), "再挑戦確認", ""),
+            El("text", (0.2, 0.58, 0.6, 0.04), "最終試験を再挑戦しますか？"),
+            El("text", (0.2, 0.65, 0.2, 0.03), rem),
+            El("button", (0.12, 0.88, 0.3, 0.05), "キャンセル", "secondary"),
+            El("button", (0.55, 0.88, 0.3, 0.05), "決定", "primary"),
+            *extra,
+        ]
+        return View(els, time.time())
+
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+
+    # 1. exam_ranking with `あと3回` -> retry_final -> in-game `再挑戦確認` ticket modal -> confirm.
+    st = setup()
+    rep1, fresh1 = plan(st, tmp_path, ranking("あと3回"), ranking("あと3回"))
+    assert rep1["recommendation"]["action"] == "retry_final"
+    assert rep1["planned_tap"]["label"] == "再挑戦"
+    assert authorize(st, tmp_path, rep1, fresh1)["payment"] == {
+        "currency": "retry_allowance", "amount": 1, "display": "あと3回",
+    }
+    assert st.final_retries_used == 1
+    assert st.retry_context is not None and st.retry_context.get("pending_ticket") is True
+
+    rep2, fresh2 = plan(st, tmp_path, ingame_ticket_modal(), ingame_ticket_modal())
+    assert rep2["recommendation"]["action"] == "confirm_final_ticket"
+    assert rep2["planned_tap"]["label"] == "決定"
+    assert rep2["planned_tap"]["final_retry"] is True
+    assert authorize(st, tmp_path, rep2, fresh2)["phase"] == "confirm"
+    assert st.retry_context is None
+    assert len(list((tmp_path / "produce/retries").glob("*.json"))) == 2
+
+    # 2. Chained segment with the same campaign_origin cannot retry a 2nd time (in-memory or via claim).
+    st_chained = setup()
+    st_chained.run_id = "chained-segment"
+    st_chained.campaign_parent = "segment"
+    st_chained.final_retries_used = 0
+    assert retry.retries_used(tmp_path, st_chained) == 1
+    rep_second, _ = plan(st_chained, tmp_path, ranking("あと2回"), ranking("あと2回"))
+    assert rep_second["planned_tap"] is None
+
+    # 3. Remaining-count `再挑戦確認` modal (`あと3回`, no ticket text) confirms cleanly on a fresh origin.
+    st3 = setup()
+    st3.campaign_origin = "origin-rem-modal"
+    st3.retry_context["origin"] = st3.campaign_origin
+    r3_1, f3_1 = plan(st3, tmp_path, ranking("あと3回"), ranking("あと3回"))
+    assert authorize(st3, tmp_path, r3_1, f3_1)["phase"] == "request"
+    r3_2, f3_2 = plan(st3, tmp_path, remaining_count_modal(), remaining_count_modal())
+    assert r3_2["recommendation"]["action"] == "confirm_final_ticket"
+    assert r3_2["planned_tap"]["label"] == "決定"
+    assert authorize(st3, tmp_path, r3_2, f3_2)["phase"] == "confirm"
+
+    # 4. Jewel / blocked / 0-balance / 0-left / multi-ticket confirmation modals strictly fail closed.
+    for bad_modal in (
+        ingame_ticket_modal(El("text", (0.2, 0.68, 0.3, 0.03), "ジュエル50消費")),
+        ingame_ticket_modal(El("text", (0.2, 0.68, 0.3, 0.03), "購入")),
+        ingame_ticket_modal(El("text", (0.2, 0.68, 0.3, 0.03), "課金")),
+        ingame_ticket_modal(before="0", after="0"),
+        ingame_ticket_modal(before="239", after="237"),
+        ingame_ticket_modal(left="0/3"),
+        remaining_count_modal(El("text", (0.2, 0.7, 0.3, 0.03), "ジュエル")),
+        remaining_count_modal(rem="あと0回"),
+    ):
+        st_bad = setup()
+        st_bad.campaign_origin = "origin-bad-modal"
+        st_bad.retry_context["origin"] = st_bad.campaign_origin
+        st_bad.retry_context.update(
+            pending_ticket=True,
+            sent=time.time() - 1,
+            decision=forecast({"config": {}}, {"semantics": "last"}),
+            observation={"rank": 3, "score": 175135, "rivals": [384400, 207000, 78400, 56626]},
+            payment={"currency": "retry_allowance", "amount": 1, "display": "あと3回"},
+            summary="positive",
+        )
+        rep_bad, _ = plan(st_bad, tmp_path, bad_modal, bad_modal)
+        assert rep_bad["recommendation"]["action"] == "stop_final_retry"
+        assert rep_bad["planned_tap"] is None

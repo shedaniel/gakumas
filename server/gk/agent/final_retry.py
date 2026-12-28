@@ -20,11 +20,21 @@ from gk.exam import _rust, produce_master, resolve, sim
 FREE = "本日あと1回無料"
 FAILED_EXIT_FREE_RETRY_REASON_PREFIX = "verified free final retry on 再挑戦確認"
 BLOCK = ("ガシャ", "ガチャ", "購入", "不足", "チャージ", "補充", "ショップ", "交換", "ジュエル",
-         "マニー", "コイン", "有償", "無償", "AP", "回復する", "同じ編成", "中間試験", "レッスン終了",
+         "マニー", "コイン", "有償", "無償", "課金", "AP", "回復する", "同じ編成", "中間試験", "レッスン終了",
          "アイドルへの道", "一覧に戻る", "あきらめる", "リタイア", "￥", "¥", "円", "あと0回")
 TICKET_LINE = re.compile(r"再挑戦チケット(?:を)?(?:[x×]1|1枚)(?:消費(?:して再挑戦しますか[?]?)?)?[?。]?")
 TICKET_BALANCE = re.compile(r"(?:所持(?:数|枚数)?[:：]?|所持チケット[:：]?)([0-9]+)枚?")
-PAID_REMAINING = re.compile(r"^あと[1-9]回$")
+RETRY_REMAINING = re.compile(r"^あと[1-9]回$")
+_REMAINING_RATIO = re.compile(r"^([1-9])/[1-9]$")
+_ZERO_REMAINING_RATIO = re.compile(r"^0/[0-9]+$")
+_MULTI_TICKET = re.compile(r"(?:[x×](?:[2-9]|[1-9][0-9]+)|(?:[2-9]|[1-9][0-9]+)枚)")
+_CANCEL_LABELS = frozenset(("キャンセル", "×キャンセル", "Xキャンセル", "メキャンセル"))
+_CONFIRM_LABELS = frozenset(("再挑戦", "決定", "はい", "OK"))
+_MODAL_PROMPTS = (
+    "再挑戦しますか",
+    "最終試験を再挑戦しますか",
+    "最終試験に再挑戦しますか",
+)
 
 
 def _texts(view):
@@ -38,65 +48,145 @@ def _has_blocked_text(labels: list[str]) -> bool:
     return any(word in joined for word in BLOCK)
 
 
+def _ticket_confirm_dialog(view: View):
+    """Verify a non-free `再挑戦確認` confirmation modal (ticket or remaining-retry count)
+    with zero jewel/blocked words. Returns `(confirm_button, payment_dict)` or `None`."""
+    all_labels = _texts(view)
+    if _has_blocked_text(all_labels):
+        return None
+    headers = [e for e in view.elements if norm(e.text) == "再挑戦確認"]
+    if len(headers) != 1:
+        return None
+    header = headers[0]
+    if any("再挑戦が可能ですが本当に終了しますか" in t for t in all_labels):
+        return None
+    if any("終了" in norm(e.text) for e in view.all("button")):
+        return None
+    cancels = [e for e in view.all("button") if norm(e.text) in _CANCEL_LABELS and e.state == "secondary"]
+    confirms = [e for e in view.all("button") if norm(e.text) in _CONFIRM_LABELS and e.state in ("primary", "secondary")]
+    if len(cancels) != 1 or len(confirms) != 1:
+        return None
+    cancel, confirm = cancels[0], confirms[0]
+    if (not header.centre[1] < confirm.centre[1]
+            or not cancel.centre[0] < confirm.centre[0]
+            or abs(cancel.centre[1] - confirm.centre[1]) > max(confirm.box[3], cancel.box[3], 0.06)):
+        return None
+    modal_els = [e for e in view.elements if e.text and e.centre[1] >= header.box[1] - 0.01]
+    modal_labels = [norm(e.text) for e in modal_els]
+    if any(_ZERO_REMAINING_RATIO.fullmatch(t) for t in modal_labels):
+        return None
+    if any("無料" in t for t in modal_labels):
+        return None
+    if any(_MULTI_TICKET.search(t) for t in modal_labels):
+        return None
+
+    # 1. Compact single-ticket confirmation modal (e.g. `再挑戦チケットを1枚消費して再挑戦しますか?`).
+    ticket = [t for t in modal_labels if "チケット" in t or "消費" in t]
+    proof = [t for t in ticket if TICKET_LINE.fullmatch(t)]
+    if len(proof) == 1 and all(t == proof[0] or TICKET_BALANCE.fullmatch(t) for t in ticket):
+        balances = [int(m[1]) for t in modal_labels if (m := TICKET_BALANCE.fullmatch(t))]
+        if any(t.startswith("所持") and not TICKET_BALANCE.fullmatch(t) for t in modal_labels):
+            return None
+        if len(balances) > 1 or balances == [0]:
+            return None
+        return confirm, {
+            "currency": "item-produce_continue-1",
+            "amount": 1,
+            "display": proof[0],
+            "balance": balances[0] if balances else None,
+        }
+
+    # 2. Full in-game `再挑戦確認` ticket confirmation modal (without `本日あと1回無料`).
+    joined_modal = "".join(modal_labels)
+    has_prompt = any(p in joined_modal for p in _MODAL_PROMPTS)
+    if "再挑戦チケット" in modal_labels and has_prompt:
+        balances = [int(m[1]) for t in modal_labels if (m := TICKET_BALANCE.fullmatch(t))]
+        if len(balances) > 1 or balances == [0]:
+            return None
+        inv_hits = [e for e in modal_els if norm(e.text) == "所持"]
+        row_balance = None
+        if len(inv_hits) == 1:
+            inv = inv_hits[0]
+            nums = sorted(
+                [
+                    e for e in modal_els
+                    if e.centre[0] > inv.centre[0]
+                    and abs(e.centre[1] - inv.centre[1]) <= max(inv.box[3] * 1.5, 0.04)
+                    and norm(e.text).isdigit()
+                ],
+                key=lambda e: e.centre[0],
+            )
+            if len(nums) > 2:
+                return None
+            if nums:
+                before = int(norm(nums[0].text))
+                if before == 0:
+                    return None
+                if len(nums) == 2:
+                    after = int(norm(nums[1].text))
+                    if before - after not in (0, 1):
+                        return None
+                row_balance = before
+        return confirm, {
+            "currency": "item-produce_continue-1",
+            "amount": 1,
+            "display": "再挑戦チケット",
+            "balance": row_balance if row_balance is not None else (balances[0] if balances else None),
+        }
+
+    # 3. Non-ticket remaining-count confirmation modal (`あと[1-9]回` or `[1-9]/[1-9]`, zero blocked words).
+    if not ticket and has_prompt:
+        rem = [t for t in modal_labels if RETRY_REMAINING.fullmatch(t) or _REMAINING_RATIO.fullmatch(t)]
+        if len(rem) == 1:
+            return confirm, {"currency": "retry_allowance", "amount": 1, "display": rem[0]}
+    return None
+
+
 def _payment(view):
     from gk.agent.review_resume import free_dialog
     if free_dialog(view):
-        return {"currency":"free","amount":0,"display":FREE}
+        return {"currency": "free", "amount": 0, "display": FREE}
     labels = _texts(view)
     if _has_blocked_text(labels):
         return None
+    if "再挑戦確認" in labels and not any("再挑戦が可能ですが本当に終了しますか" in t for t in labels):
+        verified = _ticket_confirm_dialog(view)
+        return verified[1] if verified else None
     ticket = [t for t in labels if "チケット" in t or "消費" in t or "無料" in t]
     if ticket == [FREE]:
         return {"currency": "free", "amount": 0, "display": FREE}
-    proof = [t for t in ticket if TICKET_LINE.fullmatch(t)]
-    if len(proof) != 1 or any(t != proof[0] and not TICKET_BALANCE.fullmatch(t) for t in ticket):
+    if ticket:
+        proof = [t for t in ticket if TICKET_LINE.fullmatch(t)]
+        if len(proof) != 1 or any(t != proof[0] and not TICKET_BALANCE.fullmatch(t) for t in ticket):
+            return None
+        balances = [int(m[1]) for t in labels if (m := TICKET_BALANCE.fullmatch(t))]
+        if any(t.startswith("所持") and not TICKET_BALANCE.fullmatch(t) for t in labels):
+            return None
+        if len(balances) > 1 or balances == [0]:
+            return None
+        return {"currency": "item-produce_continue-1", "amount": 1, "display": proof[0],
+                "balance": balances[0] if balances else None}
+    if view.dialog or any("確認" in t or "終了" in t for t in labels):
         return None
-    balances = [int(m[1]) for t in labels if (m := TICKET_BALANCE.fullmatch(t))]
-    if any(t.startswith("所持") and not TICKET_BALANCE.fullmatch(t) for t in labels):
-        return None
-    if len(balances) > 1 or balances == [0]:
-        return None
-    return {"currency": "item-produce_continue-1", "amount": 1, "display": proof[0],
-            "balance": balances[0] if balances else None}
+    remaining = [t for t in labels if RETRY_REMAINING.fullmatch(t)]
+    if len(remaining) == 1:
+        return {"currency": "retry_allowance", "amount": 1, "display": remaining[0]}
+    return None
 
 
 def _control(view, modal):
     from gk.agent.review_resume import free_dialog
-    if modal and (verified:=free_dialog(view)):
-        return verified[0]
-    labels = _texts(view)
     if modal:
-        # The failed-exit warning also says 再挑戦確認. Its other button ends
-        # Produce, so it cannot serve as a ticket authorization.
-        if ("再挑戦確認" not in labels or not any("キャンセル" in t for t in labels)
-                or any("終了" in t for t in labels)):
-            return None
-        for t in labels:
-            if t in ("再挑戦確認", "再挑戦", "決定", "OK", "はい", "キャンセル", "×キャンセル", "Xキャンセル",
-                     "再挑戦しますか?", "最終試験を再挑戦しますか?", "最終試験に再挑戦しますか?"):
-                continue
-            if not (TICKET_LINE.fullmatch(t) or TICKET_BALANCE.fullmatch(t)):
-                return None
-        words = ("再挑戦", "決定", "はい", "OK")
-    else:
-        if view.dialog or any("確認" in t or "終了" in t for t in labels):
-            return None
-        words = ("再挑戦",)
-    buttons = [e for e in view.all("button") if norm(e.text) in words]
-    return buttons[0] if len(buttons) == 1 and buttons[0].state in ("primary", "secondary") else None
-
-
-def _unmodalized_paid_retry(view: View) -> bool:
-    """True when an unmodalized exam_ranking shows only remaining retry count (e.g. あと3回)
-    with no free badge, no ticket/cost terms, and no blocked words."""
-    if view.dialog or _payment(view) is not None or not _control(view, False):
-        return False
+        if verified := free_dialog(view):
+            return verified[0]
+        if verified := _ticket_confirm_dialog(view):
+            return verified[0]
+        return None
     labels = _texts(view)
-    if _has_blocked_text(labels):
-        return False
-    if any(any(tok in t for tok in ("チケット", "消費", "無料")) for t in labels):
-        return False
-    return sum(bool(PAID_REMAINING.fullmatch(t)) for t in labels) == 1
+    if view.dialog or any("確認" in t or "終了" in t for t in labels):
+        return None
+    buttons = [e for e in view.all("button") if norm(e.text) == "再挑戦"]
+    return buttons[0] if len(buttons) == 1 and buttons[0].state in ("primary", "secondary") else None
 
 
 def failed_exit_free_modal(view: View):
@@ -608,13 +698,12 @@ async def review(r, root, state, guard, view, report):
         return hold(ctx["restriction"])
     payment = _payment(view)
     button = failed_exit_free_modal(view) if failed_exit else _control(view, modal)
-    keep_only = bool(not modal and not failed_exit and payment is None and _unmodalized_paid_retry(view))
     if (ctx["origin"] != state.campaign_origin or state.idol != ctx["idol"]
             or not 0 <= time.time() - ctx["finished"] <= 90 or guard.classify(view).dangerous):
         return hold("stale or unsafe final result")
     if failed_exit and payment != {"currency": "free", "amount": 0, "display": FREE}:
         return hold("unverified free retry on failed-exit modal")
-    if (not payment and not keep_only) or not button:
+    if not payment or not button:
         return hold("unverified retry button or payment")
     if failed_exit:
         if ctx.get("decision") is not None and ctx.get("observation") is not None:
@@ -632,15 +721,22 @@ async def review(r, root, state, guard, view, report):
                        summary=summarize(decision, observation["rank"], payment=payment))
     elif modal:
         from gk.agent.review_resume import free_dialog
-        proof=free_dialog(view)
+        proof = free_dialog(view)
         if proof:
-            if payment!=ctx["payment"] or ctx.get("free_receipt",proof[1:])!=proof[1:]:
+            if payment != ctx["payment"] or ctx.get("free_receipt", proof[1:]) != proof[1:]:
                 return hold("free retry balance changed")
-            ctx["free_receipt"]=proof[1:]
-        elif (not ctx.get("payment") or payment["currency"] != ctx["payment"]["currency"] or payment["amount"] != 1
-                or not 0 < view.ts - ctx["sent"] <= 30
-                or (ctx["payment"].get("balance") is not None and payment.get("balance") != ctx["payment"]["balance"])):
-            return hold("ticket confirmation changed")
+            ctx["free_receipt"] = proof[1:]
+        else:
+            prev_pay = ctx.get("payment") or {}
+            prev_cur = prev_pay.get("currency")
+            cur_ok = (
+                payment["currency"] == prev_cur
+                or (prev_cur == "retry_allowance" and payment["currency"] == "item-produce_continue-1")
+            )
+            if (not prev_pay or not cur_ok or prev_pay.get("amount") != 1 or payment["amount"] != 1
+                    or not 0 < view.ts - ctx["sent"] <= 30
+                    or (prev_pay.get("balance") is not None and payment.get("balance") != prev_pay.get("balance"))):
+                return hold("ticket confirmation changed")
         decision = ctx["decision"]
         ctx["payment"] = payment
     else:
@@ -664,7 +760,6 @@ async def review(r, root, state, guard, view, report):
         if not proof or proof[1:]!=ctx["free_receipt"]:
             return hold("free retry receipt changed")
     if (not target or guard.classify(fresh).dangerous or _payment(fresh) != payment
-            or (keep_only and not _unmodalized_paid_retry(fresh))
             or not view.ts < fresh.ts or not since <= fresh.ts <= time.time()
             or (not modal and not failed_exit and _ranking(fresh, ctx) != ctx["observation"])):
         return hold("final ranking or payment changed")
@@ -690,7 +785,7 @@ async def review(r, root, state, guard, view, report):
         report["planned_tap"] = {"label": ordinary[0].text, "point": list(ordinary[0].centre),
                                  "reason": ctx["summary"]}
         return fresh
-    if keep_only or not payment:
+    if not payment:
         return hold("unverified retry button or payment")
     report["recommendation"] = {"action": "confirm_final_ticket" if modal else "retry_final",
                                 "reason": ctx["summary"], "payment": payment}
