@@ -9292,17 +9292,16 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             report.update(screen="setup_modal", recommendation=rec,
                           planned_tap={"label": buttons[0].text, "point": list(buttons[0].centre),
                                        "reason": f"confirm matched shop deletion {previous[0]}"})
-    if (
+    _delete_settle_ok = bool(
         previous
-        and previous[1] == "modal"
-        and preview
         and not payment
         and not modal
         and not v.dialog
         and 0 < v.ts - previous[2] <= 5.0
         and (not state.consult_delete_request or previous[0] == state.consult_delete_request.get("target"))
         and not any(_clean(e.text) == "スキルカード削除" for e in v.elements)
-    ):
+    )
+    if _delete_settle_ok and previous[1] == "modal" and preview:
         name = report["parsed"].get("selected_name")
         if (
             name
@@ -9316,6 +9315,23 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                 "action": "wait_delete_modal",
                 "delete": previous[0],
                 "reason": "awaiting deletion confirmation modal",
+            }
+            return report
+    if _delete_settle_ok and previous[1] == "preview" and report["screen"] == "delete_pick" and not preview:
+        parsed_dp = report.get("parsed") or {}
+        planned_target = rec.get("delete") or rec.get("target")
+        if (
+            not parsed_dp.get("confirm_enabled")
+            and not parsed_dp.get("is_confirm_modal")
+            and rec.get("action") in (None, "select_delete", "wait_delete")
+            and (not planned_target or resolve.card_key(str(planned_target)) == resolve.card_key(previous[0]))
+        ):
+            state.pending_delete = previous
+            report["planned_tap"] = None
+            report["recommendation"] = {
+                "action": "wait_delete_preview",
+                "delete": previous[0],
+                "reason": "awaiting deletion preview panel",
             }
             return report
     if not previous and (payment or preview or modal) and _recent_delete_payment_confirm(state, v.ts):
@@ -19092,6 +19108,7 @@ async def produce_play(r: Run) -> str:
                         "wait_start",
                         "wait_shop_transition",
                         "wait_setup_transition",
+                        "wait_delete_preview",
                         "wait_delete_modal",
                         "wait_step4_challenge_panel",
                     )
