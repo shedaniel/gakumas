@@ -1933,7 +1933,7 @@ def test_exam_turn1_pile_picker_recovery_and_fail_closed(tmp_path, monkeypatch):
     updated = json.loads(state_snap_path.read_text())
     restored = sim.State.from_snapshot(updated["state"], lib=lib)
     assert [restored.cards[i].name for i in restored.hand] == ["魅惑のパフォーマンス+", "祝福+", "完全無欠", "軌道修正+"]
-    assert [d.name if d else None for d in restored.drinks] == [None, "アイスコーヒ一", "ブーストエキス"]
+    assert [d.name if d else None for d in restored.drinks] == [None, "アイスコーヒー", "ブーストエキス"]
     assert restored.tbuff.get("double_cost") == 1 and restored.next_cost == (0, 2)
 
     # `exam_trace_fits` + `resume_from_trace` accept Turn-1 post-recovery exam snapshot, reject turn=2 or midterm.
@@ -2321,3 +2321,96 @@ def test_resume_exam_pile_picker_scrolls_up_from_bottom_and_fail_closed(tmp_path
     with pytest.raises(Failed, match="pile picker lost during scroll"):
         asyncio.run(road._maybe_recover_open_pile_picker(r_lost, battle_spec, lib, budget=0.5, is_lesson=False))
     r_lost.tap.assert_not_awaited()
+
+
+def test_wave62c_battle_drink_ocr_canonicalization(tmp_path, monkeypatch):
+    """Wave 62C: OCR lookalikes like `アイスコーヒ一` (U+4E00) canonicalize to `アイスコーヒー` (U+30FC) everywhere."""
+    import json
+    import numpy as np
+    from gk.agent import supply
+
+    alias = "アイスコーヒ\u4e00"
+    canon = "アイスコーヒ\u30fc"
+    assert alias != canon
+
+    # 1. Shared canonical_drink_name resolves OCR lookalikes and fails closed on gibberish / ambiguous prefixes.
+    assert supply.canonical_drink_name(alias) == canon
+    assert supply.canonical_drink_name("ホットコーヒ\u4e00") == "ホットコーヒ\u30fc"
+    assert supply.canonical_drink_name("ルイボスティ\u4e00") == "ルイボスティ\u30fc"
+    assert supply.canonical_drink_name("厳選初星ティ\u4e00") == "厳選初星ティ\u30fc"
+    assert supply.canonical_drink_name("初星黑酢") == "初星黒酢"
+    assert supply.canonical_drink_name("アイスコー", allow_fuzzy=False) is None
+    assert supply.canonical_drink_name("アイスコー", allow_fuzzy=True) == canon
+    assert supply.canonical_drink_name("初星スペシャル青", allow_fuzzy=True) is None
+    assert supply.canonical_drink_name("ほげほげドリンク", allow_fuzzy=True) is None
+    assert supply.canonical_drink_name("使", allow_fuzzy=True) is None
+    assert supply.canonical_drink_name("", allow_fuzzy=True) is None
+
+    # 2. _load_drink_templates canonicalizes zukan.json OCR aliases so frame reads never emit U+4E00.
+    zroot = tmp_path / "zukan"
+    (zroot / "icons" / "drink").mkdir(parents=True)
+    cv2.imwrite(str(zroot / "icons" / "drink" / "coffee.png"), np.full((64, 64, 3), 128, np.uint8))
+    (zroot / "zukan.json").write_text(json.dumps({
+        "kinds": {"drink": [{"id": 3, "name": alias, "icon": "icons/drink/coffee.png"}]}
+    }, ensure_ascii=False))
+    templates = road._load_drink_templates(zroot)
+    assert [name for name, _ in templates] == [canon]
+
+    # 3. read_battle_drinks(View) canonicalizes alias tiles and drops unknown gibberish tiles (fail-closed).
+    bar_view = View([
+        El("tile", (0.06, 0.88, 0.12, 0.08), alias, tile_class="drink"),
+        El("tile", (0.20, 0.88, 0.12, 0.08), "初星黑酢", tile_class="drink"),
+        El("tile", (0.34, 0.88, 0.12, 0.08), "ほげほげドリンク", tile_class="drink"),
+    ], 10.0, size=(540, 960))
+    live = road.read_battle_drinks(bar_view)
+    assert [name for _, name, _ in live] == [canon, "初星黒酢"]
+
+    # 4. resolve_drinks & Mirror canonicalize alias strings and alias Drink objects; unknown leaves slot None.
+    resolved = road.resolve_drinks([alias, sim.load_drinks()[alias], "ほげほげドリンク", None])
+    assert [d.name if d is not None else None for d in resolved] == [canon, canon, None, None]
+    m = mirror(alias, "ブーストエキス")
+    assert m.remaining_drinks() == [canon, "ブーストエキス"]
+    assert road.action_name(m.s, sim.drink_action(0)) == f"drink:{canon}"
+    assert road.drink_screen_coord(m.s.drinks, 0, live_drinks=[(0, alias, (80, 900)), (1, "ブーストエキス", (160, 900))]) == (0, (80, 900))
+    assert road._canonicalize_drink_list([alias, None, "ブーストエキス"]) == [canon, None, "ブーストエキス"]
+
+    # 5. Drink confirmation modal matches U+4E00 lookalike and truncated `アイスコー` while failing closed on gibberish/wrong drink.
+    alias_modal = _drink_detail_view(alias, 20.0)
+    trunc_modal = _drink_detail_view("アイスコー", 20.0)
+    gibberish_modal = _drink_detail_view("ほげほげドリンク", 20.0)
+    wrong_modal = _drink_detail_view("ホットコーヒー", 20.0)
+    assert road._drink_modal_matches(alias_modal, canon) is True
+    assert road._drink_modal_matches(alias_modal, alias) is True
+    assert road._drink_modal_matches(trunc_modal, canon) is True
+    assert road._drink_modal_matches(gibberish_modal, canon) is False
+    assert road._drink_modal_matches(wrong_modal, canon) is False
+    assert road._drink_modal_matches(alias_modal, "ほげほげドリンク") is False
+
+    # Truncated `使` button + `アイスコー` title must NOT tap `使`, and retries once via `_drink_incomplete`.
+    trunc_btn_modal = View([
+        El("text", (0.2, 0.1, 0.5, 0.05), "Pドリンク詳細"),
+        El("text", (0.2, 0.2, 0.5, 0.05), "アイスコー"),
+        El("button", (0.1, 0.8, 0.3, 0.06), "キャンセル", state="secondary"),
+        El("button", (0.5, 0.8, 0.3, 0.06), "使", state="primary"),
+    ], 21.0, size=(540, 960))
+    assert road._drink_button(trunc_btn_modal, "使う") is None
+    assert road._drink_incomplete(trunc_btn_modal, canon) is True
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    settled = _drink_detail_view(alias, 22.0)
+    closed = View([El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 23.0, size=(540, 960))
+    r = SimpleNamespace(
+        road_produce=True,
+        poke=AsyncMock(),
+        tap=AsyncMock(),
+        _scene=AsyncMock(side_effect=[trunc_btn_modal, settled, closed]),
+    )
+    assert asyncio.run(road.use_drink(r, 0, alias, coord=(80, 900), cur_view=View([], 20.0))) is True
+    assert [c.args[0].text for c in r.tap.await_args_list] == ["使う"]
+
+    # Unknown gibberish drink name fails closed immediately in use_drink before any poke/tap.
+    r_bad = SimpleNamespace(poke=AsyncMock(), tap=AsyncMock())
+    with pytest.raises(Failed, match="unsupported"):
+        asyncio.run(road.use_drink(r_bad, 0, "ほげほげドリンク", coord=(80, 900)))
+    r_bad.poke.assert_not_awaited()
+    r_bad.tap.assert_not_awaited()

@@ -54,27 +54,64 @@ def _clean(text):
     return norm(fix_ocr(text))
 
 
-def drink_titles(titles, fragments):
-    """Match a full master name via ocr_norm, joining a split trailing fragment if needed."""
+_DRINK_CANON_CACHE: tuple[int, tuple[str, ...], dict[str, str]] | None = None
+
+
+def _canonical_drink_index() -> tuple[tuple[str, ...], dict[str, str]]:
+    """Cached `(sorted canonical drink names, fold_jp_ocr(name) -> canonical)` from `rulelang.drink_db()`."""
+    global _DRINK_CANON_CACHE
     from gk.exam import resolve, rulelang
 
-    canonical = sorted({resolve.rules_canonical("drink", name) or name for name in rulelang.drink_db()})
-    by_folded = {ocr_norm.fold_jp_ocr(name): name for name in canonical}
+    db = rulelang.drink_db()
+    if _DRINK_CANON_CACHE is not None and _DRINK_CANON_CACHE[0] == id(db):
+        return _DRINK_CANON_CACHE[1], _DRINK_CANON_CACHE[2]
+    canonical = tuple(sorted({resolve.rules_canonical("drink", name) or name for name in db}))
+    by_folded: dict[str, str] = {}
+    for name in canonical:
+        by_folded.setdefault(ocr_norm.fold_jp_ocr(name), name)
+    _DRINK_CANON_CACHE = (id(db), canonical, by_folded)
+    return canonical, by_folded
 
-    def resolve_drink(text: str) -> str | None:
-        label = ocr_norm.strip_icon_glyphs(fix_ocr(text))
-        if not label:
-            return None
-        for candidate in (label, label[1:]):
-            if candidate and (hit := by_folded.get(ocr_norm.fold_jp_ocr(candidate))):
-                return hit
+
+def canonical_drink_name(
+    text: str | None,
+    *,
+    strip_leading: bool = False,
+    allow_fuzzy: bool = False,
+) -> str | None:
+    """Resolve an OCR'd or catalog P-drink name to its canonical master/rule name via `resolve` + `ocr_norm`.
+
+    Fails closed (`None`) on empty or unrecognized strings.
+    """
+    from gk.exam import resolve
+
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    if hit := resolve.rules_canonical("drink", raw):
+        return hit
+    canonical, by_folded = _canonical_drink_index()
+    label = ocr_norm.strip_icon_glyphs(fix_ocr(raw))
+    if not label:
+        return None
+    if hit := resolve.rules_canonical("drink", label):
+        return hit
+    candidates = (label, label[1:]) if strip_leading and len(label) > 1 else (label,)
+    for candidate in candidates:
+        if hit := by_folded.get(ocr_norm.fold_jp_ocr(candidate)):
+            return hit
+    if allow_fuzzy:
         return ocr_norm.match_canonical(label, canonical)
+    return None
 
+
+def drink_titles(titles, fragments):
+    """Match a full master name via ocr_norm, joining a split trailing fragment if needed."""
     for title in titles:
         label = ocr_norm.strip_icon_glyphs(fix_ocr(title.text))
         if not label:
             continue
-        matched = resolve_drink(title.text)
+        matched = canonical_drink_name(title.text, strip_leading=True, allow_fuzzy=True)
         if not matched:
             x, y, width, height = title.box
             joined_hits = set()
@@ -82,7 +119,11 @@ def drink_titles(titles, fragments):
                 if (e is title or not y < e.centre[1] < y + height
                         or e.centre[0] <= title.centre[0] or abs(e.centre[0] - x - width) >= height):
                     continue
-                hit = resolve_drink(label + ocr_norm.strip_icon_glyphs(fix_ocr(e.text)))
+                hit = canonical_drink_name(
+                    label + ocr_norm.strip_icon_glyphs(fix_ocr(e.text)),
+                    strip_leading=True,
+                    allow_fuzzy=True,
+                )
                 if hit:
                     joined_hits.add(hit)
             if len(joined_hits) == 1:

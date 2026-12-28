@@ -106,4 +106,4 @@ def test_resume_preserves_verified_duplicate_preview_checks(tmp_path):
     m = road.Mirror(partial["deck"], [1.0]*12, 32, road.load_cards())
     asyncio.run(road.resume_from_trace(r, m, partial, 3, {"turns_left":10, "held_drinks":[ALIAS]}))
     assert m.replayed_training["楽観的+"]["pick_counts"] == [0,2,1]
-    assert m.remaining_drinks() == [ALIAS]
+    assert m.remaining_drinks() == [COFFEE]

@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 import cv2
 import numpy as np
 
-from gk.agent import battle_targets, doom, exam_observation, ocr_norm, pile_scan
+from gk.agent import battle_targets, doom, exam_observation, ocr_norm, pile_scan, supply
 from gk.agent.ahead import Ahead, search_key
 from gk.agent.lesson_hud import lesson_boxes, lesson_meter, lesson_turn
 from gk.agent.scene import El, View, fix_ocr, like, norm
@@ -3503,6 +3503,16 @@ def _drink_circle_mask() -> np.ndarray:
     return _DRINK_CIRCLE_MASK
 
 
+def _drink_match_key(name: str) -> str:
+    """Canonical comparison key for P-drink names (e.g. `アイスコーヒ一` == `アイスコーヒー`)."""
+    return supply.canonical_drink_name(name) or name_key(name)
+
+
+def _canonicalize_drink_list(drinks: list | tuple) -> list:
+    """Canonicalize recognized string drink names in `drinks` while preserving `None` and unknown entries."""
+    return [supply.canonical_drink_name(d) or d if isinstance(d, str) else d for d in drinks]
+
+
 def _load_drink_templates(zukan_root: Path) -> list[tuple[str, np.ndarray]]:
     """Cached `(canonical_drink_name, resized_icon)` list from `zukan_root/zukan.json` at `_DRINK_MATCH_SIZE`."""
     key = zukan_root.resolve()
@@ -3516,8 +3526,6 @@ def _load_drink_templates(zukan_root: Path) -> list[tuple[str, np.ndarray]]:
         z = json.loads(zpath.read_text())
     except (OSError, json.JSONDecodeError):
         return []
-    db = sim.load_drinks()
-    by_key = {name_key(k): k for k in db}
     size = _DRINK_MATCH_SIZE
     out: list[tuple[str, np.ndarray]] = []
     for entry in (z.get("kinds") or {}).get("drink") or []:
@@ -3528,7 +3536,7 @@ def _load_drink_templates(zukan_root: Path) -> list[tuple[str, np.ndarray]]:
         img = cv2.imread(str(zukan_root / icon))
         if img is None:
             continue
-        canon = db[raw_name].name if raw_name in db else by_key.get(name_key(raw_name), raw_name)
+        canon = supply.canonical_drink_name(raw_name) or raw_name
         ref = cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA).astype(np.float32)
         out.append((canon, ref))
     if out:
@@ -3554,14 +3562,13 @@ def read_battle_drinks(
         v = frame_or_scene if isinstance(frame_or_scene, View) else View.parse(
             {"ts": frame_or_scene.get("ts", 0.0), "elements": frame_or_scene.get("elements", [])}
         )
-        drink_names = sorted(sim.load_drinks())
         tiles = []
         for e in v.elements:
             if e.kind != "tile" or not e.text:
                 continue
             if e.tile_class and e.tile_class != "drink":
                 continue
-            matched, _ = best_name(e.text, drink_names, 1.0)
+            matched = supply.canonical_drink_name(e.text)
             if not matched or e.state in ("disabled", "dim"):
                 continue
             cx, cy = e.centre
@@ -3760,12 +3767,12 @@ def drink_screen_coord(
     """Resolve a mirror slot against current detections, accounting for duplicates and consumed slots."""
     if not 0 <= mirror_slot < len(drinks_slots) or drinks_slots[mirror_slot] is None:
         return None
-    key = name_key(getattr(drinks_slots[mirror_slot], "name", str(drinks_slots[mirror_slot])))
-    matches = [entry for entry in live_drinks if name_key(entry[1]) == key]
+    key = _drink_match_key(getattr(drinks_slots[mirror_slot], "name", str(drinks_slots[mirror_slot])))
+    matches = [entry for entry in live_drinks if _drink_match_key(entry[1]) == key]
     occurrence = sum(1 for d in drinks_slots[:mirror_slot]
-                     if d is not None and name_key(getattr(d, "name", str(d))) == key)
+                     if d is not None and _drink_match_key(getattr(d, "name", str(d))) == key)
     # A missed duplicate makes even the first occurrence ambiguous.
-    expected = sum(d is not None and name_key(getattr(d, "name", str(d))) == key for d in drinks_slots)
+    expected = sum(d is not None and _drink_match_key(getattr(d, "name", str(d))) == key for d in drinks_slots)
     if (len(matches) != expected or len({entry[0] for entry in live_drinks}) != len(live_drinks)
             or len({entry[2] for entry in live_drinks}) != len(live_drinks)):
         return None
@@ -3774,22 +3781,23 @@ def drink_screen_coord(
 
 
 def resolve_drinks(drinks: list | tuple | None) -> list:
-    """Resolve P-drink names / Drink objects / None slots into `list[Drink | None]`."""
+    """Resolve P-drink names / Drink objects / None slots into canonical `list[Drink | None]`."""
     if not drinks:
         return []
     db = sim.load_drinks()
-    by_key = {name_key(k): v for k, v in db.items()}
     out: list = []
     for entry in drinks:
         if entry is None:
             out.append(None)
         elif isinstance(entry, str):
-            d = db.get(entry) or by_key.get(name_key(entry))
+            canon = supply.canonical_drink_name(entry)
+            d = db.get(canon) if canon is not None else None
             if d is None:
                 log.warning("unknown P-drink %r; leaving slot empty", entry)
             out.append(d)
         else:
-            out.append(entry)
+            canon = supply.canonical_drink_name(getattr(entry, "name", None))
+            out.append(db[canon] if canon is not None and canon in db else entry)
     return out
 
 
@@ -6715,31 +6723,45 @@ def _drink_allows_choice_desc(v: View, drink: sim.Drink | None) -> bool:
 
 def _drink_modal_matches(v: View, name: str) -> bool:
     # Background inventory tiles do not establish the identity of the open detail.
+    target_canon = supply.canonical_drink_name(name)
+    if target_canon is None:
+        return False
+    db = sim.load_drinks()
     labels = [name_key(e.text) for e in v.elements if e.kind in ("text", "button")]
-    by_key = {name_key(n): d for n, d in sim.load_drinks().items()}
-    target_key = name_key(name)
-    recognized = [e for e in v.elements if e.kind in ("button", "text") and name_key(e.text) in by_key]
-    choice_ok = _drink_allows_choice_desc(v, by_key.get(target_key)) or not any("選択" in t for t in labels)
+    recognized = [
+        (e, canon)
+        for e in v.elements
+        if e.kind in ("button", "text") and e.text
+        and (canon := supply.canonical_drink_name(e.text, allow_fuzzy=True)) is not None
+    ]
+    choice_ok = _drink_allows_choice_desc(v, db.get(target_canon)) or not any("選択" in t for t in labels)
     # Android sometimes gives the icon its own secondary button bearing the
     # same name as the title. Two distinct title readings remain ambiguous.
     return (not v.dialog and sum(_is_drink_header(t) for t in labels) == 1
-            and {name_key(e.text) for e in recognized} == {target_key}
-            and len({e.kind for e in recognized}) == len(recognized)
+            and {canon for _, canon in recognized} == {target_canon}
+            and len({e.kind for e, _ in recognized}) == len(recognized)
             and choice_ok)
 
 
 def _drink_incomplete(v, name):
     """Only allow another observation of an incomplete, uncontradicted detail."""
-    by_key = {name_key(n): d for n, d in sim.load_drinks().items()}
-    target_key = name_key(name)
-    if v.dialog or (not _drink_allows_choice_desc(v, by_key.get(target_key))
+    target_canon = supply.canonical_drink_name(name)
+    if target_canon is None:
+        return False
+    db = sim.load_drinks()
+    if v.dialog or (not _drink_allows_choice_desc(v, db.get(target_canon))
                     and any("選択" in norm(e.text) for e in v.elements)):
         return False
     labels = [name_key(e.text) for e in v.elements if e.kind in ("text", "button")]
     if sum(_is_drink_header(t) for t in labels) != 1 or not _drink_modal_close_btn(v):
         return False
-    recognized = set(labels).intersection(by_key)
-    if recognized - {target_key} or labels.count(target_key) > 1:
+    recognized = [
+        canon
+        for e in v.elements
+        if e.kind in ("text", "button") and e.text
+        and (canon := supply.canonical_drink_name(e.text, allow_fuzzy=True)) is not None
+    ]
+    if set(recognized) - {target_canon} or recognized.count(target_canon) > 1:
         return False
     controls = [e for e in v.all("button") if norm(e.text) == "使う"]
     return not controls or len(controls) == 1 and controls[0].state == "primary"
@@ -6988,9 +7010,11 @@ async def use_drink(
     """Confirm a supported drink only. After 使う, uncertainty must stop the run, never retry the spend."""
     from gk.agent.actions import Failed
 
-    drink = sim.load_drinks().get(drink_name)
+    canon_name = supply.canonical_drink_name(drink_name)
+    drink = sim.load_drinks().get(canon_name) if canon_name is not None else None
     if drink is None or not drink.parsed or _unsupported_pile_drink(drink):
         raise Failed(f"{drink_name}: unsupported P-drink confirmation or pile picker")
+    drink_name = drink.name
     is_pile = _pile_drink(drink)
     if is_pile:
         if (not isinstance(pile_target, tuple) or len(pile_target) != 2
@@ -7095,7 +7119,7 @@ async def reconcile_drink(r, before, trial, names, hud, name):
     """After 使う, only observe. Never replan with a possibly spent slot."""
     from gk.agent.actions import Failed
 
-    expected = [name_key(n) for n in trial.remaining_drinks()]
+    expected = [_drink_match_key(n) for n in trial.remaining_drinks()]
     picked_to_hand = (
         len(trial.s.hand) > len(before.s.hand)
         and any(kind == "hand_pick" for kind, *_ in (trial.s.chosen or ()))
@@ -7107,7 +7131,7 @@ async def reconcile_drink(r, before, trial, names, hud, name):
                 and after.get("turns_left") == hud["turns_left"]):
             frame = after["frame"]
             icons = read_battle_drinks(frame, zukan_root=r.service.cfg.data / "zukan", held_row=True)
-            if complete_drink_bar(frame, icons) and [name_key(n) for _, n, _ in icons] == expected:
+            if complete_drink_bar(frame, icons) and [_drink_match_key(n) for _, n, _ in icons] == expected:
                 hand_ok = (
                     not picked_to_hand
                     or (not after.get("hand_partial")
@@ -7267,13 +7291,13 @@ async def play_ranked_drink(r: Run, m: Mirror, a: int, stats: dict, hud: dict, n
         await _notify_inventory(r, [], "toolbar")
         return withheld("toolbar verified empty")
     tiles = read_battle_drinks(view)
-    expected = [name_key(n) for n in m.remaining_drinks()]
-    if (icons and bar_complete and [name_key(n) for _, n, _ in icons] == expected
+    expected = [_drink_match_key(n) for n in m.remaining_drinks()]
+    if (icons and bar_complete and [_drink_match_key(n) for _, n, _ in icons] == expected
             and _tiles_shadow_verified_icons(icons, tiles)):
         # All 3 toolbar slots are verified by the circular-masked icon reader and empty-cup
         # template; ignore overlapping unmasked square-tile re-reads of those same slots.
         tiles = []
-    if any([name_key(n) for _, n, _ in row] != expected for row in (icons, tiles) if row):
+    if any([_drink_match_key(n) for _, n, _ in row] != expected for row in (icons, tiles) if row):
         return withheld(f"inventory conflict, expected={expected} icons={icons} tiles={tiles}")
     live = icons or tiles
     target = drink_screen_coord(m.s.drinks, slot, live_drinks=live)
@@ -7879,6 +7903,7 @@ async def play_battle(
         hud = piles.pop("verified_hud", None) or await wait_ready(r, names, allow_empty=resuming_exam)
     tapped_after_setup_hud = getattr(r, "tapped_at", 0) or 0
     if drinks is not None:
+        drinks = _canonicalize_drink_list(drinks)
         if verified_drinks is not None:
             # There was no intervening input. The exact hand and complete
             # drink bar were checked together on the current settled frame.
@@ -7886,7 +7911,7 @@ async def play_battle(
         else:
             live_drinks, complete_bar = battle_drink_read(hud, opening_hud, r.service.cfg.data / "zukan")
         if live_drinks or complete_bar:
-            hud["held_drinks"] = [name for _, name, _ in live_drinks]
+            hud["held_drinks"] = _canonicalize_drink_list([name for _, name, _ in live_drinks])
             if complete_bar:
                 await _notify_inventory(r, list(hud["held_drinks"]), "toolbar")
         if not complete_bar and not live_drinks and getattr(r.service, "view", None) is not None:
@@ -7898,9 +7923,9 @@ async def play_battle(
             except Exception:  # noqa: BLE001
                 live_drinks = []
         if complete_bar or live_drinks:
-            live_names = [name for _, name, _ in live_drinks]
-            caller_keys = [name_key(d) for d in drinks if isinstance(d, str)]
-            live_keys = [name_key(n) for n in live_names]
+            live_names = _canonicalize_drink_list([name for _, name, _ in live_drinks])
+            caller_keys = [_drink_match_key(d) for d in drinks if isinstance(d, str)]
+            live_keys = [_drink_match_key(n) for n in live_names]
             if not drinks or len(live_names) != len([d for d in drinks if d is not None]) or live_keys != caller_keys:
                 await r.step(f"battle drinks synced from screen: {live_names} (caller passed {list(drinks)})")
                 drinks = live_names
@@ -8023,7 +8048,7 @@ async def play_battle(
             if drinks is not None:
                 # The previous scene may predate the last use. A replay cannot
                 # treat a missing toolbar read as evidence of an unspent item.
-                drinks = list(hud.get("held_drinks") or [])
+                drinks = _canonicalize_drink_list(hud.get("held_drinks") or [])
     setup = getattr(r, "road_setup_events", None)
     setup = setup[1] if setup and setup[0] == getattr(r, "road_stage", None) else {}
     events, notes = merge_setup_events(events, setup, now)
@@ -8111,7 +8136,7 @@ async def play_battle(
         if perfect_score is not None:
             config["perfect_score"] = int(round(perfect_score))
     if drinks is not None:
-        config["drinks"] = list(drinks)
+        config["drinks"] = _canonicalize_drink_list(drinks)
     if challenge:
         config["challenge"] = challenge
     config = compile_stage(config)

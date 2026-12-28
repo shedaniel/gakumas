@@ -138,7 +138,7 @@ def test_coffee_requires_confirmed_toolbar_and_delta(monkeypatch, toolbar, focus
     else:
         with pytest.raises(Failed, match="unresolved"):
             asyncio.run(result)
-    assert before.s.focus == 0 and before.remaining_drinks() == [name]
+    assert before.s.focus == 0 and before.remaining_drinks() == ["アイスコーヒー"]
 
 def test_transient_mismatch_keeps_card_and_turn_cap_survives_hand_changes():
     counts = Counter()
