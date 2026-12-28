@@ -15,6 +15,9 @@ from gk.exam import _rust
 
 _RANK_CACHE: dict[tuple, tuple[str | None, float | None, list[dict], dict | None]] = {}
 _RANK_CACHE_MAX = 64
+# POLICY[DESKTOP-05] Match Rust `SHOP_TRAINING_LCB_Z = 0.5` (`crates/gk-produce/src/sim.rs`)
+# so live 特別指導 gates purchases on `delta - 0.5 * se > 0` and avoids low-SNR noise burns.
+TRAINING_LCB_Z = 0.5
 _MUTATING_CONSULT_KINDS = frozenset({
     "confirm_customize",
     "ack_custom_receipt",
@@ -36,6 +39,20 @@ _TRAINING_EXIT_LABELS = frozenset({"×終了", "X終了", "メ終了", "終了"}
 def clear_rank_cache() -> None:
     """Clear the lossless in-memory 特別指導 evaluation cache (primarily for tests)."""
     _RANK_CACHE.clear()
+
+
+def training_lcb_score(delta: float, se: float | None = None) -> float:
+    """Return `delta - TRAINING_LCB_Z * se` when `se` is finite and positive, else `delta`.
+
+    Matches `SimState::shop_training_lcb_score` (`SHOP_TRAINING_LCB_Z = 0.5`) in
+    `crates/gk-produce/src/sim.rs` so live 特別指導 and the inner simulator agree.
+    """
+    d = float(delta)
+    if isinstance(se, (int, float)) and not isinstance(se, bool):
+        s = float(se)
+        if math.isfinite(s) and s > 0.0:
+            return d - TRAINING_LCB_Z * s
+    return d
 
 
 def _canon_json(obj) -> str:
@@ -158,7 +175,10 @@ def _reuse_grid_history_eval(
         if len(matched) != len(by_label):
             continue
         rows = list(matched.values())
-        top = max(rows, key=lambda r: (float(r["delta_vs_base"]), -int(r["cost"])))
+        top = max(
+            rows,
+            key=lambda r: (training_lcb_score(r["delta_vs_base"], r.get("se")), -int(r["cost"])),
+        )
         if kind == "select_custom_card" and ev_best.get("step_label") and ev_best.get("step_label") != top["candidate"]:
             continue
         ev_term = ev_training.get("terminal")
@@ -169,7 +189,8 @@ def _reuse_grid_history_eval(
         else:
             term_report = None
         top_delta = float(top["delta_vs_base"])
-        return (top["candidate"], top_delta, rows, term_report) if top_delta > 0 else (None, None, rows, term_report)
+        top_lcb = training_lcb_score(top_delta, top.get("se"))
+        return (top["candidate"], top_delta, rows, term_report) if top_lcb > 0 else (None, None, rows, term_report)
     return None
 
 

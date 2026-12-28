@@ -1350,12 +1350,13 @@ def test_picker_after_cancel_superseded_training_invalidates_stale_cache_and_swi
     monkeypatch.setattr(produce, "_rank_training", spy_rank)
     monkeypatch.setattr(produce, "_DEFAULT_RANK_TRAINING", spy_rank)
 
-    # Prime the cache BEFORE cancel_superseded_training using the stale grid history (+36.56).
+    # Prime the cache BEFORE cancel_superseded_training using the stale grid history (+36.56 ± 192.49 SE).
+    # Under Wave 62B-2 LCB gating (delta - 0.5 * se = -59.69 <= 0), this low-SNR entry caches None.
     steps = [s for s in produce._training_steps("ラブリーウインク+", st_before) if s["option_label"] != "コスト値-"]
     pre_audit = {"ranked": []}
     pre_best = training._rank_training_cached(st_before, "ラブリーウインク+", steps, pre_audit, deals=16)
     assert calls == 0
-    assert pre_best[0]["option_label"] == "好印象分パラメータ+"
+    assert pre_best is None
     assert pre_audit["reused_eval"] == "grid_history"
 
     # Now replay exact seq=315 right after cancel_superseded_training.
@@ -5336,3 +5337,244 @@ def test_run18_w9_yumemigokochi_zero_cost_omission_and_split_option_button(monke
         assert rep_bad["planned_tap"] is None
         assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
         assert rep_bad["recommendation"]["best"]["reason"] == "training price or label not corroborated"
+
+
+def test_training_lcb_score_matches_inner_sim():
+    assert training.TRAINING_LCB_Z == 0.5
+    # Clear positive gain: +2023.4 - 0.5 * 538.1 = +1754.35 > 0
+    assert training.training_lcb_score(2023.4, 538.1) == pytest.approx(1754.35)
+    # Run #21 W9 noise case (演出計画+ 元気追加, 70 P): +285.6 - 0.5 * 739.9 = -84.35 <= 0
+    assert training.training_lcb_score(285.6, 739.9) == pytest.approx(-84.35)
+    # Exact boundary delta == 0.5 * se -> 0.0 (not > 0)
+    assert training.training_lcb_score(100.0, 200.0) == pytest.approx(0.0)
+    # Negative gain
+    assert training.training_lcb_score(-150.0, 50.0) == pytest.approx(-175.0)
+    # Zero / missing / non-finite / negative SE falls back to raw delta
+    assert training.training_lcb_score(120.0, 0.0) == pytest.approx(120.0)
+    assert training.training_lcb_score(120.0, None) == pytest.approx(120.0)
+    assert training.training_lcb_score(120.0, float("nan")) == pytest.approx(120.0)
+    assert training.training_lcb_score(120.0, float("inf")) == pytest.approx(120.0)
+    assert training.training_lcb_score(120.0, -25.0) == pytest.approx(120.0)
+
+
+@pytest.mark.parametrize(
+    "delta,se,should_buy",
+    [
+        (2023.4, 538.1, True),   # clear positive gain (LCB = +1754.35 > 0)
+        (285.6, 739.9, False),   # Run #21 W9 0.39σ noise gain (LCB = -84.35 <= 0)
+        (-120.0, 40.0, False),   # negative gain
+        (150.0, 0.0, True),      # zero SE with positive delta
+        (150.0, None, True),     # missing SE with positive delta
+    ],
+)
+def test_reuse_grid_history_eval_applies_lcb_gate(delta, se, should_buy):
+    name = "演出計画+"
+    effects = [{"kind": "add", "to": "元気+4"}]
+    step = {
+        "step_label": "元気追加 Lv1",
+        "option_label": "元気追加",
+        "cost": 70,
+        "next_picks": [0, 0, 1],
+        "record": {"effects": effects, "picks": ["元気追加"], "pick_counts": [0, 0, 1]},
+        "variant": {"lines": ["元気+4"], "picks": [0, 0, 1]},
+    }
+    row = {
+        "target": name,
+        "candidate": step["step_label"],
+        "mean_score": 16000.0 + delta,
+        "delta_vs_base": delta,
+        "win_rate_vs_base": 0.6 if delta > 0 else 0.4,
+        "cost": 70,
+        "effects": effects,
+    }
+    if se is not None:
+        row["se"] = se
+    st = produce.ProduceState(
+        run_id="t-lcb-hist",
+        week=9,
+        p_points=100,
+        deck=["ステップの基本+", name],
+        terminal_version=1,
+        history=[{
+            "week": 9,
+            "p_points": 100,
+            "screen": "consult",
+            "recommendation": {
+                "best": {
+                    "kind": "select_custom_card",
+                    "target": name,
+                    "step_label": step["step_label"],
+                },
+            },
+            "training": {
+                "deals": 32,
+                "budget": 100,
+                "deck": ["ステップの基本+", name],
+                "terminal": {name: {"best_index": 1}},
+                "ranked": [row],
+            },
+        }],
+    )
+    reused = training._reuse_grid_history_eval(st, name, [step], deals=32)
+    assert reused is not None
+    best_label, best_delta, rows, _term = reused
+    assert len(rows) == 1
+    if should_buy:
+        assert best_label == step["step_label"]
+        assert best_delta == pytest.approx(delta)
+    else:
+        assert best_label is None
+        assert best_delta is None
+
+
+@pytest.mark.parametrize(
+    "delta,se,should_buy",
+    [
+        (2023.4, 538.1, True),   # clear positive gain (LCB = +1754.35 > 0)
+        (285.6, 739.9, False),   # Run #21 W9 0.39σ noise gain (LCB = -84.35 <= 0)
+        (-250.0, 100.0, False),  # negative gain
+        (180.0, 0.0, True),      # zero SE with positive delta
+    ],
+)
+def test_rank_training_terminal_and_legacy_apply_lcb_gate(monkeypatch, delta, se, should_buy):
+    from gk.agent import terminal
+    from gk.exam import produce_pick
+
+    name = "演出計画+"
+    step = {
+        "step_label": "元気追加 Lv1",
+        "option_label": "元気追加",
+        "cost": 70,
+        "next_picks": [0, 0, 1],
+        "record": {"effects": [{"kind": "add", "to": "元気+4"}], "picks": ["元気追加"], "pick_counts": [0, 0, 1]},
+        "variant": {"lines": ["元気+4"], "picks": [0, 0, 1]},
+    }
+    rows = [
+        produce_pick.PickEval(step["step_label"], 16000.0 + delta, delta, 0.55, se),
+        produce_pick.PickEval(None, 16000.0, 0.0, 0.5, 0.0),
+    ]
+
+    # 1. Terminal path (`terminal_version = 1`)
+    st_term = produce.ProduceState(
+        run_id="t-lcb-term",
+        week=9,
+        p_points=100,
+        deck=["ステップの基本+", name],
+        terminal_version=1,
+    )
+    monkeypatch.setattr(
+        terminal,
+        "deck_actions",
+        lambda _st, _actions, _deals, _skip: (
+            rows,
+            {"ranked": [{"index": 1, "eliminated": False}, {"index": 0, "eliminated": False}]},
+        ),
+    )
+    audit_term = {"ranked": []}
+    res_term = produce._rank_training(st_term.to_state_cfg(), name, [step], audit_term, 32, state=st_term)
+    if should_buy:
+        assert res_term is not None
+        assert res_term[0]["step_label"] == step["step_label"]
+        assert res_term[1] == pytest.approx(delta)
+    else:
+        assert res_term is None
+
+    # 2. Legacy non-terminal path (`rank_customs`)
+    monkeypatch.setattr(
+        produce_pick,
+        "rank_customs",
+        lambda _cfg, _name, _variants, **_kw: rows,
+    )
+    audit_legacy = {"ranked": []}
+    res_legacy = produce._rank_training({"deck": [name]}, name, [step], audit_legacy, 128, state=None)
+    if should_buy:
+        assert res_legacy is not None
+        assert res_legacy[0]["step_label"] == step["step_label"]
+        assert res_legacy[1] == pytest.approx(delta)
+    else:
+        assert res_legacy is None
+
+
+def test_rank_training_prefers_higher_lcb_over_noisier_mean(monkeypatch):
+    from gk.agent import terminal
+    from gk.exam import produce_pick
+
+    name = "演出計画+"
+    noisy_step = {
+        "step_label": "元気追加 Lv1",
+        "option_label": "元気追加",
+        "cost": 70,
+        "next_picks": [0, 0, 1],
+        "record": {"effects": [{"kind": "add", "to": "元気+4"}], "picks": ["元気追加"], "pick_counts": [0, 0, 1]},
+        "variant": {"lines": ["元気+4"], "picks": [0, 0, 1]},
+    }
+    steady_step = {
+        "step_label": "集中+ Lv1",
+        "option_label": "集中+",
+        "cost": 40,
+        "next_picks": [1, 0, 0],
+        "record": {"effects": [{"kind": "modify", "to": "集中+2"}], "picks": ["集中+"], "pick_counts": [1, 0, 0]},
+        "variant": {"lines": ["集中+2"], "picks": [1, 0, 0]},
+    }
+    # noisy_step has higher mean (+400) but LCB = 400 - 0.5*700 = +50
+    # steady_step has lower mean (+300) but LCB = 300 - 0.5*100 = +250
+    rows = [
+        produce_pick.PickEval(noisy_step["step_label"], 16400.0, 400.0, 0.55, 700.0),
+        produce_pick.PickEval(steady_step["step_label"], 16300.0, 300.0, 0.75, 100.0),
+        produce_pick.PickEval(None, 16000.0, 0.0, 0.5, 0.0),
+    ]
+    st = produce.ProduceState(run_id="t-lcb-order", week=9, p_points=100, deck=[name], terminal_version=1)
+    monkeypatch.setattr(terminal, "deck_actions", lambda _s, _a, _d, _sk: (rows, {}))
+    res = produce._rank_training(st.to_state_cfg(), name, [noisy_step, steady_step], {"ranked": []}, 32, state=st)
+    assert res is not None
+    assert res[0]["step_label"] == steady_step["step_label"]
+    assert res[1] == pytest.approx(300.0)
+
+
+@pytest.mark.parametrize(
+    "delta,se,expected_kind",
+    [
+        (2023.4, 538.1, "select_custom_card"),  # clear positive gain -> select card
+        (285.6, 739.9, "exit"),                 # Run #21 W9 noise gain -> exit without buying
+    ],
+)
+def test_training_grid_batch_terminal_applies_lcb_gate(monkeypatch, delta, se, expected_kind):
+    from gk.agent import terminal
+    from gk.exam import produce_pick
+
+    v = _make_return_grid_view(customized_preview=True)
+    st = _make_state(customized=True, with_cancel_history=True)
+    st.terminal_version = 1
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+
+    monkeypatch.setattr(training, "missing_peer", lambda _f, _t: False)
+    monkeypatch.setattr(
+        training,
+        "tile_evidence",
+        lambda _f, tile: (False, False) if tile.text == "楽観的" else (True, False),
+    )
+
+    def fake_deck_actions(_state, batch_actions, _deals, _skip):
+        rows = [produce_pick.PickEval(None, 16000.0, 0.0, 0.5, 0.0)]
+        raw = [{"index": 0, "eliminated": False}]
+        for idx, (_card, label, _act) in enumerate(batch_actions, 1):
+            is_target = label[0] == "customize" and label[1] == "スポットライト+" and "元気" in label[2]
+            d = delta if is_target else -150.0
+            s = se if is_target else 50.0
+            rows.append(produce_pick.PickEval(label, 16000.0 + d, d, 0.6 if d > 0 else 0.4, s))
+            raw.append({"index": idx, "eliminated": False})
+        return rows, {"ranked": raw}
+
+    monkeypatch.setattr(terminal, "deck_actions", fake_deck_actions)
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, st, deals=32, guard=guard, training_frame=frame)
+    assert rep["screen"] == "consult"
+    assert rep["recommendation"]["best"]["kind"] == expected_kind
+    assert rep["planned_tap"] is not None
+    if expected_kind == "select_custom_card":
+        assert rep["recommendation"]["best"]["target"] == "スポットライト+"
+        assert rep["planned_tap"]["label"] == "スポットライト"
+    else:
+        assert rep["planned_tap"]["label"] == "×終了"
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"

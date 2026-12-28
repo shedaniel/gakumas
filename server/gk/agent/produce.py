@@ -5615,13 +5615,27 @@ def _rank_training(cfg, name, steps, audit, deals, state=None):
                    for label, step in by_label.items()]
         rows, report = terminal.deck_actions(state, actions, deals, True)
         audit.setdefault("terminal", {})[name] = report
-        for row in rows:
+        raw_ranked = report.get("ranked") if isinstance(report, dict) else None
+        has_raw = isinstance(raw_ranked, list) and len(raw_ranked) == len(rows)
+        choices = []
+        for idx, row in enumerate(rows):
             if row.candidate is not None:
                 step = by_label[row.candidate]
                 audit["ranked"].append({"target": name, **_pick_eval_dict(row), "cost": step["cost"],
                                         "effects": step["record"]["effects"]})
-        best = rows[0]
-        return (by_label[best.candidate], best.delta_vs_base) if best.delta_vs_base > 0 else None
+                if not (has_raw and bool(raw_ranked[idx].get("eliminated", False))):
+                    choices.append(row)
+        if not choices:
+            return None
+        top = max(
+            choices,
+            key=lambda r: (training.training_lcb_score(r.delta_vs_base, r.se), -by_label[r.candidate]["cost"]),
+        )
+        return (
+            (by_label[top.candidate], top.delta_vs_base)
+            if training.training_lcb_score(top.delta_vs_base, top.se) > 0
+            else None
+        )
     variants = [(k, s["variant"]) for k, s in by_label.items()]
     if name in cfg.get("custom_unresolved", []):
         raise ValueError("missing proof for previous customization")
@@ -5665,8 +5679,15 @@ def _rank_training(cfg, name, steps, audit, deals, state=None):
             # The paired mean gain above compares to the current variant. The raw
             # hit rate compares to the unmodified card, so don't report it here.
             audit["ranked"][-1].pop("win_rate_vs_base", None)
-    top = max(choices, key=lambda r: (r.delta_vs_base, -by_label[r.candidate]["cost"]))
-    return (by_label[top.candidate], top.delta_vs_base) if top.delta_vs_base > 0 else None
+    top = max(
+        choices,
+        key=lambda r: (training.training_lcb_score(r.delta_vs_base, r.se), -by_label[r.candidate]["cost"]),
+    )
+    return (
+        (by_label[top.candidate], top.delta_vs_base)
+        if training.training_lcb_score(top.delta_vs_base, top.se) > 0
+        else None
+    )
 
 
 _DEFAULT_RANK_TRAINING = _rank_training
@@ -5962,25 +5983,30 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
                         "target": name, **_pick_eval_dict(ev),
                         "cost": step["cost"], "effects": step["record"]["effects"],
                     })
-                    if not eliminated and row.delta_vs_base > 0:
+                    lcb = training.training_lcb_score(row.delta_vs_base, row.se)
+                    if not eliminated and lcb > 0:
                         cand_act = dict(
                             kind="customize", target=name, option=step["option_label"],
                             step_label=step["step_label"], cost=step["cost"],
-                            delta_vs_base=row.delta_vs_base, slot=_slot_key(eligible[name].point),
+                            delta_vs_base=row.delta_vs_base, _lcb=lcb,
+                            slot=_slot_key(eligible[name].point),
                         )
                         prev = best_by_card.get(name)
-                        if prev is None or (-cand_act["delta_vs_base"], cand_act["cost"]) < (-prev["delta_vs_base"], prev["cost"]):
+                        if prev is None or (-cand_act["_lcb"], cand_act["cost"]) < (-prev["_lcb"], prev["cost"]):
                             best_by_card[name] = cand_act
                 elif kind_tag == "upgrade":
                     _, up_name = cand
                     upgrade_rows_seen += 1
                     ev = row._replace(candidate=up_name)
                     audit["ranked"].append({"cost": cs.upgrade_cost, **_pick_eval_dict(ev)})
-                    if not eliminated and row.delta_vs_base > 0 and best_upgrade is None:
-                        best_upgrade = dict(
+                    lcb = training.training_lcb_score(row.delta_vs_base, row.se)
+                    if not eliminated and lcb > 0:
+                        cand_up = dict(
                             kind="upgrade", target=up_name, cost=cs.upgrade_cost,
-                            price=cs.upgrade_cost, delta_vs_base=row.delta_vs_base,
+                            price=cs.upgrade_cost, delta_vs_base=row.delta_vs_base, _lcb=lcb,
                         )
+                        if best_upgrade is None or (-cand_up["_lcb"], cand_up["cost"]) < (-best_upgrade["_lcb"], best_upgrade["cost"]):
+                            best_upgrade = cand_up
             if actions_up and upgrade_rows_seen != len(actions_up):
                 return wait("missing upgrade evaluation")
             actions.extend(best_by_card.values())
@@ -6000,9 +6026,17 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
             best = _rank_training(cfg, name, [s for s in provable if s["cost"] <= budget], audit, deals, state=eval_state)
             if best:
                 step, delta = best
+                matched_row = next(
+                    (
+                        r for r in reversed(audit["ranked"])
+                        if r.get("target") == name and r.get("candidate") == step["step_label"]
+                    ),
+                    None,
+                )
+                lcb = training.training_lcb_score(delta, matched_row.get("se") if isinstance(matched_row, dict) else None)
                 actions.append(dict(kind="customize", target=name, option=step["option_label"],
                                     step_label=step["step_label"], cost=step["cost"], delta_vs_base=delta,
-                                    slot=_slot_key(card.point)))
+                                    _lcb=lcb, slot=_slot_key(card.point)))
         if upgrade and budget >= cs.upgrade_cost:
             if eval_state.terminal_version:
                 from gk.agent import terminal
@@ -6014,9 +6048,13 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
             if not ranked or not math.isfinite(ranked[0].delta_vs_base):
                 return wait("missing upgrade evaluation")
             audit["ranked"].extend({"cost": cs.upgrade_cost, **_pick_eval_dict(r)} for r in ranked)
-            if ranked[0].delta_vs_base > 0:
-                actions.append(dict(kind="upgrade", target=ranked[0].candidate, cost=cs.upgrade_cost,
-                                    price=cs.upgrade_cost, delta_vs_base=ranked[0].delta_vs_base))
+            up_choices = [r for r in ranked if r.candidate is not None]
+            if up_choices:
+                top_up = max(up_choices, key=lambda r: training.training_lcb_score(r.delta_vs_base, r.se))
+                top_up_lcb = training.training_lcb_score(top_up.delta_vs_base, top_up.se)
+                if top_up_lcb > 0:
+                    actions.append(dict(kind="upgrade", target=top_up.candidate, cost=cs.upgrade_cost,
+                                        price=cs.upgrade_cost, delta_vs_base=top_up.delta_vs_base, _lcb=top_up_lcb))
     if not actions:
         if target:
             return wait("unsettled training selection")
@@ -6029,7 +6067,9 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
                 return wait("training balance conflicts with affordable cards on grid")
         reason = "no positive training gain" if audit["ranked"] else "all verified training prices exceed balance"
         return tap(cs.exit_el, "exit", reason, scored=bool(audit["ranked"]))
-    actions.sort(key=lambda a: (-a["delta_vs_base"], a["cost"]))
+    actions.sort(key=lambda a: (-a.get("_lcb", a["delta_vs_base"]), a["cost"]))
+    for action in actions:
+        action.pop("_lcb", None)
     best = actions[0]
     name = best["target"]
     details = {k: val for k, val in best.items() if k != "kind"}
