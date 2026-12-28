@@ -7115,7 +7115,22 @@ def _hud_has_no_statuses(frame) -> bool:
     )
 
 
-async def reconcile_drink(r, before, trial, names, hud, name):
+_DRINK_RECONCILE_TIMEOUT = 8.0
+_DRINK_RECONCILE_POLL = 0.25
+_DRINK_RECONCILE_MAX_ATTEMPTS = 16
+
+
+async def reconcile_drink(
+    r,
+    before,
+    trial,
+    names,
+    hud,
+    name,
+    *,
+    timeout: float = _DRINK_RECONCILE_TIMEOUT,
+    max_attempts: int = _DRINK_RECONCILE_MAX_ATTEMPTS,
+):
     """After 使う, only observe. Never replan with a possibly spent slot."""
     from gk.agent.actions import Failed
 
@@ -7125,22 +7140,54 @@ async def reconcile_drink(r, before, trial, names, hud, name):
         and any(kind == "hand_pick" for kind, *_ in (trial.s.chosen or ()))
     )
     expected_hand = Counter(resolve.card_key(trial.s.cards[i].name) for i in trial.s.hand) if picked_to_hand else None
-    for _ in range(3):
+    deadline = time.monotonic() + timeout
+    reconciled = False
+    last_diag: dict[str, Any] = {}
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
         after = await read_hud(r, names)
-        if (after.get("skip") and not after.get("select") and after.get("frame") is not None
-                and after.get("turns_left") == hud["turns_left"]):
-            frame = after["frame"]
+        frame = after.get("frame")
+        hud_settled = bool(
+            after.get("skip")
+            and not after.get("select")
+            and frame is not None
+            and after.get("turns_left") == hud["turns_left"]
+        )
+        icons: list = []
+        bar_complete = False
+        observed_drinks: list[str] = []
+        observed_hand = Counter(resolve.card_key(n) for n, _ in (after.get("hand") or ()))
+        if hud_settled:
             icons = read_battle_drinks(frame, zukan_root=r.service.cfg.data / "zukan", held_row=True)
-            if complete_drink_bar(frame, icons) and [_drink_match_key(n) for _, n, _ in icons] == expected:
+            bar_complete = complete_drink_bar(frame, icons)
+            observed_drinks = [_drink_match_key(n) for _, n, _ in icons]
+            if bar_complete and observed_drinks == expected:
                 hand_ok = (
                     not picked_to_hand
-                    or (not after.get("hand_partial")
-                        and Counter(resolve.card_key(n) for n, _ in (after.get("hand") or ())) == expected_hand)
+                    or (not after.get("hand_partial") and observed_hand == expected_hand)
                 )
                 if hand_ok:
+                    reconciled = True
                     break
-        await nap(r, .25)
-    else:
+        last_diag = {
+            "attempt": attempt + 1,
+            "skip": bool(after.get("skip")),
+            "select": bool(after.get("select")),
+            "turns_left": after.get("turns_left"),
+            "expected_turns": hud.get("turns_left"),
+            "bar_complete": bar_complete,
+            "observed_drinks": observed_drinks,
+            "expected_drinks": expected,
+            "picked_to_hand": picked_to_hand,
+            "hand_partial": bool(after.get("hand_partial")),
+            "observed_hand": dict(observed_hand),
+            "expected_hand": dict(expected_hand) if expected_hand is not None else None,
+        }
+        if attempt + 1 >= attempts or time.monotonic() >= deadline:
+            break
+        await nap(r, _DRINK_RECONCILE_POLL)
+    if not reconciled:
+        log.warning("P-drink %s unresolved inventory after 使う: %s", name, last_diag)
         raise Failed(f"{name}: unresolved inventory after 使う")
     changed = {title: key for title, (key, _) in traces.STATUS.items()
                if traces.status_value(before.s, key) != traces.status_value(trial.s, key)}

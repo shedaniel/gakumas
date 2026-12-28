@@ -2414,3 +2414,222 @@ def test_wave62c_battle_drink_ocr_canonicalization(tmp_path, monkeypatch):
         asyncio.run(road.use_drink(r_bad, 0, "ほげほげドリンク", coord=(80, 900)))
     r_bad.poke.assert_not_awaited()
     r_bad.tap.assert_not_awaited()
+
+
+def test_reconcile_drink_last_held_drink_waits_for_animation_settle_to_empty_bar(monkeypatch):
+    """Consuming the sole held drink (['初星黒酢'] -> []) waits past >3 animating frames
+    until the settled battle HUD shows a verified empty drink bar ([]) and the tutored hand."""
+    import copy
+    import numpy as np
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    m = road.Mirror(
+        ["ステップの基本", "静かな意志+", "ひと呼吸+", "ステップの基本", "視線の基本"],
+        [1.0] * 8,
+        45,
+        road.load_cards(),
+        drinks=["初星黒酢"],
+        is_lesson=True,
+        clear_score=155,
+        perfect_score=330,
+    )
+    m.s.turn = 1
+    m.sync_hand(["ステップの基本", "静かな意志+", "ひと呼吸+"])
+    trial = copy.copy(m)
+    trial.s, trial.rng = m.s.copy(), copy.copy(m.rng)
+    target = sim.option_key(m.s, 3)  # second ステップの基本 in deck
+    assert trial.play_drink(0, (target,)) == "初星黒酢"
+    assert trial.remaining_drinks() == []
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    hud_before = dict(
+        turns_left=8,
+        hand=[("ステップの基本", 120.0), ("静かな意志+", 260.0), ("ひと呼吸+", 400.0)],
+        hp=45,
+        score=0,
+        genki=0,
+        select=False,
+        skip=True,
+        frame=frame,
+    )
+    animating_no_skip = dict(hud_before, skip=False)
+    animating_old_hand = dict(hud_before, hp=43)
+    settled_after = dict(
+        hud_before,
+        hp=43,
+        hand=[
+            ("静かな意志+", 85.0),
+            ("ひと呼吸+", 208.0),
+            ("ステップの基本", 332.0),
+            ("ステップの基本", 452.0),
+        ],
+    )
+    # 4 animating frames (> old 3-attempt cap) followed by the settled empty-bar frame.
+    hud_reads = AsyncMock(
+        side_effect=[
+            animating_no_skip,
+            animating_no_skip,
+            animating_no_skip,
+            animating_old_hand,
+            settled_after,
+        ]
+    )
+    monkeypatch.setattr(road, "read_hud", hud_reads)
+    monkeypatch.setattr(road, "read_battle_drinks", lambda *args, **kw: [])
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *args, **kw: True)
+    monkeypatch.setattr(road, "read_statuses", AsyncMock(return_value={"消費体力増加": {"turns": 1}}))
+
+    r = SimpleNamespace(service=SimpleNamespace(cfg=CONFIG))
+    asyncio.run(road.reconcile_drink(r, m, trial, [], hud_before, "初星黒酢"))
+    assert hud_reads.await_count == 5
+
+
+@pytest.mark.parametrize("failure_mode", ["non_hud_no_skip", "occluded_bar", "drink_still_present"])
+def test_reconcile_drink_last_held_drink_fails_closed_when_unverified(failure_mode, monkeypatch):
+    """Non-HUD, occluded/incomplete drink bar, or still-present drink must fail closed."""
+    import copy
+    import numpy as np
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    m = road.Mirror(
+        ["ステップの基本", "静かな意志+", "ひと呼吸+", "ステップの基本"],
+        [1.0] * 8,
+        45,
+        road.load_cards(),
+        drinks=["初星黒酢"],
+        is_lesson=True,
+        clear_score=155,
+        perfect_score=330,
+    )
+    m.s.turn = 1
+    m.sync_hand(["ステップの基本", "静かな意志+", "ひと呼吸+"])
+    trial = copy.copy(m)
+    trial.s, trial.rng = m.s.copy(), copy.copy(m.rng)
+    assert trial.play_drink(0, (sim.option_key(m.s, 3),)) == "初星黒酢"
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    hud_before = dict(
+        turns_left=8,
+        hand=[("ステップの基本", 120.0), ("静かな意志+", 260.0), ("ひと呼吸+", 400.0)],
+        hp=45,
+        score=0,
+        genki=0,
+        select=False,
+        skip=True,
+        frame=frame,
+    )
+    settled_hand = [
+        ("静かな意志+", 85.0),
+        ("ひと呼吸+", 208.0),
+        ("ステップの基本", 332.0),
+        ("ステップの基本", 452.0),
+    ]
+    if failure_mode == "non_hud_no_skip":
+        hud_after = dict(hud_before, skip=False, hand=settled_hand)
+        icons, bar_ok = [], True
+    elif failure_mode == "occluded_bar":
+        hud_after = dict(hud_before, hp=43, hand=settled_hand)
+        icons, bar_ok = [], False
+    else:
+        hud_after = dict(hud_before, hp=43, hand=settled_hand)
+        icons, bar_ok = [(0, "初星黒酢", (46, 899))], True
+
+    hud_reads = AsyncMock(return_value=hud_after)
+    monkeypatch.setattr(road, "read_hud", hud_reads)
+    monkeypatch.setattr(road, "read_battle_drinks", lambda *args, **kw: icons)
+    monkeypatch.setattr(road, "complete_drink_bar", lambda *args, **kw: bar_ok)
+    monkeypatch.setattr(road, "read_statuses", AsyncMock(return_value={"消費体力増加": {"turns": 1}}))
+
+    r = SimpleNamespace(service=SimpleNamespace(cfg=CONFIG))
+    with pytest.raises(Failed, match="初星黒酢: unresolved inventory after 使う"):
+        asyncio.run(road.reconcile_drink(r, m, trial, [], hud_before, "初星黒酢", max_attempts=4))
+    assert hud_reads.await_count == 4
+
+
+def test_resume_lesson_w12_after_last_drink_consumed_isolated_replay(tmp_path):
+    """Isolated tmp_path replay of W12 Lesson T1 resumed after consuming the sole drink 初星黒酢:
+    state snapshot (with drinks=['初星黒酢'], 3-card hand, hp=45) reconciles cleanly to live empty
+    drink bar ([]), hp=43, 消費体力増加 1T, and 4-card tutored hand."""
+    import json
+
+    deck = ["ステップの基本", "静かな意志+", "ひと呼吸+", "ステップの基本", "視線の基本", "思考の基本"]
+    cards = road.load_cards()
+    opening = road.Mirror(
+        deck,
+        [1.0] * 8,
+        45,
+        cards,
+        drinks=["初星黒酢"],
+        is_lesson=True,
+        clear_score=155,
+        perfect_score=330,
+    )
+    opening.s.turn = 1
+    opening.sync_hand(["ステップの基本", "静かな意志+", "ひと呼吸+"])
+    snap_dict = opening.s.to_snapshot()
+
+    traces_dir = tmp_path / "road" / "traces"
+    traces_dir.mkdir(parents=True)
+    trace_name = "葛城リーリヤ【Agitato】-produce-lesson-1798485400.jsonl"
+    (traces_dir / trace_name.replace(".jsonl", ".state.json")).write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "t": 1798485400.76,
+                "turn": 1,
+                "turns_left": 8,
+                "last_row_t": None,
+                "state": snap_dict,
+            },
+            ensure_ascii=False,
+        )
+    )
+    cfg = {
+        "idol": "葛城リーリヤ【Agitato】",
+        "stage": None,
+        "stage_key": "produce-lesson",
+        "stamina": 45,
+        "max_stamina": 45,
+        "from_turn": 1,
+        "turns": ["vi"] * 8,
+        "mults": {"vo": 1.0, "da": 1.0, "vi": 1.0},
+        "events": {},
+        "items": [],
+        "deck": deck,
+        "custom": {},
+        "drinks": ["初星黒酢"],
+        "is_lesson": True,
+        "clear_score": 155,
+        "perfect_score": 330,
+    }
+    (traces_dir / trace_name.replace(".jsonl", ".config.json")).write_text(
+        json.dumps(cfg, ensure_ascii=False)
+    )
+
+    m = road.Mirror(deck, [1.0] * 8, 43, cards, drinks=[], is_lesson=True, clear_score=155, perfect_score=330)
+    m.s.turn = 1
+    steps: list[tuple[str, str]] = []
+
+    async def step(msg: str, level: str = "info"):
+        steps.append((level, msg))
+
+    r = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+        road_trace=trace_name,
+        step=step,
+    )
+    hud = {"turns_left": 8, "score": 0, "hp": 43, "genki": 0, "held_drinks": []}
+    asyncio.run(road.resume_from_trace(r, m, cfg, 1, hud))
+    assert any("restored full state snapshot" in msg for _, msg in steps)
+    assert m.remaining_drinks() == []
+    m.sync_status({"消費体力増加": {"turns": 1}}, 43, 0)
+    m.sync_hand(["静かな意志+", "ひと呼吸+", "ステップの基本", "ステップの基本"])
+    assert m.s.stamina == 43
+    assert m.s.tbuff.get("double_cost") == 1
+    assert [m.s.cards[i].name for i in m.s.hand] == [
+        "静かな意志+",
+        "ひと呼吸+",
+        "ステップの基本",
+        "ステップの基本",
+    ]
+    assert m.remaining_drinks() == []
