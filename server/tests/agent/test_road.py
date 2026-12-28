@@ -333,7 +333,9 @@ def test_status_check_due():
     assert status_check_due(s, {**hud, "hp": 28}, 7, {6}, 4, None).startswith("体力")
     assert status_check_due(s, hud, 8, set(), 4, None) == ""
     assert status_check_due(s, hud, 9, set(), 4, None) == ""
-    assert status_check_due(s, hud, 10, set(), 4, None) == "periodic check"
+    assert status_check_due(s, hud, 10, set(), 4, None) == ""
+    assert status_check_due(s, hud, 11, set(), 4, None) == ""
+    assert status_check_due(s, hud, 12, set(), 4, None) == "periodic check"
     assert status_check_due(s, hud, 8, set(), 4, None, partial=True) == "periodic check"
     assert status_check_due(s, {**hud, "score": None}, 8, set(), 4, None) == "periodic check"
     assert status_check_due(s, {**hud, "hp": 28}, 6, set(), 4, None).startswith("体力")

@@ -477,3 +477,137 @@ def test_settled_result_frame_gates_and_keeps_double_read_ranking(monkeypatch):
     r_no_frame = SimpleNamespace(scene=AsyncMock(side_effect=lambda *a, **kw: next(scenes2)), step=AsyncMock())
     got2 = asyncio.run(road.settled_result(r_no_frame, timeout=10.0))
     assert got2 is v2 and r_no_frame.scene.await_count == 2
+
+
+# ─────────────────────────── 4. Wave 64A-4: cropped part= polling & status_check_due interval=8 ───────────────────────────
+
+
+def test_skip_changes_and_wait_hand_still_use_cropped_frame_part_and_coarser_poll(monkeypatch):
+    """Wave 64A-4: `skip_changes` (0.12s poll) and `_wait_hand_still` (0.10s poll) request cropped
+    `r.frame(part=...)` when supported, and fall back gracefully to full `r.frame()` on mock runners
+    that do not accept `part=`."""
+    assert road.SKIP_CHANGES_POLL_S == pytest.approx(0.12)
+    assert road.HAND_STILL_POLL_S == pytest.approx(0.10)
+
+    # Synthetic full frame with SKIP visible at (476, 592, 48, 40) and hidden version.
+    f_hidden = np.full((960, 540, 3), 80, np.uint8)
+    f_shown = f_hidden.copy()
+    # Make white ~0.75 and dark ~0.10 in [592:612, 476:524] so `_skip_shown_patch` is True.
+    patch = np.full((20, 48, 3), 240, np.uint8)
+    patch[:, :5] = 40      # ~10.4% dark
+    patch[:, 5:12] = 150   # ~14.6% mid -> ~75% white
+    f_shown[592:612, 476:524] = patch
+    assert road._skip_shown_patch(f_shown[592:632, 476:524]) is True
+    assert road._skip_shown_patch(f_hidden[592:632, 476:524]) is False
+
+    now = [100.0]
+    naps: list[float] = []
+
+    async def fake_nap(_r, s: float) -> None:
+        naps.append(s)
+        now[0] += s
+
+    monkeypatch.setattr(road.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    # Case A: `skip_changes` with `part=`-capable runner passes cropped `part=(476, 592, 48, 40)` and polls at 0.12s.
+    parts_seen: list[tuple[int, int, int, int] | None] = []
+    seq_a = iter([f_hidden, f_hidden, f_shown])
+
+    async def part_frame(*, part=None):
+        parts_seen.append(part)
+        f = next(seq_a, f_shown)
+        if part is not None:
+            x, y, w, h = part
+            return f[y:y + h, x:x + w]
+        return f
+
+    r_part = SimpleNamespace(road_produce=False, frame=part_frame)
+    assert asyncio.run(road.skip_changes(r_part, 1.0, shown=True)) is True
+    assert parts_seen == [(476, 592, 48, 40)] * 3
+    assert naps == pytest.approx([0.12, 0.12])
+
+    # Case B: `skip_changes` on produce mode with cached skip region polls cropped `part=region`, then verifies once with full frame.
+    naps.clear()
+    parts_prod: list[tuple[int, int, int, int] | None] = []
+    cached_region = (468, 584, 64, 50)
+    f_prod_off = np.full((960, 540, 3), 80, np.uint8)
+    f_prod_on = f_prod_off.copy()
+    p_on = np.full((50, 64, 3), 240, np.uint8)
+    p_on[:, :4] = 40
+    f_prod_on[584:634, 468:532] = p_on
+    seq_prod = iter([f_prod_off, f_prod_on, f_prod_on])
+
+    async def prod_frame(*, part=None):
+        parts_prod.append(part)
+        f = next(seq_prod, f_prod_on)
+        if part is not None:
+            x, y, w, h = part
+            return f[y:y + h, x:x + w]
+        return f
+
+    monkeypatch.setattr(road.battle_targets, "hand_and_skip", lambda _f: {"skip": cached_region, "hand": (0, 818, 540, 42)})
+    r_prod = SimpleNamespace(road_produce=True, _skip_region_cache=cached_region, frame=prod_frame)
+    assert asyncio.run(road.skip_changes(r_prod, 1.0, shown=True)) is True
+    assert parts_prod == [cached_region, cached_region, None]
+    assert naps == pytest.approx([0.12])
+
+    # Case C: Mock runner whose `frame()` does NOT accept `part=` falls back cleanly in both `skip_changes` and `_wait_hand_still`.
+    naps.clear()
+    seq_legacy = iter([f_hidden, f_shown])
+
+    async def legacy_frame():
+        return next(seq_legacy, f_shown)
+
+    r_legacy = SimpleNamespace(road_produce=False, frame=legacy_frame)
+    assert asyncio.run(road.skip_changes(r_legacy, 1.0, shown=True)) is True
+    assert naps == pytest.approx([0.12])
+
+    # Case D: `_wait_hand_still` uses cropped `part=hand_region`, 0.10s poll, and waits out moving hand before settling.
+    naps.clear()
+    hand_region = (0, 818, 540, 42)
+    f_h0 = np.full((960, 540, 3), 60, np.uint8)
+    f_h1 = np.full((960, 540, 3), 200, np.uint8)  # moved (diff = 140 > 1.5)
+    f_h2 = f_h1.copy()                             # calm (diff = 0 <= 1.5)
+    hand_parts: list[tuple[int, int, int, int] | None] = []
+    hand_seq = iter([f_h1, f_h2, f_h2])
+
+    async def hand_part_frame(*, part=None):
+        hand_parts.append(part)
+        f = next(hand_seq, f_h2)
+        if part is not None:
+            x, y, w, h = part
+            return f[y:y + h, x:x + w]
+        return f
+
+    r_hand = SimpleNamespace(frame=hand_part_frame)
+    asyncio.run(road._wait_hand_still(r_hand, initial=f_h0))
+    assert hand_parts == [hand_region, hand_region]
+    assert naps == pytest.approx([0.10, 0.10])
+
+    # Case E: `_wait_hand_still` fallback for mock runner without `part=`.
+    naps.clear()
+    hand_seq_legacy = iter([f_h0, f_h0])
+    r_hand_legacy = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=next(hand_seq_legacy, f_h0)))
+    asyncio.run(road._wait_hand_still(r_hand_legacy, initial=f_h0))
+    assert naps == pytest.approx([0.10])
+
+
+def test_status_check_due_periodic_interval_8():
+    """Wave 64A-4: verified non-partial periodic `status_check_due` fires at interval=8 while preserving
+    immediate reads on event turns, drift turns, misplays, and interval=4 on partial/unverified turns."""
+    from gk.exam import sim
+
+    s = sim.State.__new__(sim.State)
+    s.stamina, s.genki, s.score = 30, 10, 5000
+    hud = {"hp": 30, "genki": 10, "score": 5020}
+
+    assert road.status_check_due(s, hud, 7, set(), 1, None) == ""
+    assert road.status_check_due(s, hud, 8, set(), 1, None) == ""
+    assert road.status_check_due(s, hud, 9, set(), 1, None) == "periodic check"
+    # Partial or unverified scalars remain at interval=4.
+    assert road.status_check_due(s, hud, 5, set(), 1, None, partial=True) == "periodic check"
+    assert road.status_check_due(s, {**hud, "score": None}, 5, set(), 1, None) == "periodic check"
+    # Drift and event turns still fire immediately.
+    assert road.status_check_due(s, {**hud, "hp": 25}, 2, set(), 1, None).startswith("体力")
+    assert road.status_check_due(s, hud, 3, {3}, 1, None) == "stage event"

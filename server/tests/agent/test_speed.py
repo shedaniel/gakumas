@@ -405,6 +405,8 @@ def test_status_check_due_deduplicates_turn_after_stage_event():
     assert road.status_check_due(s, {**hud, "genki": None}, 4, ev_turns, 3, None) == "stage event"
     assert road.status_check_due(s, {**hud, "score": None}, 4, ev_turns, 3, None) == "stage event"
 
-    # Misplay and periodic checks remain untouched.
+    # Misplay and periodic checks remain untouched (interval=8 when scalars verified & not partial).
     assert road.status_check_due(s, hud, 4, ev_turns, 3, {"meant": "a"}) == "misplay"
-    assert road.status_check_due(s, hud, 10, set(), 4, None) == "periodic check"
+    assert road.status_check_due(s, hud, 10, set(), 4, None) == ""
+    assert road.status_check_due(s, hud, 11, set(), 4, None) == ""
+    assert road.status_check_due(s, hud, 12, set(), 4, None) == "periodic check"

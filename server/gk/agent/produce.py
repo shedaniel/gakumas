@@ -4155,6 +4155,7 @@ class ProduceState:
     retry_context: dict[str, Any] | None = None  # fresh final result only, never restored
     retry_entry: dict[str, Any] | None = None  # original inventory until the battle reread
     last_battle_spec: dict[str, Any] | None = None
+    battle_items_verified: bool = False
     final_rank: str | None = None
     final_score: int | None = None
     memory_generated: bool = False
@@ -4257,6 +4258,7 @@ class ProduceState:
                 and self._applied_sig_item in self.items
             ):
                 self.items.remove(self._applied_sig_item)
+                self.battle_items_verified = False
             base_sig = _base_card_name(info.signature_item_name)
             if not any(_base_card_name(it) == base_sig for it in self.items):
                 self.add_item(info.signature_item_name)
@@ -4409,6 +4411,7 @@ class ProduceState:
         cleaned = (name or "").strip()
         if not cleaned:
             return
+        self.battle_items_verified = False
         if resolve.resolver() is None:
             if cleaned not in self.items:
                 self.items.append(cleaned)
@@ -4626,6 +4629,7 @@ class ProduceState:
             "growth_reading": growth.validated(self.growth_reading, self.idol),
             "school_weeks": list(self.school_weeks),
             "last_battle_spec": self.last_battle_spec,
+            "battle_items_verified": bool(self.battle_items_verified),
             "terminal_version": self.terminal_version,
             "terminal_setup": self.terminal_setup,
             "campaign_origin": self.campaign_origin,
@@ -4776,6 +4780,7 @@ class ProduceState:
         # for a deliberately empty item list or a uniform distribution.
         if "items" in raw:
             st.items = [str(item) for item in raw["items"] or ()]
+        st.battle_items_verified = bool(raw.get("battle_items_verified", False))
         if "deck" in raw:
             st.deck = [str(card) for card in raw["deck"] or ()]
         if isinstance(raw_weights, Mapping):
@@ -11555,6 +11560,8 @@ def scout_scene(
                                              "reason": "advance verified memory effect"}
                     return result
         pitem_name = info.acquired_item if "pitem_popup" in info.cues else None
+        if "pitem_popup" in info.cues and state is not None:
+            st.battle_items_verified = False
         if pitem_name:
             if state is not None:
                 st.add_item(pitem_name)
@@ -14070,6 +14077,8 @@ async def _run_battle_handoff(
     known_items = _merge_battle_items(state.items, None, sig_item=sig_item, plan=state.resolve_plan())
     if battle_spec is not None:
         battle_spec["items"] = list(known_items)
+        if state.battle_items_verified and known_items:
+            battle_spec["items_verified"] = True
         if state.difficulty == "legend":
             battle_spec["challenge_items"] = state.challenge_items()
             battle_spec["challenge_triggers"] = dict(state.challenge_triggers)
@@ -14227,6 +14236,23 @@ async def _run_battle_handoff(
                 sig_item=state._applied_sig_item,
                 plan=state.resolve_plan(),
             )
+        is_midterm_exam = (
+            not eff_lesson
+            and isinstance(battle_spec, Mapping)
+            and battle_spec.get("kind") == "midterm"
+        )
+        if is_midterm_exam:
+            # Clearing Midterm can upgrade the idol's signature P-item without changing Pアイテム(N).
+            state.battle_items_verified = False
+        elif (
+            battle_res.get("items_scanned") is True
+            and not battle_res.get("items_skipped")
+        ) or (
+            "items_scanned" not in battle_res
+            and battle_res.get("items_skipped") is False
+            and battle_res.get("items") is not None
+        ):
+            state.battle_items_verified = True
     elif mirror is not None and getattr(mirror, "s", None) is not None:
         state.drinks = mirror.remaining_drinks()
         state.stamina = max(0, int(mirror.s.stamina))
@@ -14332,6 +14358,8 @@ STEP4_CHALLENGE_PANEL_MAX_WAITS = 4
 WAIT_PRODUCE_SCREEN_TIMEOUT_S = 25.0  # normal commus, 3-stat rank-ups & concerts take 13–22s
 FRAME_GATE_POLL_S: float = 0.15
 FRAME_GATE_TRANSITION_MAX_S: float = 1.80
+FRAME_GATE_STILL_MAX_S: float = 2.50
+FRAME_GATE_STILL_CONSECUTIVE: int = 2
 FRAME_GATE_POST_TAP_MAX_S: float = 0.80
 FRAME_GATE_DIFF_THRESHOLD: float = 0.5
 _FRAME_GATED_UNKNOWN_WAIT_KINDS: frozenset[str] = frozenset({
@@ -14952,13 +14980,17 @@ async def _wait_frame_change_or_settle(
     diff_threshold: float | None = None,
     min_initial_wait_s: float | None = None,
     post_tap: bool = False,
+    require_still: bool = False,
 ) -> str | None:
     """Gate expensive `/api/scene` OCR calls behind cheap local `r.frame()` pixel diffs.
 
     Polls `r.frame()` every `poll_s` (bounded by `max_wait_s`) while the frame is unchanged
     (`diff < diff_threshold`) or blank/dark (`actions.is_blank_transition_frame`), exiting as soon
     as a non-blank pixel change occurs and settles for `settle_s` (default `MIN_SETTLE_AFTER_TAP`).
-    Returns `"changed"`, `"timeout"`, `"unavailable"`, or `None` when `r` has no `frame()`.
+    When `require_still=True` (animated transitions on consecutive retries), instead waits out moving
+    animation frames until `FRAME_GATE_STILL_CONSECUTIVE` consecutive still non-blank frame pairs
+    (`diff < diff_threshold`) occur or `max_wait_s` (`FRAME_GATE_STILL_MAX_S`) elapses.
+    Returns `"changed"`, `"still"`, `"timeout"`, `"unavailable"`, or `None` when `r` has no `frame()`.
     """
     if not callable(getattr(r, "frame", None)):
         return None
@@ -14980,7 +15012,8 @@ async def _wait_frame_change_or_settle(
         else max(0.0, float(settle_s))
     )
     poll_interval = max(0.01, float(FRAME_GATE_POLL_S if poll_s is None else poll_s))
-    budget_s = max(0.0, float(FRAME_GATE_TRANSITION_MAX_S if max_wait_s is None else max_wait_s))
+    default_max_s = FRAME_GATE_STILL_MAX_S if require_still else FRAME_GATE_TRANSITION_MAX_S
+    budget_s = max(0.0, float(default_max_s if max_wait_s is None else max_wait_s))
     threshold = float(FRAME_GATE_DIFF_THRESHOLD if diff_threshold is None else diff_threshold)
     if min_initial_wait_s is None:
         initial_s = min(float(_actions.MIN_SETTLE_AFTER_TAP), budget_s) if post_tap else 0.0
@@ -14991,6 +15024,33 @@ async def _wait_frame_change_or_settle(
     started = float(clock_fn())
     waited_s = 0.0
     saw_blank = ref_blank
+
+    if require_still:
+        prev_thumb = ref_thumb
+        still_count = 0
+        while True:
+            elapsed = max(waited_s, float(clock_fn()) - started)
+            remaining = budget_s - elapsed
+            if remaining <= 1e-6:
+                return "timeout"
+            step_s = min(poll_interval, remaining)
+            await nap(r, step_s)
+            waited_s += step_s
+            cur = await _try_grab_frame(r)
+            if cur is None:
+                return "unavailable"
+            if _actions.is_blank_transition_frame(cur):
+                prev_thumb = None
+                still_count = 0
+                continue
+            cur_thumb = _actions._frame_thumb(cur)
+            if prev_thumb is not None and _actions._thumb_diff(cur_thumb, prev_thumb) < threshold:
+                still_count += 1
+                if still_count >= FRAME_GATE_STILL_CONSECUTIVE:
+                    return "still"
+            else:
+                still_count = 0
+            prev_thumb = cur_thumb
 
     if initial_s > 0.0:
         await nap(r, initial_s)
@@ -18288,7 +18348,7 @@ async def produce_play(r: Run) -> str:
                     if not did_skip_tap:
                         _align_poll_ts(r, v)
                     if not did_skip_tap and wait_kind in _FRAME_GATED_UNKNOWN_WAIT_KINDS:
-                        if await _wait_frame_change_or_settle(r) is None:
+                        if await _wait_frame_change_or_settle(r, require_still=(attempts >= 2)) is None:
                             await nap(r, sleep_s)
                     else:
                         await nap(r, sleep_s)

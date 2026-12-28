@@ -565,3 +565,197 @@ def test_produce_play_frame_gate_loading_cap_and_post_tap_settle(tmp_path, monke
         actions.MIN_SETTLE_AFTER_TAP,
         actions.MIN_SETTLE_AFTER_TAP,
     ])
+
+
+def test_battle_items_verified_lifecycle_and_fail_closed_invalidation(tmp_path, monkeypatch):
+    """Wave 64A-4: `battle_items_verified` starts False (Battle 1 does not set `items_verified=True`),
+    becomes True only after a full `Pアイテム` scan (`items_scanned=True, items_skipped=False`),
+    stays True across skipped scans, round-trips via `to_dict`/`from_dict`, and flips back to False
+    on P-item acquisition, `pitem_popup`, or Midterm exam completion."""
+    from gk.agent import produce, road
+    from gk.agent.scene import El, View
+
+    st = produce.ProduceState(
+        run_id="items-verified-test",
+        idol="花海咲季",
+        plan="センス",
+        week=1,
+        items=["初星ブレス"],
+    )
+    assert st.battle_items_verified is False
+
+    seen_specs: list[dict] = []
+    battle_results = iter([
+        # Battle 1 (W1 Lesson): full P-item scan reconciles items -> sets battle_items_verified=True.
+        {"stamina": 25, "max_stamina": 35, "items": ["初星ブレス", "夢へのリスタート"], "items_scanned": True, "items_skipped": False},
+        # Battle 2 (W2 Lesson): receives items_verified=True, skips P-item tab -> keeps battle_items_verified=True.
+        {"stamina": 20, "max_stamina": 35, "items": ["初星ブレス", "夢へのリスタート"], "items_scanned": False, "items_skipped": True},
+        # Battle 3 (W3 Lesson, after new P-item acquired): items_verified is NOT set -> full scan restores True.
+        {"stamina": 18, "max_stamina": 35, "items": ["初星ブレス", "夢へのリスタート", "はつぼしブレスレット"], "items_scanned": True, "items_skipped": False},
+        # Battle 4 (W10 Midterm Exam): receives items_verified=True, but completing Midterm invalidates to False
+        # because Midterm clear can upgrade the idol's signature P-item without changing Pアイテム(N).
+        {"stamina": 15, "max_stamina": 35, "items": ["初星ブレス", "夢へのリスタート", "はつぼしブレスレット"], "items_scanned": False, "items_skipped": True},
+    ])
+
+    async def fake_play_battle(r, think, **kwargs):
+        seen_specs.append(dict(kwargs.get("battle_spec") or {}))
+        r.battle_result = next(battle_results)
+        return "CLEAR"
+
+    monkeypatch.setattr(road, "play_battle", fake_play_battle)
+
+    async def _step(_msg, _kind="info"):
+        return None
+
+    r = SimpleNamespace(
+        args={},
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+        step=_step,
+    )
+    guard = produce.ProduceGuard()
+
+    # Battle 1: starts False -> battle_spec must NOT set items_verified=True.
+    asyncio.run(produce._run_battle_handoff(r, st, think=0.1, guard=guard, is_lesson=True))
+    assert seen_specs[-1].get("items_verified") is None
+    assert st.battle_items_verified is True
+
+    # Serialization preserves battle_items_verified=True across checkpoints (while legacy dicts default False).
+    restored = produce.ProduceState.from_dict(st.to_dict())
+    assert restored.battle_items_verified is True
+    legacy_dict = st.to_dict()
+    legacy_dict.pop("battle_items_verified", None)
+    assert produce.ProduceState.from_dict(legacy_dict).battle_items_verified is False
+
+    # Battle 2: battle_items_verified=True -> passes items_verified=True; skipped scan keeps it True.
+    st.week = 2
+    asyncio.run(produce._run_battle_handoff(r, st, think=0.1, guard=guard, is_lesson=True))
+    assert seen_specs[-1].get("items_verified") is True
+    assert st.battle_items_verified is True
+
+    # Acquiring a new P-item MUST fail-closed invalidate battle_items_verified -> False.
+    st.add_item("はつぼしブレスレット")
+    assert st.battle_items_verified is False
+
+    # Battle 3: invalidated -> battle_spec omits items_verified; full scan sets it back to True.
+    st.week = 3
+    asyncio.run(produce._run_battle_handoff(r, st, think=0.1, guard=guard, is_lesson=True))
+    assert seen_specs[-1].get("items_verified") is None
+    assert st.battle_items_verified is True
+
+    # Unrecognized `pitem_popup` in `scout_scene` also invalidates fail-closed.
+    popup_v = View(
+        [
+            El("text", (0.2, 0.25, 0.6, 0.05), "Pアイテム獲得"),
+            El("text", (0.15, 0.65, 0.7, 0.06), "ターン終了時、スコア+5"),
+            El("button", (0.35, 0.85, 0.3, 0.06), "次へ", "primary"),
+        ],
+        ts=10.0,
+    )
+    info = produce.inspect_produce_screen(popup_v)
+    assert info.kind == "popup_reward" and "pitem_popup" in info.cues
+    produce.scout_scene(popup_v, st)
+    assert st.battle_items_verified is False
+
+    # Restore True before Midterm exam; completing Midterm MUST invalidate to False.
+    st.battle_items_verified = True
+    st.week = st.midterm_week
+    asyncio.run(produce._run_battle_handoff(r, st, think=0.1, guard=guard, is_lesson=False))
+    assert seen_specs[-1].get("items_verified") is True
+    assert st.battle_items_verified is False
+
+
+def test_frame_gate_require_still_waits_out_animations_and_exits_on_two_still_frames(tmp_path, monkeypatch):
+    """Wave 64A-4: `require_still=True` waits out moving animation frames up to `FRAME_GATE_STILL_MAX_S` (2.5s),
+    resets on blank frames, exits immediately on 2 consecutive still non-blank frames (`diff < 0.5`),
+    and in `produce_play` activates on `attempts >= 2` while always falling through to `r.scene()`."""
+    import numpy as np
+    from gk.agent import produce
+    from gk.agent.scene import El, View
+
+    assert produce.FRAME_GATE_STILL_MAX_S == pytest.approx(2.50)
+    assert produce.FRAME_GATE_STILL_CONSECUTIVE == 2
+
+    naps: list[float] = []
+
+    async def fake_nap(_r, sec: float) -> None:
+        naps.append(sec)
+
+    monkeypatch.setattr(produce, "nap", fake_nap)
+
+    f_blank = np.zeros((64, 64, 3), dtype=np.uint8)
+    f_anim1 = np.full((64, 64, 3), 60, dtype=np.uint8)
+    f_anim2 = np.full((64, 64, 3), 100, dtype=np.uint8)
+    f_anim3 = np.full((64, 64, 3), 140, dtype=np.uint8)
+    f_settled = np.full((64, 64, 3), 190, dtype=np.uint8)
+
+    # 1. Moving animation -> blank -> settled -> 2 consecutive still frames => exits immediately with "still".
+    seq = iter([f_anim1, f_anim2, f_anim3, f_blank, f_settled, f_settled, f_settled])
+
+    async def anim_then_still_frame():
+        return next(seq, f_settled)
+
+    res = asyncio.run(
+        produce._wait_frame_change_or_settle(
+            SimpleNamespace(frame=anim_then_still_frame),
+            require_still=True,
+            max_wait_s=2.50,
+            poll_s=0.15,
+        )
+    )
+    assert res == "still"
+    # Polls: anim2 (diff), anim3 (diff), blank (reset), settled (prev=settled, still=0), settled (still=1), settled (still=2 -> exit).
+    assert naps == pytest.approx([0.15] * 6)
+
+    # 2. Continuous moving animation hits bounded cap (2.50s / 0.60s test cap) and returns "timeout" (never hangs).
+    naps.clear()
+    tick = [0]
+
+    async def endless_anim_frame():
+        tick[0] += 1
+        return np.full((64, 64, 3), 50 + (tick[0] * 37) % 180, dtype=np.uint8)
+
+    res_cap = asyncio.run(
+        produce._wait_frame_change_or_settle(
+            SimpleNamespace(frame=endless_anim_frame),
+            require_still=True,
+            max_wait_s=0.60,
+            poll_s=0.15,
+        )
+    )
+    assert res_cap == "timeout"
+    assert naps == pytest.approx([0.15] * 4)
+
+    # 3. End-to-end `produce_play`: loading attempt 1 uses `require_still=False`, attempt 2 uses `require_still=True`,
+    #    and EVERY step still falls through to `r.scene()` (preserving UNKNOWN_LOADING_MAX_RETRIES fail-closed limit).
+    naps.clear()
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_MAX_RETRIES", 3)
+    gate_calls: list[bool] = []
+
+    async def spy_gate(r, **kw):
+        gate_calls.append(bool(kw.get("require_still", False)))
+        return "still" if kw.get("require_still") else "changed"
+
+    monkeypatch.setattr(produce, "_wait_frame_change_or_settle", spy_gate)
+    loading_view = View([El("text", (0.3, 0.5, 0.4, 0.05), "NOW LOADING")], ts=300.0)
+    scene_calls = 0
+
+    async def _loading_scene(*_a, **_kw):
+        nonlocal scene_calls
+        scene_calls += 1
+        return View(list(loading_view.elements), ts=300.0 + scene_calls)
+
+    async def _step(_msg, _kind="info"):
+        return None
+
+    r_loading = SimpleNamespace(
+        args={"dry_run": "0", "max_steps": "5"},
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path / "still_loading")),
+        tapped_at=0.0,
+        scene=_loading_scene,
+        frame=endless_anim_frame,
+        step=_step,
+    )
+    out = asyncio.run(produce.produce_play(r_loading))
+    assert out == "stopped safely on unknown screen after 3 step(s)"
+    assert scene_calls == 3
+    assert gate_calls == [False, True]

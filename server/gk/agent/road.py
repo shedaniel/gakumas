@@ -2311,7 +2311,7 @@ def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], las
     """Fast mode (road `fast=1`): why the status list must be read at the start of `turn`, or "" to trust the
     mirror. Read on a stage event's turn, on the turn after an event only when stage rules have `partial`
     gaps or HUD scalars cannot be verified against the mirror, after a misplay, whenever the HUD's
-    体力 / 元気 / score disagree with the mirror's prediction, and every 6 turns when all three scalars match
+    体力 / 元気 / score disagree with the mirror's prediction, and every 8 turns when all three scalars match
     and stage rules have no `partial` gaps (else every 4 turns)."""
     if turn in ev_turns:
         return "stage event"
@@ -2329,7 +2329,7 @@ def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], las
     scalars_verified = hp_ok and genki_ok and score is not None
     if turn - 1 in ev_turns and (partial or not scalars_verified):
         return "stage event"
-    interval = 6 if (scalars_verified and not partial) else 4
+    interval = 8 if (scalars_verified and not partial) else 4
     if turn - last >= interval:
         return "periodic check"
     return ""
@@ -3274,6 +3274,7 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
     if can_skip_items:
         piles["items"] = {}
         piles["items_skipped"] = True
+        piles["items_scanned"] = False
     else:
         v = await r.scene(timeout=10)
         if tab := _find_popup_tab(v, "Pアイテム"):
@@ -3301,8 +3302,10 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
             piles["items"] = snapped.items
             piles["item_ids"] = {k: v.get("id") for k, v in snapped.resolutions.items()}
             piles["item_notes"] = list(snapped.notes)
+            piles["items_scanned"] = True
         else:
             piles["items"] = {}
+            piles["items_scanned"] = False
     for _ in range(5):  # closing can be swallowed while a tab is still animating: check it went
         v = await r.scene(timeout=10)
         if not (b := v.find("閉じる", ("button",))):
@@ -5242,6 +5245,10 @@ def _skip_patch_visible(patch: np.ndarray) -> bool:
     return bool((patch.min(axis=2) > 200).mean() > .45 and (patch.max(axis=2) < 120).mean() > .025)
 
 
+SKIP_CHANGES_POLL_S = 0.12
+HAND_STILL_POLL_S = 0.10
+
+
 async def _frame_part(r: Run, part: tuple[int, int, int, int]) -> np.ndarray:
     """Grab only `part` (x, y, w, h) when `r.frame` accepts `part=`; slice a full frame otherwise."""
     x, y, w, h = part
@@ -5249,8 +5256,12 @@ async def _frame_part(r: Run, part: tuple[int, int, int, int]) -> np.ndarray:
         patch = await r.frame(part=part)
     except TypeError:
         full = await r.frame()
+        if not (isinstance(full, np.ndarray) and full.ndim == 3):
+            return np.empty((0, 0, 3), np.uint8)
         return full[y:y + h, x:x + w]
-    if isinstance(patch, np.ndarray) and patch.shape[:2] == (h, w):
+    if not (isinstance(patch, np.ndarray) and patch.ndim == 3):
+        return np.empty((0, 0, 3), np.uint8)
+    if patch.shape[:2] == (h, w):
         return patch
     return patch[y:y + h, x:x + w]
 
@@ -5270,8 +5281,8 @@ def _skip_visible(r: Run, frame: np.ndarray) -> bool:
     return _skip_patch_visible(patch)
 
 
-async def skip_changes(r: Run, limit: float, shown: bool) -> bool:
-    """Wait until skip_shown(frame) is `shown`, at most `limit` s, polling a narrow sub-region every 0.08 s.
+async def skip_changes(r: Run, limit: float, shown: bool, *, poll: float = SKIP_CHANGES_POLL_S) -> bool:
+    """Wait until skip_shown(frame) is `shown`, at most `limit` s, polling a narrow sub-region every 0.12 s.
     Whether it did."""
     end = time.monotonic() + limit
     produce = bool(getattr(r, "road_produce", False))
@@ -5292,10 +5303,10 @@ async def skip_changes(r: Run, limit: float, shown: bool) -> bool:
         rem = end - time.monotonic()
         if rem <= 0:
             return False
-        await nap(r, min(0.08, rem))
+        await nap(r, min(poll, rem))
 
 
-async def _wait_hand_still(r: Run, hold: float = 0.10, limit: float = 0.75, poll: float = 0.06,
+async def _wait_hand_still(r: Run, hold: float = 0.10, limit: float = 0.75, poll: float = HAND_STILL_POLL_S,
                            *, initial: np.ndarray | None = None) -> None:
     """Wait briefly until the hand label strip stops sliding before paying for `read_hud` OCR."""
     end = time.monotonic() + limit
@@ -5317,7 +5328,7 @@ async def _wait_hand_still(r: Run, hold: float = 0.10, limit: float = 0.75, poll
             return
         if diff > HUD_PIXEL_STABLE_THRESHOLD:
             still_since = time.monotonic()
-        elif time.monotonic() - still_since >= hold:
+        elif time.monotonic() - still_since >= hold - 1e-9:
             return
         prev = cur
 
@@ -9087,6 +9098,8 @@ async def play_battle(
         "deck_read": deck_read,
         "read_deck_complete": bool(handoff_deck and deck_read.get("complete") and deck_read["opening"]),
         "items": list(items) + [k for k in map_items if k not in items],
+        "items_skipped": bool(piles.get("items_skipped")),
+        "items_scanned": bool(not cached and piles.get("items_scanned") and not piles.get("items_skipped")),
         "turns": int(total),
         "is_lesson": bool(is_lesson),
     }
