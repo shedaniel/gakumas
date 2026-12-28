@@ -1502,9 +1502,12 @@ pub const LEGACY_BASE_SP_RATE: f64 = 0.25;
 /// The user's producer level (2026-12-27).
 pub const DEFAULT_PRODUCER_LEVEL: u32 = 61;
 
-/// Minimum coupled rollout deals for inner `shop_stock` / `finish_training` decisions,
-/// preventing low-deal (`<= 3`) winner's curse under `Effort::Balanced`.
+/// Minimum coupled rollout deals for inner `shop_stock` / `finish_training` decisions
+/// under `InnerPolicy::Full` and on W17 (`is_final_visit`), preventing low-deal winner's curse.
 pub(super) const SHOP_TRAINING_MIN_DEALS: usize = 6;
+/// Minimum coupled rollout deals for mid-campaign (`!is_final_visit`) inner `shop_stock` /
+/// `finish_training` decisions under `InnerPolicy::FastInner` (still `>= 4` for LCB gating).
+pub(super) const SHOP_TRAINING_FAST_INNER_MIN_DEALS: usize = 4;
 /// LCB z-multiplier (`delta - z * se > 0`) for inner `shop_stock` / `finish_training`
 /// decisions whenever `opts.deals >= 4`.
 pub(super) const SHOP_TRAINING_LCB_Z: f64 = 0.5;
@@ -2980,11 +2983,15 @@ impl<'a> SimState<'a> {
         }
     }
 
-    pub(super) fn shop_training_opts(&mut self) -> RolloutOptions {
+    pub(super) fn shop_training_opts(&mut self, week: u32) -> RolloutOptions {
         let mut opts = self.rollout_opts();
-        if self.inner_policy != InnerPolicy::Screen {
-            opts.deals = opts.deals.max(SHOP_TRAINING_MIN_DEALS);
-        }
+        let is_final_visit = week + 1 == self.env.master.final_week();
+        let min_deals = match self.inner_policy {
+            InnerPolicy::Screen => 0,
+            InnerPolicy::FastInner if !is_final_visit => SHOP_TRAINING_FAST_INNER_MIN_DEALS,
+            InnerPolicy::Full | InnerPolicy::FastInner => SHOP_TRAINING_MIN_DEALS,
+        };
+        opts.deals = opts.deals.max(min_deals);
         opts
     }
 
@@ -3964,7 +3971,7 @@ impl<'a> SimState<'a> {
             // Compare unlike purchases on the same deals. Retain the exact
             // drink replacement selected by the ranker instead of paying and
             // then running a second vote that can decline the purchase.
-            let opts = self.shop_training_opts();
+            let opts = self.shop_training_opts(week);
             let use_lcb = opts.deals >= 4;
             let score_of = |delta: f64, se: f64| Self::shop_training_lcb_score(delta, se, opts.deals);
             let training_edits = if next_week_is_training && use_lcb {

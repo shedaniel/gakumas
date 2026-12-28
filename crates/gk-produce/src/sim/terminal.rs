@@ -7,7 +7,8 @@ use std::hash::{Hash, Hasher};
 const RACE_BATCH: usize = 4;
 const RACE_MIN_SEEDS: usize = 8;
 const RACE_Z: f64 = 2.58;
-const ADAPTIVE_DEFAULT_Z: f64 = 2.0;
+const ADAPTIVE_DEFAULT_Z: f64 = 1.28;
+const ADAPTIVE_DEFAULT_EVPI_EVAL: f64 = 50.0;
 
 fn is_zero(v: &usize) -> bool {
     *v == 0
@@ -76,17 +77,23 @@ pub struct Request {
     /// Opt-in effort tier (`"lossless" | "high" | "balanced" | "semifast" | "fast" | "turbofast"`, default `"lossless"`).
     #[serde(default)]
     pub effort: Effort,
-    /// Optional adaptive paired-SE refinement cap (total seeds, e.g. `48`).
-    /// When `Some(max_seeds)` with `max_seeds > seeds.len()`, if the top-2 non-eliminated
-    /// contenders after `seeds.len()` are not separated by `adaptive_z` paired SE (default `2.0`),
-    /// incrementally extend only the close contenders in paired batches up to `max_seeds`
-    /// using contiguous continuation seeds and warm `SharedCaches`.
-    // POLICY[TERM-02] Adaptive paired-SE deal refinement on close terminal comparisons.
+    /// Optional adaptive paired-SE / EVPI refinement cap (total seeds, e.g. `32` or `48`).
+    /// When `Some(max_seeds)` with `max_seeds > seeds.len()`, if any surviving contender
+    /// after `seeds.len()` is neither separated from the leader by `adaptive_z` paired SE
+    /// (default `1.28`) nor within the `adaptive_evpi_eval` expected-regret indifference
+    /// zone (default `50.0` Eval), incrementally extend only the leader and remaining close
+    /// contenders in paired batches up to `max_seeds` using contiguous continuation seeds
+    /// and warm `SharedCaches`.
+    // POLICY[TERM-02] Adaptive paired-SE / EVPI deal refinement on close terminal comparisons.
     #[serde(default)]
     pub adaptive_max_seeds: Option<usize>,
-    /// Paired-SE separation threshold for adaptive refinement (default `2.0`).
+    /// Paired-SE separation threshold for adaptive refinement (default `1.28`).
     #[serde(default)]
     pub adaptive_z: Option<f64>,
+    /// Expected-value-of-perfect-information (expected-regret) indifference stop threshold
+    /// in `評価値` units (default `50.0`; `<= 0.0` disables EVPI and uses `adaptive_z` only).
+    #[serde(default)]
+    pub adaptive_evpi_eval: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
@@ -1735,23 +1742,66 @@ fn leader_early_stop(
     true
 }
 
-/// Pure adaptive paired-SE contender selection helper (unit-testable).
+/// Complementary error function `erfc(x)` for `x >= 0` via Abramowitz & Stegun 7.1.26
+/// (max absolute error `< 1.5e-7`, zero external dependencies).
+fn erfc_nonneg(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.3275911 * x);
+    let poly = t
+        * (0.254829592
+            + t * (-0.284496736
+                + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    poly * (-x * x).exp()
+}
+
+/// Standard normal upper tail probability `Phi(-z) = P(Z >= z)`.
+fn normal_tail_cdf(z: f64) -> f64 {
+    if z >= 0.0 {
+        0.5 * erfc_nonneg(z * std::f64::consts::FRAC_1_SQRT_2)
+    } else {
+        1.0 - 0.5 * erfc_nonneg((-z) * std::f64::consts::FRAC_1_SQRT_2)
+    }
+}
+
+/// Exact normal expected-value-of-perfect-information (expected regret) in `評価値`
+/// when choosing the current leader over a contender with mean gap `gap = leader - contender`
+/// and paired standard error `se`: `E[max(0, X)] = se * phi(z) - gap * Phi(-z)` where `z = gap / se`.
+pub(crate) fn normal_expected_regret(gap: f64, se: f64) -> f64 {
+    if !gap.is_finite() || !se.is_finite() {
+        return f64::INFINITY;
+    }
+    if se <= 0.0 {
+        return (-gap).max(0.0);
+    }
+    let z = gap / se;
+    let phi = (-0.5 * z * z).exp() / (2.0 * std::f64::consts::PI).sqrt();
+    let tail = normal_tail_cdf(z);
+    (se * phi - gap * tail).max(0.0)
+}
+
+/// Pure adaptive paired-SE / EVPI contender selection helper (unit-testable).
 /// Given active contenders that all have `evaluated` paired grades, returns the subset
-/// that still need additional paired seeds because the leader does not yet beat every
-/// other active contender by `mean_diff > z * paired_se` (with `mean_diff > 0.0`).
-/// Whenever a non-empty refinement batch is returned and `base_rep` is in `active_reps`,
-/// `base_rep` is always retained so `delta_vs_base` / `paired_se_vs_base` and final
-/// ranking remain strictly paired across all refined seeds.
+/// (leader + unpruned contenders) that still need additional paired seeds.
+/// A contender is pruned when EITHER:
+/// - `mean_diff > 0.0 && mean_diff >= z * paired_se` (paired-SE separation), OR
+/// - `evpi_eval > 0.0 && normal_expected_regret(mean_diff, paired_se) <= evpi_eval`
+///   (expected Eval lost by picking the leader is within the indifference zone).
+/// Clearly-losing choices (including `base_rep` when not close to the leader) are pruned;
+/// `delta_vs_base` / `paired_se_vs_base` remain strictly paired over `min(len, base_len)`.
 /// Returns an empty `Vec` when `active_reps.len() < 2`, `evaluated < 2`, `z <= 0.0`,
-/// or the leader already leads all other active contenders by `> z * paired_se`.
+/// or no contender remains unpruned.
 fn adaptive_close_contenders(
     active_reps: &[usize],
-    base_rep: usize,
     rep_grades: &[Vec<i32>],
     evaluated: usize,
     z: f64,
+    evpi_eval: f64,
 ) -> Vec<usize> {
-    if active_reps.len() < 2 || evaluated < 2 || !z.is_finite() || z <= 0.0 {
+    if active_reps.len() < 2
+        || evaluated < 2
+        || !z.is_finite()
+        || z <= 0.0
+        || !evpi_eval.is_finite()
+    {
         return Vec::new();
     }
     let mut ranked_active: Vec<(usize, f64)> = active_reps
@@ -1783,7 +1833,10 @@ fn adaptive_close_contenders(
         }
         let (_, mean_diff, _, paired_se) =
             crate::pick::paired_stats(&leader_scores[..pair_len], &cand_scores[..pair_len]);
-        if !(mean_diff > 0.0 && (mean_diff - z * paired_se) > 0.0) {
+        let z_separated = mean_diff > 0.0 && (mean_diff - z * paired_se) >= 0.0;
+        let evpi_indifferent =
+            evpi_eval > 0.0 && normal_expected_regret(mean_diff, paired_se) <= evpi_eval;
+        if !(z_separated || evpi_indifferent) {
             close_set.insert(rep);
         }
     }
@@ -1791,9 +1844,6 @@ fn adaptive_close_contenders(
         return Vec::new();
     }
     close_set.insert(leader);
-    if active_reps.contains(&base_rep) {
-        close_set.insert(base_rep);
-    }
     active_reps
         .iter()
         .copied()
@@ -2087,25 +2137,27 @@ fn evaluate_inner(
         }
     }
 
-    // POLICY[TERM-02] Adaptive paired-SE deal refinement: when enabled and top contenders
-    // are still within `adaptive_z` paired SE after `total_seeds`, incrementally extend
-    // only those close contenders with contiguous continuation seeds reusing `SharedCaches`.
+    // POLICY[TERM-02] Adaptive paired-SE / EVPI deal refinement: when enabled and top contenders
+    // remain within `adaptive_z` paired SE and above `adaptive_evpi_eval` expected regret after
+    // `total_seeds`, incrementally extend only the leader and close contenders with contiguous
+    // continuation seeds reusing `SharedCaches`.
     let mut all_seeds = r.seeds.clone();
     let mut extra_seeds: Vec<u64> = Vec::new();
     let mut adaptive_rounds = 0usize;
     if !early_stopped {
         if let Some(max_seeds) = r.adaptive_max_seeds.filter(|&m| m > total_seeds) {
             let z = r.adaptive_z.unwrap_or(ADAPTIVE_DEFAULT_Z);
+            let evpi_eval = r.adaptive_evpi_eval.unwrap_or(ADAPTIVE_DEFAULT_EVPI_EVAL);
             let step = total_seeds.clamp(4, 16);
             let mut current_seeds = total_seeds;
             let mut adaptive_active = active;
             while current_seeds < max_seeds && adaptive_active.len() >= 2 {
                 let close = adaptive_close_contenders(
                     &adaptive_active,
-                    base_rep,
                     &rep_grades,
                     current_seeds,
                     z,
+                    evpi_eval,
                 );
                 if close.is_empty() {
                     break;
@@ -3057,82 +3109,120 @@ mod tests {
     }
 
     #[test]
+    fn normal_expected_regret_properties_and_edge_cases() {
+        // Exact analytical value at gap = 0: se * phi(0) = se / sqrt(2 * pi).
+        let at_zero = normal_expected_regret(0.0, 100.0);
+        let expected_zero = 100.0 / (2.0 * std::f64::consts::PI).sqrt();
+        assert!(
+            (at_zero - expected_zero).abs() < 1e-6,
+            "at gap=0 expected {expected_zero}, got {at_zero}"
+        );
+
+        // Monotonically decreasing in gap for fixed se > 0.
+        let r0 = normal_expected_regret(0.0, 200.0);
+        let r1 = normal_expected_regret(100.0, 200.0);
+        let r2 = normal_expected_regret(250.0, 200.0);
+        let r3 = normal_expected_regret(600.0, 200.0);
+        assert!(r0 > r1 && r1 > r2 && r2 > r3 && r3 >= 0.0);
+
+        // Monotonically increasing in se for fixed gap >= 0.
+        let s1 = normal_expected_regret(150.0, 100.0);
+        let s2 = normal_expected_regret(150.0, 200.0);
+        let s3 = normal_expected_regret(150.0, 400.0);
+        assert!(s1 < s2 && s2 < s3);
+
+        // se == 0 edge cases: clear winner -> 0.0; tie -> 0.0; negative gap -> -gap.
+        assert_eq!(normal_expected_regret(500.0, 0.0), 0.0);
+        assert_eq!(normal_expected_regret(0.0, 0.0), 0.0);
+        assert_eq!(normal_expected_regret(-120.0, 0.0), 120.0);
+        assert_eq!(normal_expected_regret(100.0, -5.0), 0.0);
+
+        // Non-finite inputs fail safe (infinite regret -> do not prune).
+        assert!(normal_expected_regret(f64::NAN, 100.0).is_infinite());
+        assert!(normal_expected_regret(100.0, f64::INFINITY).is_infinite());
+    }
+
+    #[test]
     fn adaptive_close_contenders_selects_only_unseparated_contenders() {
-        // Case 1: Leader (rep 1) beats rep 0 (base) and rep 2 by >> 2.0 paired SE -> empty (no extra deals).
+        // Case 1: Leader (rep 1) beats rep 0 (base) and rep 2 by >> z paired SE -> empty.
         let clear = vec![
             vec![14000, 14100, 13900, 14050],
             vec![15000, 15100, 14900, 15050], // +1000 every seed (SE = 0)
             vec![13500, 13600, 13400, 13550],
         ];
-        assert!(adaptive_close_contenders(&[0, 1, 2], 0, &clear, 4, 2.0).is_empty());
+        assert!(adaptive_close_contenders(&[0, 1, 2], &clear, 4, 1.28, 50.0).is_empty());
 
-        // Case 2: Rep 1 leads rep 2 by noisy small margin (< 2 SE), while base_rep (0) and
-        // non-base rep 3 are both far behind (> 2 SE).
-        // Base_rep (0) MUST stay retained alongside [1, 2] so delta_vs_base and final ranking
-        // remain strictly paired, while dominated non-base rep 3 is still dropped.
+        // Case 2: Rep 1 leads rep 2 by noisy small margin (< z SE, EVPI > 50), while
+        // base_rep (0) and non-base rep 3 are both far behind (> z SE).
+        // Clearly-losing base_rep (0) and rep 3 are both pruned; only [1, 2] refine.
         let close_top2_with_base_and_dominated = vec![
             vec![12000, 12100, 11900, 12050], // rep 0 (base): -2500 behind leader every seed
-            vec![14600, 14400, 14700, 14300], // rep 1 (leader): mean 14500
-            vec![14400, 14500, 14500, 14400], // rep 2 (close): mean 14450, diffs [+200, -100, +200, -100], SE ~86.6
+            vec![14800, 14200, 14900, 14100], // rep 1 (leader): mean 14500
+            vec![14300, 14600, 14400, 14500], // rep 2 (close): mean 14450, diffs [+500,-400,+500,-400], SE ~259.8 -> EVPI ~80.5 > 50
             vec![11800, 11900, 11700, 11850], // rep 3 (dominated non-base): -2700 behind leader
         ];
         assert_eq!(
-            adaptive_close_contenders(&[0, 1, 2, 3], 0, &close_top2_with_base_and_dominated, 4, 2.0),
-            vec![0, 1, 2]
-        );
-        // If base_rep is not in active_reps, it must not be injected.
-        assert_eq!(
-            adaptive_close_contenders(&[1, 2, 3], 0, &close_top2_with_base_and_dominated, 4, 2.0),
+            adaptive_close_contenders(&[0, 1, 2, 3], &close_top2_with_base_and_dominated, 4, 1.28, 50.0),
             vec![1, 2]
         );
 
-        // Case 3: All 3 contenders close -> all 3 returned in original order.
-        let close_all3 = vec![
-            vec![14500, 14400, 14600, 14300],
-            vec![14600, 14400, 14700, 14300],
-            vec![14400, 14500, 14500, 14400],
+        // Case 3: Small noisy gap with low SE -> EVPI <= 50 stops even though z < 1.28!
+        let low_evpi_pair = vec![
+            vec![14600, 14400, 14700, 14300], // mean 14500
+            vec![14400, 14500, 14500, 14400], // mean 14450, diffs [+200,-100,+200,-100], SE ~86.6 -> z=0.58 < 1.28, EVPI ~15.4 <= 50
         ];
+        assert!(
+            adaptive_close_contenders(&[0, 1], &low_evpi_pair, 4, 1.28, 50.0).is_empty(),
+            "EVPI <= 50 Eval must stop early even when z < 1.28"
+        );
+        // With EVPI disabled (0.0), z=0.58 < 1.28 keeps refining.
         assert_eq!(
-            adaptive_close_contenders(&[0, 1, 2], 0, &close_all3, 4, 2.0),
-            vec![0, 1, 2]
+            adaptive_close_contenders(&[0, 1], &low_evpi_pair, 4, 1.28, 0.0),
+            vec![0, 1]
         );
 
-        // Case 4: Exact tie -> both returned.
+        // Case 4: Exact tie (gap=0, SE=0) -> EVPI=0 stops when evpi_eval > 0; keeps both when evpi_eval == 0.
         let tied = vec![vec![14500, 14600, 14400, 14550], vec![14500, 14600, 14400, 14550]];
-        assert_eq!(adaptive_close_contenders(&[0, 1], 0, &tied, 4, 2.0), vec![0, 1]);
+        assert!(adaptive_close_contenders(&[0, 1], &tied, 4, 1.28, 50.0).is_empty());
+        assert_eq!(adaptive_close_contenders(&[0, 1], &tied, 4, 2.0, 0.0), vec![0, 1]);
 
-        // Guard cases: < 2 contenders, < 2 evaluated seeds, non-positive z.
-        assert!(adaptive_close_contenders(&[0], 0, &close_all3, 4, 2.0).is_empty());
-        assert!(adaptive_close_contenders(&[0, 1], 0, &close_all3, 1, 2.0).is_empty());
-        assert!(adaptive_close_contenders(&[0, 1], 0, &close_all3, 4, 0.0).is_empty());
+        // Guard cases: < 2 contenders, < 2 evaluated seeds, non-positive z, NaN evpi.
+        assert!(adaptive_close_contenders(&[0], &close_top2_with_base_and_dominated, 4, 1.28, 50.0).is_empty());
+        assert!(adaptive_close_contenders(&[1, 2], &close_top2_with_base_and_dominated, 1, 1.28, 50.0).is_empty());
+        assert!(adaptive_close_contenders(&[1, 2], &close_top2_with_base_and_dominated, 4, 0.0, 50.0).is_empty());
+        assert!(adaptive_close_contenders(&[1, 2], &close_top2_with_base_and_dominated, 4, 1.28, f64::NAN).is_empty());
     }
 
     #[test]
-    fn adaptive_close_contenders_retains_base_rep_at_16_seeds_when_third_contender_is_close() {
-        // Reproduces Live Run #8 W17 相談 bug:
-        // At 16 seeds, leader (rep 1) beats base_rep (rep 0, `save`) by > 2 SE,
-        // while a 3rd contender (rep 2) is within 2 SE of leader (rep 1) and a 4th
-        // contender (rep 3) is > 2 SE behind.
-        // `base_rep` (0) MUST stay in the adaptive batch so `save` receives all paired
-        // continuation seeds alongside the leader and close contender.
-        let base_save: Vec<i32> = (0..16).map(|i| 16000 + (i % 4) * 50).collect();
-        let leader: Vec<i32> = (0..16).map(|i| 16600 + (i % 4) * 50 + if i % 2 == 0 { 120 } else { -80 }).collect();
-        let close_contender: Vec<i32> = (0..16).map(|i| 16580 + (i % 4) * 50 + if i % 2 == 0 { -80 } else { 120 }).collect();
-        let dominated_other: Vec<i32> = (0..16).map(|i| 15500 + (i % 4) * 50).collect();
+    fn adaptive_close_contenders_prunes_clearly_losing_base_rep_at_16_seeds() {
+        // At 16 seeds, leader (rep 1) beats base_rep (rep 0, `save`) by > 1.28 SE,
+        // while a 3rd contender (rep 2) has high paired variance (EVPI > 50 Eval, z < 1.28)
+        // and a 4th contender (rep 3) is far behind.
+        // Only [1, 2] refine; clearly-losing base_rep (0) and rep 3 are pruned.
+        let base_save: Vec<i32> = (0..16).map(|i| 15500 + (i % 4) * 50).collect();
+        let leader: Vec<i32> = (0..16)
+            .map(|i| 16600 + (i % 4) * 50 + if i % 2 == 0 { 400 } else { -360 })
+            .collect();
+        let close_contender: Vec<i32> = (0..16)
+            .map(|i| 16590 + (i % 4) * 50 + if i % 2 == 0 { -360 } else { 400 })
+            .collect();
+        let dominated_other: Vec<i32> = (0..16).map(|i| 15200 + (i % 4) * 50).collect();
 
-        // Confirm preconditions: leader beats base_save by > 2 SE, while close_contender is within 2 SE.
         let to_f64 = |v: &[i32]| v.iter().map(|&g| f64::from(g)).collect::<Vec<_>>();
         let (_, diff_base, _, se_base) = crate::pick::paired_stats(&to_f64(&leader), &to_f64(&base_save));
-        assert!(diff_base > 2.0 * se_base, "leader must beat base_save by > 2 SE");
+        assert!(diff_base > 1.28 * se_base, "leader must beat base_save by > 1.28 SE");
         let (_, diff_close, _, se_close) = crate::pick::paired_stats(&to_f64(&leader), &to_f64(&close_contender));
-        assert!(diff_close <= 2.0 * se_close, "close_contender must be within 2 SE of leader");
+        assert!(
+            normal_expected_regret(diff_close, se_close) > 50.0,
+            "close_contender must have EVPI > 50 Eval"
+        );
 
         let grades = vec![base_save, leader, close_contender, dominated_other];
-        let batch = adaptive_close_contenders(&[0, 1, 2, 3], 0, &grades, 16, 2.0);
+        let batch = adaptive_close_contenders(&[0, 1, 2, 3], &grades, 16, 1.28, 50.0);
         assert_eq!(
             batch,
-            vec![0, 1, 2],
-            "adaptive batch must retain base_rep (0) with leader (1) and close contender (2), dropping dominated non-base (3)"
+            vec![1, 2],
+            "adaptive batch must prune clearly-losing base_rep (0) and rep 3, refining only [1, 2]"
         );
     }
 
@@ -3194,6 +3284,7 @@ mod tests {
             "workers": 2,
             "adaptive_max_seeds": 12,
             "adaptive_z": 2.0,
+            "adaptive_evpi_eval": 0.0,
             "choices": [
                 {"kind": "activity", "name": "rest"},
                 {"kind": "lesson", "stat": "da", "sp": true},
@@ -3223,10 +3314,6 @@ mod tests {
             "expected refined winner seeds in 5..=12, got {}",
             top_row.seeds_evaluated
         );
-        assert_eq!(
-            base_row.seeds_evaluated, top_row.seeds_evaluated,
-            "baseline choice 0 must receive all paired adaptive seeds alongside the leader"
-        );
         let expected_mean =
             top_row.grades.iter().map(|&g| f64::from(g)).sum::<f64>() / top_row.grades.len() as f64;
         assert!(
@@ -3235,12 +3322,19 @@ mod tests {
             top_row.mean_grade,
             expected_mean
         );
-        let expected_delta = top_row.mean_grade - base_row.mean_grade;
+        let pair_len = top_row.grades.len().min(base_row.grades.len());
+        let expected_delta = top_row.grades[..pair_len]
+            .iter()
+            .zip(&base_row.grades[..pair_len])
+            .map(|(&a, &b)| f64::from(a - b))
+            .sum::<f64>()
+            / pair_len as f64;
         assert!(
             (top_row.delta_vs_base - expected_delta).abs() < 1e-6,
-            "refined delta_vs_base {} must match full paired mean diff {}",
+            "refined delta_vs_base {} must match paired mean diff {} over {} shared seeds",
             top_row.delta_vs_base,
-            expected_delta
+            expected_delta,
+            pair_len
         );
     }
 

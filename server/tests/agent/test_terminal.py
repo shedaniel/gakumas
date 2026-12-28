@@ -2690,22 +2690,24 @@ def test_activity_sets_adaptive_paired_se_refinement_and_merges_extra_seeds():
             terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)):
         rec, report = terminal.activity(st, options, 16)
         assert rec.kind == "lesson" and rec.stat == "vi" and rec.score == 15100.0
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 96
-        assert seen_reqs[-1]["adaptive_z"] == 2.0
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_z"] == 1.28
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
         assert report["seeds"][-2:] == [1016, 1017]
         assert len(report["seeds"]) == 18
 
-        # 48 deals still extends up to the 96-deal week_schedule cap when contenders are close.
-        terminal.activity(st, options, 48)
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 96
-        assert seen_reqs[-1]["adaptive_z"] == 2.0
+        # 32 deals still extends up to the 48-deal week_schedule cap when contenders are close.
+        terminal.activity(st, options, 32)
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_z"] == 1.28
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
 
         # Single-option week_schedule does NOT request adaptive refinement.
         terminal.activity(st, [options[0]], 16)
         assert "adaptive_max_seeds" not in seen_reqs[-1]
 
-        # Already at/above the 96-deal cap does NOT request adaptive refinement.
-        terminal.activity(st, options, 96)
+        # Already at/above the 48-deal cap does NOT request adaptive refinement.
+        terminal.activity(st, options, 48)
         assert "adaptive_max_seeds" not in seen_reqs[-1]
 
         # Subsequent non-activity terminal.evaluate must NOT inherit adaptive_max_seeds.
@@ -2765,35 +2767,38 @@ def test_rewards_card_pick_drink_pick_shop_and_legend_pick_adaptive_and_effort_f
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
             terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)):
-        # 1. card_pick passes adaptive_max_seeds=48, adaptive_z=2.0 and resets ContextVar.
+        # 1. card_pick passes adaptive_max_seeds=32, adaptive_z=1.28, adaptive_evpi_eval=50.0 and resets ContextVar.
         terminal.rewards(st, ["存在感", "ハイタッチ"], 16, "card", True)
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
-        assert seen_reqs[-1]["adaptive_z"] == 2.0
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_z"] == 1.28
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
         assert seen_reqs[-1]["effort"] == "semifast"
         assert terminal._adaptive_spec.get() is None
 
-        # Single-choice card_pick or deals >= 48 does not enable adaptive refinement.
+        # Single-choice card_pick or deals >= 32 does not enable adaptive refinement.
         terminal.rewards(st, ["存在感"], 16, "card", False)
         assert "adaptive_max_seeds" not in seen_reqs[-1]
-        terminal.rewards(st, ["存在感", "ハイタッチ"], 48, "card", True)
+        terminal.rewards(st, ["存在感", "ハイタッチ"], 32, "card", True)
         assert "adaptive_max_seeds" not in seen_reqs[-1]
 
-        # 2. drink_pick passes adaptive_max_seeds=48, adaptive_z=2.0 and resets ContextVar.
+        # 2. drink_pick passes adaptive_max_seeds=32, adaptive_z=1.28, adaptive_evpi_eval=50.0 and resets ContextVar.
         terminal.rewards(st, ["アイスコーヒー", "ブーストエキス"], 16, "drink", True)
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
-        assert seen_reqs[-1]["adaptive_z"] == 2.0
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_z"] == 1.28
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
         assert seen_reqs[-1]["effort"] == "semifast"
         assert terminal._adaptive_spec.get() is None
 
-        # 3. shop passes adaptive_max_seeds=48, adaptive_z=2.0 and resets ContextVar.
+        # 3. shop passes adaptive_max_seeds=32, adaptive_z=1.28, adaptive_evpi_eval=50.0 and resets ContextVar.
         cs = NS(upgrade_el=None, delete_el=None, delete_cost=None, upgrade_cost=None)
         cards = [
             NS(name=n, price=50, el=NS(state="", kind="tile", text=n, centre=(0.2 + i * 0.2, 0.3)))
             for i, n in enumerate(("存在感", "ハイタッチ"))
         ]
         terminal.shop(st, cs, cards, [], 16, list)
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
-        assert seen_reqs[-1]["adaptive_z"] == 2.0
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_z"] == 1.28
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
         assert seen_reqs[-1]["effort"] == "semifast"
         assert terminal._adaptive_spec.get() is None
 
@@ -2816,8 +2821,9 @@ def test_rewards_card_pick_drink_pick_shop_and_legend_pick_adaptive_and_effort_f
         report = {"parsed": {}}
         legend_reward.card_grid(grid, st, cp, report, 16)
         assert seen_reqs[-1]["effort"] == "balanced"
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
-        assert seen_reqs[-1]["adaptive_z"] == 2.0
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_z"] == 1.28
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
         assert terminal._adaptive_spec.get() is None
         assert terminal._effort_floor.get() is None
 
@@ -2825,13 +2831,13 @@ def test_rewards_card_pick_drink_pick_shop_and_legend_pick_adaptive_and_effort_f
         monkeypatch.setenv("GK_TERMINAL_EFFORT", "high")
         legend_reward.card_grid(grid, st, cp, {"parsed": {}}, 16)
         assert seen_reqs[-1]["effort"] == "high"
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
         assert terminal._effort_floor.get() is None
 
         monkeypatch.setenv("GK_TERMINAL_EFFORT", "lossless")
         legend_reward.card_grid(grid, st, cp, {"parsed": {}}, 16)
         assert "effort" not in seen_reqs[-1]
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
         assert terminal._effort_floor.get() is None
 
         # Subsequent plain evaluate does not inherit adaptive_max_seeds or effort floor.
@@ -2862,6 +2868,39 @@ def test_rewards_card_pick_drink_pick_shop_and_legend_pick_adaptive_and_effort_f
         assert err_report["recommendation"]["action"] == "wait_legend"
         assert terminal._adaptive_spec.get() is None
         assert terminal._effort_floor.get() is None
+
+
+def test_shop_uses_paired_delta_vs_base_when_base_rep_pruned_earlier():
+    """When adaptive EVPI pruning stops base_rep (save) at 16 seeds while top contenders
+    refine to 32 seeds, terminal.shop must use Rust's paired delta_vs_base rather than
+    subtracting mismatched-seed mean_grades."""
+    st = ProduceState("shop-paired", idol="葛城リーリヤ【Agitato】", week=13, p_points=250, deck=["眠気"], terminal_version=1)
+    cs = NS(upgrade_el=None, delete_el=None, delete_cost=None, upgrade_cost=None)
+    cards = [
+        NS(name=n, price=50, el=NS(state="", kind="tile", text=n, centre=(0.2 + i * 0.2, 0.3)))
+        for i, n in enumerate(("存在感", "ハイタッチ"))
+    ]
+
+    def fake_terminal(*_args):
+        # Refined winner (index 1, 32 seeds) has lower raw 32-seed mean than 16-seed save mean
+        # due to harder continuation seeds, but positive paired delta_vs_base (+420.0) on shared 16 seeds.
+        return {
+            "best_index": 1,
+            "ranked": [
+                {"index": 1, "mean_grade": 15800.0, "delta_vs_base": 420.0, "paired_se_vs_base": 90.0, "win_rate_vs_base": 0.75, "seeds_evaluated": 32},
+                {"index": 2, "mean_grade": 15750.0, "delta_vs_base": 370.0, "paired_se_vs_base": 95.0, "win_rate_vs_base": 0.70, "seeds_evaluated": 32},
+                {"index": 0, "mean_grade": 15900.0, "delta_vs_base": 0.0, "paired_se_vs_base": 0.0, "win_rate_vs_base": 0.0, "seeds_evaluated": 16},
+            ],
+        }
+
+    with patch.object(terminal, "setup_for", return_value={}), patch.object(
+            terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
+            terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)):
+        picks, _report, options = terminal.shop(st, cs, cards, [], 16, list)
+        assert len(picks) == 1
+        assert picks[0]["target"] == "存在感"
+        assert picks[0]["delta_vs_base"] == 420.0
+        assert options[1]["delta_vs_base"] == 420.0
 
 
 def test_w17_consult_prunes_exam_excluded_basics_when_remove_basic_active():

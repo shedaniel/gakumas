@@ -16,9 +16,9 @@ if TYPE_CHECKING:
 
 VENUES = {"consult", "special_guidance"}
 LABELS = {"相談": "consult", "特別指導": "special_guidance", "休む": "rest"}
-_W17_BASE_DEALS = 96
-_W17_ADAPTIVE_MAX_DEALS = 192
-_W17_ADAPTIVE_Z = 2.0
+_W17_BASE_DEALS = 64
+_W17_ADAPTIVE_MAX_DEALS = 128
+_W17_ADAPTIVE_Z = 1.28
 _DEFAULT_PRE_EXAM_RECOVERY_PERMIL = 700
 
 
@@ -73,8 +73,8 @@ def indexed_forecast(st, rest_available, deals):
         (row for row in rows if row["index"] != 0),
         key=lambda row: (
             bool(row.get("eliminated")),
-            -float(row["mean_grade"] if "mean_grade" in row else statistics.mean(row["grades"])),
             -len(row["grades"]),
+            -float(row["mean_grade"] if "mean_grade" in row else statistics.mean(row["grades"])),
         ),
     )
     winner, *others = ranked

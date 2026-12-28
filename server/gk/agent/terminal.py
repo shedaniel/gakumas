@@ -28,9 +28,10 @@ _EFFORT_RANK = {
     "high": 4,
     "lossless": 5,
 }
-_ADAPTIVE_MAX_DEALS = 48
-_ADAPTIVE_Z = 2.0
-_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = 96
+_ADAPTIVE_MAX_DEALS = 32
+_ADAPTIVE_Z = 1.28
+_ADAPTIVE_EVPI_EVAL = 50.0
+_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = 48
 _WEEK_SCHEDULE_ADAPTIVE_Z = _ADAPTIVE_Z
 
 
@@ -79,10 +80,11 @@ def _adaptive_refinement(
     *,
     max_deals: int = _ADAPTIVE_MAX_DEALS,
     z: float = _ADAPTIVE_Z,
+    evpi_eval: float = _ADAPTIVE_EVPI_EVAL,
 ):
     # POLICY[TERM-02] Adaptively extend paired deals on close multi-choice comparisons.
     token = (
-        _adaptive_spec.set((int(max_deals), float(z)))
+        _adaptive_spec.set((int(max_deals), float(z), float(evpi_eval)))
         if len(choices) >= 2 and int(deals) < int(max_deals)
         else None
     )
@@ -175,7 +177,15 @@ def custom_slots(state):
     return slots
 
 
-def comparison_inputs(state, choices, deals, *, adaptive_max_seeds=None, adaptive_z=None):
+def comparison_inputs(
+    state,
+    choices,
+    deals,
+    *,
+    adaptive_max_seeds=None,
+    adaptive_z=None,
+    adaptive_evpi_eval=None,
+):
     setup = setup_for(state)
     slots = custom_slots(state)
     request = dict(
@@ -201,13 +211,21 @@ def comparison_inputs(state, choices, deals, *, adaptive_max_seeds=None, adaptiv
     if adaptive_max_seeds is None:
         spec = _adaptive_spec.get()
         if spec is not None:
-            adaptive_max_seeds, spec_z = spec
+            if len(spec) == 3:
+                adaptive_max_seeds, spec_z, spec_evpi = spec
+            else:
+                adaptive_max_seeds, spec_z = spec
+                spec_evpi = None
             if adaptive_z is None:
                 adaptive_z = spec_z
+            if adaptive_evpi_eval is None:
+                adaptive_evpi_eval = spec_evpi
     if adaptive_max_seeds is not None and int(adaptive_max_seeds) > int(deals):
         request["adaptive_max_seeds"] = int(adaptive_max_seeds)
         if adaptive_z is not None:
             request["adaptive_z"] = float(adaptive_z)
+        if adaptive_evpi_eval is not None:
+            request["adaptive_evpi_eval"] = float(adaptive_evpi_eval)
     key = json.dumps([state.campaign_origin, request, setup], sort_keys=True, allow_nan=False)
     return setup, request, key
 
@@ -664,7 +682,8 @@ def shop(state, cs, cards, drinks, deals, slot_key):
             visit_cache[visit_key] = {"choices": deepcopy(choices), "report": deepcopy(report)}
     rows = {row["index"]: row for row in report["ranked"]}
     for i, option in enumerate(options):
-        option.update(delta_vs_base=rows[i]["mean_grade"] - rows[0]["mean_grade"], forecast=True, terminal=True)
+        delta = rows[i].get("delta_vs_base", rows[i]["mean_grade"] - rows[0]["mean_grade"])
+        option.update(delta_vs_base=delta, forecast=True, terminal=True)
     best = options[report["best_index"]]
     return ([best] if best["delta_vs_base"] > 0 else []), report, options
 

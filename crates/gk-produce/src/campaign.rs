@@ -198,7 +198,7 @@ impl SimState<'_> {
                     });
                 }
             }
-            let opts = self.shop_training_opts();
+            let opts = self.shop_training_opts(week);
             let spec = self.eval_stage_spec(week);
             let Ok(mut norm) = normalize_stage_spec(&spec, Some(&self.env.master)) else {
                 break;
