@@ -14422,6 +14422,7 @@ _MODERATE_SETTLE_ACTIONS: frozenset[str] = frozenset({
     "confirm_skip_drink",
     "confirm_upgrade",
     "confirm_delete",
+    "confirm_delete_payment",
     "confirm_change",
     "confirm_reroll",
     "reroll_offer",
@@ -14869,6 +14870,8 @@ def _post_tap_settle_s(
         if action == "dismiss_popup":
             return SETTLE_FAST_S
     if not post_produce and action in ("setup_next", "dismiss_setup_modal"):
+        return max(SETTLE_MODERATE_S, SETTLE_SETUP_TRANSITION_S)
+    if action == "confirm_delete":
         return max(SETTLE_MODERATE_S, SETTLE_SETUP_TRANSITION_S)
     if action in _MODERATE_SETTLE_ACTIONS:
         return SETTLE_MODERATE_S
@@ -15669,63 +15672,16 @@ def _reconcile_unreceipted_training_after_reopen(data_dir: Path, state: ProduceS
     return True
 
 
-def _find_reconcilable_consult_delete(
+def _verify_unreceipted_consult_delete_checkpoint(
     data_dir: Path,
     state: ProduceState,
-    v: View,
-    *,
-    allow_parked: bool = False,
-) -> tuple[dict[str, Any], int] | None:
-    """Verify an unreceipted `confirm_delete_payment` against sealed parent checkpoint evidence."""
+    last_ev: Mapping[str, Any],
+    card: str,
+    cost: int,
+) -> dict[str, Any] | None:
+    """Verify sealed parent checkpoint evidence for an unreceipted `confirm_delete_payment`."""
     import hashlib
 
-    trailing_reopen = False
-    last_ev: dict[str, Any] | None = None
-    last_idx: int | None = None
-    for idx in range(len(state.prior_history) - 1, -1, -1):
-        ev = state.prior_history[idx]
-        if not ev.get("planned_tap"):
-            continue
-        label = (ev["planned_tap"] or {}).get("label") or ""
-        if ev.get("week") == state.week and _is_reopen_label(label):
-            trailing_reopen = True
-            continue
-        last_ev = ev
-        last_idx = idx
-        break
-    reopened = bool(
-        getattr(state, "_reopened_from_title", False)
-        or trailing_reopen
-        or any(_is_reopen_label((ev.get("planned_tap") or {}).get("label") or "") for ev in state.history)
-    )
-    if any(
-        ev.get("planned_tap") and not _is_reopen_label((ev["planned_tap"] or {}).get("label") or "")
-        for ev in state.history
-    ):
-        return None
-    if not reopened and not allow_parked:
-        return None
-    if inspect_produce_screen(v).kind != "consult":
-        return None
-    cs = parse_consult_screen(v, delete_count=state.consult_delete_count)
-    if (
-        cs.is_tokubetsu_shido
-        or cs.is_custom_picker
-        or cs.is_exchange_confirm
-        or cs.is_customize_confirm
-        or cs.is_exit_confirm
-        or cs.p_points is None
-        or cs.delete_el is None
-        or cs.delete_el.state == "dim"
-    ):
-        return None
-    if last_ev is None or last_idx is None or last_ev.get("week") != state.week or last_ev.get("screen") != "setup_modal":
-        return None
-    rec = last_ev.get("recommendation") or {}
-    if rec.get("modal") != "スキルカード削除確認" and rec.get("action") != "confirm_delete_payment":
-        return None
-    card = rec.get("delete")
-    cost = rec.get("delete_cost")
     last_step = last_ev.get("step")
     if (
         not isinstance(card, str)
@@ -15733,17 +15689,13 @@ def _find_reconcilable_consult_delete(
         or type(cost) is not int
         or cost <= 0
         or type(last_step) is not int
+        or state.consult_delete_count < 1
     ):
-        return None
-    if state.consult_delete_count < 1:
         return None
     expected_cost = produce_master.consult_cost("delete", count=state.consult_delete_count - 1)
-    if (
-        cs.p_points != state.p_points + cost
-        or expected_cost != cost
-        or cs.delete_cost != cost
-    ):
+    if expected_cost != cost:
         return None
+    pre_p_points = state.p_points + cost
 
     candidates = (
         list(reversed(state.campaign_sources))
@@ -15812,13 +15764,83 @@ def _find_reconcilable_consult_delete(
     snap = ckpt.get("snapshot") or {}
     snap_deck = snap.get("deck")
     if (
-        snap.get("p_points") != cs.p_points
+        snap.get("p_points") != pre_p_points
         or snap.get("consult_delete_count") is None
         or int(snap["consult_delete_count"]) != state.consult_delete_count - 1
         or not isinstance(snap_deck, list)
         or Counter(snap_deck) - Counter(state.deck) != Counter({card: 1})
         or Counter(state.deck) - Counter(snap_deck)
     ):
+        return None
+    return snap
+
+
+def _find_reconcilable_consult_delete(
+    data_dir: Path,
+    state: ProduceState,
+    v: View,
+    *,
+    allow_parked: bool = False,
+) -> tuple[dict[str, Any], int] | None:
+    """Verify an unreceipted `confirm_delete_payment` against sealed parent checkpoint evidence."""
+    trailing_reopen = False
+    last_ev: dict[str, Any] | None = None
+    last_idx: int | None = None
+    for idx in range(len(state.prior_history) - 1, -1, -1):
+        ev = state.prior_history[idx]
+        if not ev.get("planned_tap"):
+            continue
+        label = (ev["planned_tap"] or {}).get("label") or ""
+        if ev.get("week") == state.week and _is_reopen_label(label):
+            trailing_reopen = True
+            continue
+        last_ev = ev
+        last_idx = idx
+        break
+    reopened = bool(
+        getattr(state, "_reopened_from_title", False)
+        or trailing_reopen
+        or any(_is_reopen_label((ev.get("planned_tap") or {}).get("label") or "") for ev in state.history)
+    )
+    if any(
+        ev.get("planned_tap") and not _is_reopen_label((ev["planned_tap"] or {}).get("label") or "")
+        for ev in state.history
+    ):
+        return None
+    if not reopened and not allow_parked:
+        return None
+    if inspect_produce_screen(v).kind != "consult":
+        return None
+    cs = parse_consult_screen(v, delete_count=state.consult_delete_count)
+    if (
+        cs.is_tokubetsu_shido
+        or cs.is_custom_picker
+        or cs.is_exchange_confirm
+        or cs.is_customize_confirm
+        or cs.is_exit_confirm
+        or cs.p_points is None
+        or cs.delete_el is None
+        or cs.delete_el.state == "dim"
+    ):
+        return None
+    if last_ev is None or last_idx is None or last_ev.get("week") != state.week or last_ev.get("screen") != "setup_modal":
+        return None
+    rec = last_ev.get("recommendation") or {}
+    if rec.get("modal") != "スキルカード削除確認" and rec.get("action") != "confirm_delete_payment":
+        return None
+    card = rec.get("delete")
+    cost = rec.get("delete_cost")
+    if (
+        not isinstance(card, str)
+        or not card
+        or type(cost) is not int
+        or cost <= 0
+        or cs.p_points != state.p_points + cost
+        or cs.delete_cost != cost
+    ):
+        return None
+    snap = _verify_unreceipted_consult_delete_checkpoint(data_dir, state, last_ev, card, cost)
+    if snap is None:
         return None
     return snap, last_idx
 
@@ -16886,23 +16908,70 @@ async def _recover_paid_delete_pick(
     return later
 
 
-def _match_paid_delete_payment_history(state: ProduceState) -> tuple[dict[str, Any], str, int] | None:
-    """Verify prior tap chain `consult(delete)` -> `delete_pick(select_delete)` -> `delete_pick(confirm_delete)`."""
-    expected_price = produce_master.consult_cost("delete", count=state.consult_delete_count)
+def _match_paid_delete_payment_history(
+    state: ProduceState,
+    *,
+    data_dir: Path | None = None,
+) -> tuple[dict[str, Any], str, int, dict[str, Any] | None, int | None] | None:
+    """Verify prior tap chain `consult(delete)` -> `delete_pick(select_delete)` -> `delete_pick(confirm_delete)`
+    (and optionally a trailing unreceipted `setup_modal(confirm_delete_payment)` backed by sealed checkpoint)."""
     week_taps = [
-        e for e in state.prior_history
+        (idx, e)
+        for idx, e in enumerate(state.prior_history)
         if e.get("planned_tap") and e.get("week") == state.week
     ]
     if len(week_taps) < 3:
         return None
-    consult_ev, select_ev, confirm_ev = week_taps[-3:]
+
+    rollback_snap: dict[str, Any] | None = None
+    rollback_idx: int | None = None
+    last_idx, last_ev = week_taps[-1]
+    last_rec = last_ev.get("recommendation") or {}
+    if (
+        len(week_taps) >= 4
+        and last_ev.get("screen") == "setup_modal"
+        and last_rec.get("action") == "confirm_delete_payment"
+        and last_rec.get("modal") == "スキルカード削除確認"
+    ):
+        if any(e.get("planned_tap") for e in state.prior_history[last_idx + 1:]):
+            return None
+        if any(e.get("planned_tap") for e in state.history):
+            return None
+        card = last_rec.get("delete")
+        cost = last_rec.get("delete_cost")
+        resolved_dir = data_dir or state.run_data_dir
+        if (
+            resolved_dir is None
+            or not isinstance(card, str)
+            or not card
+            or type(cost) is not int
+            or cost <= 0
+            or last_ev.get("p_points") != state.p_points + cost
+        ):
+            return None
+        snap = _verify_unreceipted_consult_delete_checkpoint(resolved_dir, state, last_ev, card, cost)
+        if snap is None:
+            return None
+        consult_ev, select_ev, confirm_ev = (ev for _, ev in week_taps[-4:-1])
+        expected_p_points = int(snap["p_points"])
+        expected_delete_count = int(snap["consult_delete_count"])
+        expected_deck = list(snap["deck"])
+        rollback_snap = snap
+        rollback_idx = last_idx
+    else:
+        consult_ev, select_ev, confirm_ev = (ev for _, ev in week_taps[-3:])
+        expected_p_points = state.p_points
+        expected_delete_count = state.consult_delete_count
+        expected_deck = state.deck
+
+    expected_price = produce_master.consult_cost("delete", count=expected_delete_count)
     if (
         consult_ev.get("screen") != "consult"
-        or consult_ev.get("p_points") != state.p_points
+        or consult_ev.get("p_points") != expected_p_points
         or select_ev.get("screen") != "delete_pick"
-        or select_ev.get("p_points") != state.p_points
+        or select_ev.get("p_points") != expected_p_points
         or confirm_ev.get("screen") != "delete_pick"
-        or confirm_ev.get("p_points") != state.p_points
+        or confirm_ev.get("p_points") != expected_p_points
     ):
         return None
     best = (consult_ev.get("recommendation") or {}).get("best") or {}
@@ -16911,11 +16980,17 @@ def _match_paid_delete_payment_history(state: ProduceState) -> tuple[dict[str, A
     if (
         best.get("kind") != "delete"
         or not isinstance(target, str)
-        or state._deck_index(target) is None
-        or not isinstance(price, int)
-        or isinstance(price, bool)
+        or not (
+            target in expected_deck
+            or any(resolve.card_key(c) == resolve.card_key(target) for c in expected_deck)
+        )
+        or type(price) is not int
         or price != expected_price
-        or price > state.p_points
+        or price > expected_p_points
+    ):
+        return None
+    if rollback_snap is not None and (
+        last_rec.get("delete") != target or last_rec.get("delete_cost") != price
     ):
         return None
     select_rec = select_ev.get("recommendation") or {}
@@ -16928,7 +17003,7 @@ def _match_paid_delete_payment_history(state: ProduceState) -> tuple[dict[str, A
         or confirm_rec.get("delete") != target
     ):
         return None
-    return dict(best), target, price
+    return dict(best), target, price, rollback_snap, rollback_idx
 
 
 def _probe_paid_delete_payment_view(
@@ -16938,15 +17013,32 @@ def _probe_paid_delete_payment_view(
     consult_best: Mapping[str, Any],
     target: str,
     price: int,
-) -> bool:
+    *,
+    rollback_snap: Mapping[str, Any] | None = None,
+) -> El | None:
     if inspect_produce_screen(view, guard=guard).danger.dangerous:
-        return False
+        return None
+    controls = [e for e in view.all("button") if _clean(e.text) == "削除" and e.state == "primary"]
+    if len(controls) != 1:
+        return None
     prev_request = state.consult_delete_request
+    prev_p_points = state.p_points
+    prev_delete_count = state.consult_delete_count
+    prev_deck = state.deck
     try:
+        if rollback_snap is not None:
+            state.p_points = int(rollback_snap["p_points"])
+            state.consult_delete_count = int(rollback_snap["consult_delete_count"])
+            state.deck = list(rollback_snap["deck"])
         state.consult_delete_request = dict(consult_best)
-        return _verified_delete_receipt(view, target, state, "削除") == price
+        if _verified_delete_receipt(view, target, state, "削除") != price:
+            return None
+        return controls[0]
     finally:
         state.consult_delete_request = prev_request
+        state.p_points = prev_p_points
+        state.consult_delete_count = prev_delete_count
+        state.deck = prev_deck
 
 
 async def _recover_paid_delete_payment(
@@ -16954,6 +17046,8 @@ async def _recover_paid_delete_payment(
     guard: ProduceGuard,
     state: ProduceState,
     first_view: View,
+    *,
+    data_dir: Path | None = None,
 ) -> View | None:
     """Restore a parked paid `スキルカード削除` confirmation modal when prior history and two frames verify it.
 
@@ -16963,11 +17057,14 @@ async def _recover_paid_delete_payment(
     """
     from gk.agent.actions import Failed
 
-    matched = _match_paid_delete_payment_history(state)
+    matched = _match_paid_delete_payment_history(state, data_dir=data_dir)
     if matched is None:
         return None
-    consult_best, target, price = matched
-    if not _probe_paid_delete_payment_view(first_view, guard, state, consult_best, target, price):
+    consult_best, target, price, rollback_snap, rollback_idx = matched
+    first_btn = _probe_paid_delete_payment_view(
+        first_view, guard, state, consult_best, target, price, rollback_snap=rollback_snap,
+    )
+    if first_btn is None:
         return None
 
     try:
@@ -16976,9 +17073,22 @@ async def _recover_paid_delete_payment(
         raise ValueError(f"missing second observation ({exc})") from exc
     if not 0 < later.ts - first_view.ts <= 30:
         raise ValueError("stale or expired second delete payment observation")
-    if not _probe_paid_delete_payment_view(later, guard, state, consult_best, target, price):
+    later_btn = _probe_paid_delete_payment_view(
+        later, guard, state, consult_best, target, price, rollback_snap=rollback_snap,
+    )
+    if later_btn is None:
         raise ValueError("inconsistent paid delete payment observation")
+    if any(
+        abs(first_btn.centre[i] - later_btn.centre[i]) > later_btn.box[i + 2] / 10
+        for i in (0, 1)
+    ):
+        raise ValueError("paid delete payment button moved between observations")
 
+    if rollback_snap is not None and rollback_idx is not None:
+        state.p_points = int(rollback_snap["p_points"])
+        state.consult_delete_count = int(rollback_snap["consult_delete_count"])
+        state.deck = list(rollback_snap["deck"])
+        state.prior_history = state.prior_history[:rollback_idx]
     _replay_consult_bookkeeping(state)
     state.consult_delete_request = dict(consult_best)
     state.pending_delete = (target, "modal", first_view.ts)
@@ -17507,7 +17617,7 @@ async def produce_play(r: Run) -> str:
                 campaign_restored = True
                 if any("スキルカードを削除しますか" in _clean(e.text) for e in first_view.elements):
                     try:
-                        recovered_payment = await _recover_paid_delete_payment(r, guard, state, first_view)
+                        recovered_payment = await _recover_paid_delete_payment(r, guard, state, first_view, data_dir=data_dir)
                     except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
                         return f"stopped safely: unverified paid delete payment ({exc})"
                     if recovered_payment is not None:
@@ -17604,7 +17714,7 @@ async def produce_play(r: Run) -> str:
                         return f"stopped safely: campaign verification failed ({exc})"
                     campaign_restored = True
                     try:
-                        recovered_payment = await _recover_paid_delete_payment(r, guard, state, first_view)
+                        recovered_payment = await _recover_paid_delete_payment(r, guard, state, first_view, data_dir=data_dir)
                     except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
                         return f"stopped safely: unverified paid delete payment ({exc})"
                     if recovered_payment is not None:
@@ -18522,6 +18632,8 @@ async def produce_play(r: Run) -> str:
                         if benign_settle_grace:
                             settle_s = max(settle_s, BENIGN_REPEAT_SETTLE_S)
                         _apply_post_tap_settle(r, settle_s)
+                    if (report.get("recommendation") or {}).get("action") == "confirm_delete" and hasattr(r, "_pre_tap_thumb"):
+                        r._pre_tap_thumb = None
                 if is_intermediate_advance:
                     state.history.append(event)
                     state.guard_audit = list(guard.audit_log)
@@ -18707,6 +18819,8 @@ async def produce_play(r: Run) -> str:
                     if benign_settle_grace:
                         settle_s = max(settle_s, BENIGN_REPEAT_SETTLE_S)
                     _apply_post_tap_settle(r, settle_s)
+                    if (report.get("recommendation") or {}).get("action") == "confirm_delete" and hasattr(r, "_pre_tap_thumb"):
+                        r._pre_tap_thumb = None
                     if wants_post_tap_frame_gate:
                         ref_thumb = getattr(r, "_pre_tap_thumb", None)
                         if ref_thumb is None:

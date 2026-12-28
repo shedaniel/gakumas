@@ -21038,3 +21038,280 @@ def test_stale_delete_pick_grid_after_select_delete_waits_for_preview_and_resume
     assert not out_resume.startswith("stopped safely"), out_resume
     assert len(r_resume.taps) == 1
     assert r_resume.taps[0][0] == "削除"
+
+
+def _wave63g_delete_modal_view(
+    ts: float,
+    *,
+    card: str = "存在感",
+    before: int = 235,
+    after: int = 110,
+    btn_box: tuple[float, float, float, float] = (0.5222, 0.8771, 0.3519, 0.0583),
+) -> View:
+    """Inlined Run #23 W17 settled `スキルカード削除` confirmation modal (`20261228-204407`)."""
+    return _view(
+        _el("button", "削除", 0.0, 0.0219, 0.3944, 0.0437, state="dim"),
+        _el("button", "強化確認", 0.0537, 0.2094, 0.1944, 0.0312, state="dim"),
+        _el("button", "カスタマイズ確認", 0.0481, 0.25, 0.2074, 0.0375, state="dim"),
+        _el("button", "スキルカード削除", 0.037, 0.4562, 0.7667, 0.049, state="dim"),
+        _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+        _el("button", "削除", *btn_box, state="primary"),
+        _el("text", card, 0.2593, 0.0802, 0.1426, 0.0323),
+        _el("text", "Pポイントを使用してスキルカードを削除しますか?", 0.0704, 0.5333, 0.7889, 0.0208),
+        _el("text", card, 0.2759, 0.5865, 0.1426, 0.0323),
+        _el("text", str(before), 0.4296, 0.7823, 0.087, 0.026),
+        _el("text", "→", 0.55, 0.7854, 0.0481, 0.0208),
+        _el("text", str(after), 0.6444, 0.7844, 0.0815, 0.0229),
+        El(kind="tile", text=card, box=(0.0944, 0.5885, 0.1796, 0.1), tile_class="card"),
+        El(kind="tile", text=card, box=(0.05, 0.0854, 0.2, 0.1125), tile_class="card"),
+        ts=ts,
+    )
+
+
+def _seed_wave63g_unreceipted_delete_fixture(
+    data_dir: Path,
+    *,
+    bad_sha: bool = False,
+) -> str:
+    """Seed a 2-segment Run #23 W17 fixture where `confirm_delete_payment` missed mid-slide (`y=0.95`)."""
+    import hashlib
+
+    runs_dir = produce.runs_dir(data_dir)
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    origin_id = "20261228-202431-初-legend-葛城リーリヤ_Agitato_"
+    resume_id = "20261228-204407-初-legend-葛城リーリヤ_Agitato_"
+    pre_deck = ["深呼吸", "ステップの基本+", "エキサイト", "軽い足取り+", "存在感"]
+    post_deck = ["深呼吸", "ステップの基本+", "エキサイト", "軽い足取り+"]
+
+    parent = produce.ProduceState(
+        run_id=origin_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=17,
+        stamina=38,
+        max_stamina=45,
+        p_points=235,
+        stats={"vo": 1227, "da": 1509, "vi": 1890},
+        deck=list(pre_deck),
+        consult_upgrade_count=1,
+        consult_delete_count=1,
+        campaign_origin=origin_id,
+        history=[
+            {
+                "ts": 1798490179.0,
+                "step": 148,
+                "screen": "consult",
+                "week": 17,
+                "p_points": 235,
+                "recommendation": {
+                    "best": {"kind": "delete", "target": "存在感", "price": 125, "label": "削除 125"},
+                },
+                "planned_tap": {"label": "削除 125", "point": [0.7195, 0.75735], "reason": "相談 delete 存在感"},
+            },
+            {
+                "ts": 1798490180.5,
+                "step": 149,
+                "screen": "delete_pick",
+                "week": 17,
+                "p_points": 235,
+                "recommendation": {"action": "select_delete", "delete": "存在感", "price": 125},
+                "planned_tap": {"label": "存在感", "point": [0.8065, 0.8157], "reason": "preview ranked shop deletion 存在感"},
+            },
+        ],
+    )
+    (runs_dir / f"{origin_id}.json").write_text(json.dumps(parent.to_dict(), ensure_ascii=False), encoding="utf-8")
+
+    child = produce.ProduceState(
+        run_id=resume_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=17,
+        stamina=38,
+        max_stamina=45,
+        p_points=110,
+        stats={"vo": 1227, "da": 1509, "vi": 1890},
+        deck=list(post_deck),
+        consult_upgrade_count=1,
+        consult_delete_count=2,
+        campaign_origin=origin_id,
+        campaign_parent=origin_id,
+        campaign_sources=[origin_id],
+        history=[
+            {
+                "ts": 1798490653.28,
+                "step": 1,
+                "screen": "delete_pick",
+                "week": 17,
+                "p_points": 235,
+                "recommendation": {"action": "confirm_delete", "delete": "存在感"},
+                "planned_tap": {"label": "削除", "point": [0.69815, 0.90625], "reason": "confirm selected deletion preview 存在感"},
+            },
+            {
+                "ts": 1798490656.34,
+                "step": 2,
+                "screen": "setup_modal",
+                "week": 17,
+                "p_points": 235,
+                "recommendation": {
+                    "action": "confirm_delete_payment",
+                    "modal": "スキルカード削除確認",
+                    "delete_cost": 125,
+                    "delete": "存在感",
+                },
+                "planned_tap": {"label": "削除", "point": [0.69815, 0.95], "reason": "confirm matched shop deletion 存在感"},
+            },
+            {
+                "ts": 1798490659.32,
+                "step": 3,
+                "screen": "delete_pick",
+                "week": 17,
+                "p_points": 110,
+                "recommendation": {"action": "wait_delete_confirm", "reason": "awaiting deletion confirmation toast"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    child_path = runs_dir / f"{resume_id}.json"
+    child_bytes = json.dumps(child.to_dict(), ensure_ascii=False).encode("utf-8")
+    child_path.write_bytes(child_bytes)
+
+    ev_dir = data_dir / "produce" / "evidence" / resume_id
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    sha = "0" * 64 if bad_sha else hashlib.sha256(child_bytes).hexdigest()
+    ev_rows = [
+        {"seq": 1, "ts": 1798490648.25, "event": "start", "run_id": resume_id, "version": 1, "mode": "full"},
+        {
+            "seq": 2,
+            "ts": 1798490653.39,
+            "event": "checkpoint",
+            "step": 1,
+            "snapshot": {
+                "p_points": 235,
+                "consult_delete_count": 1,
+                "deck": list(pre_deck),
+            },
+        },
+        {"seq": 3, "ts": 1798490661.40, "event": "end", "run_id": resume_id, "status": "stopped", "run_sha256": sha},
+    ]
+    (ev_dir / "events.jsonl").write_text(
+        "\n".join(json.dumps(row, ensure_ascii=False) for row in ev_rows) + "\n",
+        encoding="utf-8",
+    )
+    return resume_id
+
+
+def test_wave63g_delete_modal_settle_and_unreceipted_payment_resume(tmp_path: Path):
+    """Wave 63G: `confirm_delete` uses full modal settle (`>= 0.85s`) without `_pre_tap_thumb` early-exit,
+    and parked Run #23 W17 `スキルカード削除` modal (`存在感`, `235 -> 110`) recovers cleanly on resume."""
+    # 1. Forward settle policy checks.
+    assert produce._post_tap_settle_s(
+        "delete_pick",
+        {"action": "confirm_delete", "delete": "存在感"},
+        {"label": "削除"},
+    ) >= produce.SETTLE_SETUP_TRANSITION_S
+    assert produce._post_tap_settle_s(
+        "setup_modal",
+        {"action": "confirm_delete_payment", "modal": "スキルカード削除確認"},
+        {"label": "削除"},
+    ) == produce.SETTLE_MODERATE_S
+
+    # 2. Recovery positive: parked settled `スキルカード削除` modal after missed `y=0.95` tap.
+    data_dir = tmp_path / "positive"
+    resume_id = _seed_wave63g_unreceipted_delete_fixture(data_dir)
+    m1 = _wave63g_delete_modal_view(1798490676.09)
+    m2 = _wave63g_delete_modal_view(1798490677.59)
+    r = FakeProduceRun(
+        [m1, m2],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【Agitato】",
+            "plan": "センス",
+            "resume_campaign": resume_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=data_dir,
+    )
+    out = asyncio.run(produce.produce_play(r))
+    assert out.startswith("reached max_steps=1"), out
+    assert len(r.taps) == 1
+    assert r.taps[0][0] == "削除"
+    assert r.taps[0][1] == "confirm matched shop deletion 存在感"
+
+    new_files = [
+        p for p in produce.runs_dir(data_dir).glob("*.json")
+        if p.stem not in {resume_id, "20261228-202431-初-legend-葛城リーリヤ_Agitato_"}
+    ]
+    assert len(new_files) == 1
+    saved = json.loads(new_files[0].read_text(encoding="utf-8"))
+    assert saved["p_points"] == 110
+    assert saved["consult_delete_count"] == 2
+    assert "存在感" not in saved["deck"]
+    assert saved["history"][0]["planned_tap"]["point"] == pytest.approx([0.69815, 0.90625], abs=1e-4)
+    assert saved["history"][0]["recommendation"]["action"] == "confirm_delete_payment"
+    assert saved["history"][0]["recommendation"]["delete"] == "存在感"
+    assert saved["history"][0]["recommendation"]["delete_cost"] == 125
+    assert saved["guard_audit"][0]["decision"] == "allow"
+
+
+def test_wave63g_unreceipted_delete_modal_resume_fail_closed(tmp_path: Path):
+    """Wave 63G negative tests: mismatched card, mismatched P-point balance, moving button, or bad sha fail closed."""
+    # (a) Card name mismatch (`深呼吸` instead of `存在感`).
+    d_card = tmp_path / "card_mismatch"
+    rid_card = _seed_wave63g_unreceipted_delete_fixture(d_card)
+    r_card = FakeProduceRun(
+        [_wave63g_delete_modal_view(100.0, card="深呼吸"), _wave63g_delete_modal_view(101.5, card="深呼吸")],
+        args={"idol": "葛城リーリヤ【Agitato】", "plan": "センス", "resume_campaign": rid_card, "dry_run": "0", "max_steps": "1"},
+        data_dir=d_card,
+    )
+    out_card = asyncio.run(produce.produce_play(r_card))
+    assert out_card.startswith("stopped safely"), out_card
+    assert r_card.taps == []
+
+    # (b) P-point balance mismatch (`235 -> 135` instead of `235 -> 110`).
+    d_bal = tmp_path / "balance_mismatch"
+    rid_bal = _seed_wave63g_unreceipted_delete_fixture(d_bal)
+    r_bal = FakeProduceRun(
+        [_wave63g_delete_modal_view(200.0, before=235, after=135), _wave63g_delete_modal_view(201.5, before=235, after=135)],
+        args={"idol": "葛城リーリヤ【Agitato】", "plan": "センス", "resume_campaign": rid_bal, "dry_run": "0", "max_steps": "1"},
+        data_dir=d_bal,
+    )
+    out_bal = asyncio.run(produce.produce_play(r_bal))
+    assert out_bal.startswith("stopped safely"), out_bal
+    assert r_bal.taps == []
+
+    # (c) Mid-slide moving `削除` button between `first_view` (`y=0.95`) and `later` (`y=0.90625`).
+    d_move = tmp_path / "moving_btn"
+    rid_move = _seed_wave63g_unreceipted_delete_fixture(d_move)
+    r_move = FakeProduceRun(
+        [
+            _wave63g_delete_modal_view(300.0, btn_box=(0.5222, 0.9198, 0.3519, 0.0604)),
+            _wave63g_delete_modal_view(301.5, btn_box=(0.5222, 0.8771, 0.3519, 0.0583)),
+        ],
+        args={"idol": "葛城リーリヤ【Agitato】", "plan": "センス", "resume_campaign": rid_move, "dry_run": "0", "max_steps": "1"},
+        data_dir=d_move,
+    )
+    out_move = asyncio.run(produce.produce_play(r_move))
+    assert "moved between observations" in out_move, out_move
+    assert r_move.taps == []
+
+    # (d) Tampered `run_sha256` in sealed evidence.
+    d_sha = tmp_path / "bad_sha"
+    rid_sha = _seed_wave63g_unreceipted_delete_fixture(d_sha, bad_sha=True)
+    r_sha = FakeProduceRun(
+        [_wave63g_delete_modal_view(400.0), _wave63g_delete_modal_view(401.5)],
+        args={"idol": "葛城リーリヤ【Agitato】", "plan": "センス", "resume_campaign": rid_sha, "dry_run": "0", "max_steps": "1"},
+        data_dir=d_sha,
+    )
+    out_sha = asyncio.run(produce.produce_play(r_sha))
+    assert out_sha.startswith("stopped safely"), out_sha
+    assert r_sha.taps == []
