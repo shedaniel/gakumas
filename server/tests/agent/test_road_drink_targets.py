@@ -1780,3 +1780,285 @@ def test_play_ranked_drink_honors_explicit_evaluated_forced_over_root_stats(monk
     assert ok is True
     assert use_drink_mock.await_args.kwargs["pile_target"] == best_target
     assert [m.s.cards[i].name for i in m.s.hand] == ["表情の基本", "祝福"]
+
+
+@pytest.mark.parametrize("header_text,expected_op", [
+    ("个 手札へ移動", "hand_pick"),
+    ("口 手札へ移動", "hand_pick"),
+    ("↑ 手札へ移動", "hand_pick"),
+    ("← 保留へ移動", "hold_pick"),
+    ("个 山札の上へ移動", "top_pick"),
+])
+def test_pile_picker_title_accepts_single_char_space_separated_icon_prefix(header_text, expected_op):
+    """Wave 61M: single-char whitespace-separated icon prefixes (e.g. `个 手札へ移動`) resolve cleanly."""
+    v = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), header_text, state="secondary"),
+        El("tile", (0.1111, 0.3115, 0.1667, 0.0938), "軌道修正", tile_class="card", ref={"kind": "card"}),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "移動", state="primary"),
+    ], 6000.0, size=(540, 960))
+    assert battle_targets.pile_picker_op(v) == expected_op
+    assert battle_targets.is_battle_pile_picker(v) is True
+    modal = battle_targets.pile_picker_modal(v)
+    assert modal is not None and modal[0].text == "移動" and len(modal[1]) == 1
+
+
+@pytest.mark.parametrize("bad_text", [
+    "口口 手札へ移動",
+    "个 手札へ移動する",
+    "个 別の 手札へ移動",
+    "A手札へ移動",
+    "个手札へ移動",
+])
+def test_pile_picker_title_rejects_invalid_space_prefix_or_suffix(bad_text):
+    """Wave 61M: multi-char prefixes, extra tokens, trailing suffixes, and unspaced non-icon prefixes fail closed."""
+    el = El("button", (0.0, 0.0219, 0.3944, 0.0437), bad_text, state="secondary")
+    assert battle_targets._pile_picker_title_op(el) is None
+    assert battle_targets._is_pile_picker_title(el) is False
+
+
+def test_exam_turn1_pile_picker_recovery_and_fail_closed(tmp_path, monkeypatch):
+    """Wave 61M: Turn-1 `resume_exam` recovers open pile-picker modal (including zukan effect-line tile `パラメータ+13`),
+    updates `.state.json`, passes `exam_trace_fits`/`resume_from_trace`, and fails closed on every mismatch."""
+    import json
+    from gk.agent import produce
+    from gk.exam import sim, traces
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    lib = road.load_cards()
+    idol = "葛城リーリヤ【Agitato】"
+    battle_spec = {"kind": "final", "week": 18, "turns": 12, "battle_config_id": "cfg-final", "audition_difficulty_id": "diff-1"}
+    deck = [
+        "魅惑のパフォーマンス+", "祝福+", "完全無欠",
+        "成就", "コール＆レスポンス", "至高のエンタメ+", "軌道修正+", "飛躍", "ひと呼吸+", "眠気",
+    ]
+    m = road.Mirror(
+        deck,
+        [19.85, 15.65, 19.85, 12.23, 19.85, 19.85, 12.23, 15.65, 15.65, 12.23, 15.65, 19.85],
+        45,
+        lib,
+        drinks=["初星黒酢", "アイスコーヒ一", "ブーストエキス"],
+        is_lesson=False,
+    )
+    m.s.turn_types = ["vi", "da", "vi", "vo", "vi", "vi", "vo", "da", "da", "vo", "da", "vi"]
+    m.sync_hand(["魅惑のパフォーマンス+", "祝福+", "完全無欠"])
+
+    exam_modal = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "个 手札へ移動", state="secondary"),
+        El("text", (0.263, 0.0823, 0.2, 0.0281), "軌道修正+"),
+        El("tile", (0.05, 0.0854, 0.2, 0.1125), "軌道修正", tile_class="card", ref={"kind": "card", "id": 48}),
+        El("tile", (0.1111, 0.3104, 0.1667, 0.0938), "成就", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.3148, 0.3104, 0.1667, 0.0938), "軌道修正", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.5204, 0.3104, 0.1648, 0.0927), "コール&レスポンス", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.7241, 0.3104, 0.1667, 0.0938), "パラメータ+13", tile_class="card", ref={"kind": "card", "id": 122}),
+        El("tile", (0.1111, 0.426, 0.1667, 0.0927), "至高のエンタメ", tile_class="card", ref={"kind": "card"}),
+        El("tile", (0.3148, 0.426, 0.1667, 0.0927), "ひと呼吸", tile_class="card", ref={"kind": "card"}),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "移動", state="primary"),
+    ], 6010.0, size=(540, 960))
+
+    seen_objectives: list[str] = []
+
+    def fake_eval(s, a, **kw):
+        seen_objectives.append(kw.get("objective"))
+        return [((("軌道修正+", (0, 0, 0, 0)),), 350000.0, 20, 350000.0)]
+
+    monkeypatch.setattr(road.search, "evaluate_choices", fake_eval)
+
+    trace_name = "test-t1-produce-final-6000.jsonl"
+    road_dir = tmp_path / "road"
+    traces_dir = road_dir / "traces"
+    traces_dir.mkdir(parents=True)
+    trace_path = traces_dir / trace_name
+    snap_path = traces.snapshot_path(trace_path)
+    state_snap_path = traces.state_snapshot_path(trace_path)
+    windows = [(6000.0, 6009.0)]
+
+    def write_exam_t1(
+        *,
+        stage_key="produce-final",
+        cur_t=6002.0,
+        snap_t=6002.5,
+        cfg_saved=6002.0,
+        with_cfg=True,
+        turn=1,
+        last_row_t=None,
+        state_override=None,
+        cfg_override=None,
+    ):
+        st_dict = m.s.to_snapshot()
+        if state_override:
+            st_dict.update(state_override)
+        (road_dir / "current.json").write_text(json.dumps({
+            "idol": idol, "stage": None, "stage_key": stage_key, "trace": trace_name, "t": cur_t,
+        }, ensure_ascii=False))
+        state_snap_path.write_text(json.dumps({
+            "version": 1, "t": snap_t, "turn": turn, "turns_left": 12, "last_row_t": last_row_t, "state": st_dict,
+        }, ensure_ascii=False))
+        if trace_path.exists():
+            trace_path.unlink()
+        if with_cfg:
+            cfg_dict = {
+                "idol": idol,
+                "stage": None,
+                "stage_key": stage_key,
+                "saved": cfg_saved,
+                "turns": list(m.s.turn_types),
+                "deck": list(deck),
+                "is_lesson": False,
+            }
+            if cfg_override:
+                cfg_dict.update(cfg_override)
+            snap_path.write_text(json.dumps(cfg_dict, ensure_ascii=False))
+        elif snap_path.exists():
+            snap_path.unlink()
+
+    # 1. Positive: already-selected `軌道修正+` taps `移動` directly with `objective="mean"` and updates `.state.json`.
+    write_exam_t1()
+    closed_hud = View([El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 6012.0, size=(540, 960))
+    taps: list[str] = []
+
+    async def fake_tap(el, *args):
+        taps.append(el.text)
+
+    r = SimpleNamespace(
+        args={"idol": idol},
+        exam_trace_windows=windows,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=exam_modal),
+        _scene=AsyncMock(return_value=closed_hud),
+        tap=fake_tap,
+        step=AsyncMock(),
+    )
+    assert asyncio.run(road._maybe_recover_open_pile_picker(r, battle_spec, lib, budget=0.5, is_lesson=False)) is True
+    assert taps == ["移動"]
+    assert seen_objectives == ["mean"]
+    updated = json.loads(state_snap_path.read_text())
+    restored = sim.State.from_snapshot(updated["state"], lib=lib)
+    assert [restored.cards[i].name for i in restored.hand] == ["魅惑のパフォーマンス+", "祝福+", "完全無欠", "軌道修正+"]
+    assert [d.name if d else None for d in restored.drinks] == [None, "アイスコーヒ一", "ブーストエキス"]
+    assert restored.tbuff.get("double_cost") == 1 and restored.next_cost == (0, 2)
+
+    # `exam_trace_fits` + `resume_from_trace` accept Turn-1 post-recovery exam snapshot, reject turn=2 or midterm.
+    assert road.exam_trace_fits(trace_path, 1, 12, battle_spec) is True
+    assert road.exam_trace_fits(trace_path, 2, 12, battle_spec) is False
+    assert road.exam_trace_fits(trace_path, 1, 12, {**battle_spec, "kind": "midterm"}) is False
+    cfg_loaded = json.loads(snap_path.read_text())
+    m_res = road.Mirror(deck, [1.0] * 12, 45, lib, drinks=["アイスコーヒ一", "ブーストエキス"])
+    r_res = SimpleNamespace(
+        road_trace=trace_name,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+        step=AsyncMock(),
+    )
+    asyncio.run(road.resume_from_trace(
+        r_res, m_res, cfg_loaded, 1, {"turns_left": 12, "score": 0, "held_drinks": ["アイスコーヒ一", "ブーストエキス"]},
+    ))
+    assert [m_res.s.cards[i].name for i in m_res.s.hand] == ["魅惑のパフォーマンス+", "祝福+", "完全無欠", "軌道修正+"]
+    assert m_res.s.tbuff.get("double_cost") == 1
+
+    # 2. `produce_play(dry_run=True, resume_exam=...)` pre-check accepts open exam pile-picker with zero taps.
+    write_exam_t1()
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    run_id = "20261228-141212-初-legend-葛城リーリヤ_Agitato_"
+    run_record = {
+        "run_id": run_id,
+        "campaign_origin": run_id,
+        "scenario": "初",
+        "difficulty": "legend",
+        "idol": idol,
+        "plan": "センス",
+        "dry_run": False,
+        "status": "failed",
+        "started_at": 6000.0,
+        "updated_at": 6009.0,
+        "week": 17,
+        "total_weeks": 18,
+        "midterm_week": 10,
+        "stamina": 45,
+        "max_stamina": 45,
+        "p_points": 73,
+        "stats": {"vo": 1200, "da": 1400, "vi": 1800},
+        "deck": list(deck),
+        "items": [],
+        "drinks": ["初星黒酢", "アイスコーヒ一", "ブーストエキス"],
+        "last_battle_spec": dict(battle_spec),
+        "history": [{
+            "ts": 6001.0,
+            "step": 1,
+            "screen": "lesson_or_exam",
+            "week": 18,
+            "recommendation": {"action": "handoff_battle", "reason": "delegate"},
+            "planned_tap": None,
+        }],
+    }
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(run_record, ensure_ascii=False))
+    dry_modal = View(exam_modal.elements, 1999999999.0, size=(540, 960))
+    r_dry = SimpleNamespace(
+        args={"idol": idol, "resume_exam": run_id, "dry_run": True, "think": 0.5},
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=dry_modal),
+        scene=AsyncMock(return_value=dry_modal),
+        step=AsyncMock(),
+        tap=AsyncMock(),
+    )
+    res_dry = asyncio.run(produce.produce_play(r_dry))
+    assert res_dry == "dry_run: matching interrupted exam checkpoint, schedule not opened"
+    r_dry.tap.assert_not_awaited()
+
+    # 3. Fail-closed negative checks (zero taps in all cases).
+    def make_fail_run(view=exam_modal):
+        return SimpleNamespace(
+            args={"idol": idol},
+            exam_trace_windows=windows,
+            service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=view),
+            tap=AsyncMock(),
+            step=AsyncMock(),
+        )
+
+    # 3a. Wrong stage_key (lesson trace on exam resume) -> fail closed.
+    write_exam_t1(stage_key="produce-lesson")
+    r_fail = make_fail_run()
+    with pytest.raises(Failed, match="no matching produce-final trace"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_fail, battle_spec, lib, budget=0.5, is_lesson=False))
+    r_fail.tap.assert_not_awaited()
+
+    # 3b. `is_lesson=True` state or config on exam resume -> fail closed.
+    for kw in ({"state_override": {"is_lesson": True}}, {"cfg_override": {"is_lesson": True}}):
+        write_exam_t1(**kw)
+        r_fail = make_fail_run()
+        with pytest.raises(Failed, match="does not match resumed run window"):
+            asyncio.run(road._maybe_recover_open_pile_picker(r_fail, battle_spec, lib, budget=0.5, is_lesson=False))
+        r_fail.tap.assert_not_awaited()
+
+    # 3c. Real foreign card tile not in snapshot pile -> fail closed.
+    write_exam_t1()
+    bad_tile_modal = View(
+        exam_modal.elements + [El("tile", (0.5204, 0.426, 0.1648, 0.0927), "エキサイト+", tile_class="card", ref={"kind": "card"})],
+        6010.0,
+        size=(540, 960),
+    )
+    r_fail = make_fail_run(view=bad_tile_modal)
+    with pytest.raises(Failed, match="not in snapshot pile"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_fail, battle_spec, lib, budget=0.5, is_lesson=False))
+    r_fail.tap.assert_not_awaited()
+
+    # 3d. Modal containing ONLY effect-line tiles (`verified_tiles == 0`) -> fail closed.
+    only_effect_modal = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "个 手札へ移動", state="secondary"),
+        El("tile", (0.7241, 0.3104, 0.1667, 0.0938), "パラメータ+13", tile_class="card", ref={"kind": "card", "id": 122}),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "移動", state="primary"),
+    ], 6010.0, size=(540, 960))
+    r_fail = make_fail_run(view=only_effect_modal)
+    with pytest.raises(Failed, match="no verifiable card tiles"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_fail, battle_spec, lib, budget=0.5, is_lesson=False))
+    r_fail.tap.assert_not_awaited()
+
+    # 3e. `produce_play(dry_run=True, resume_exam=...)` fails closed on non-exam screen or out-of-window trace.
+    write_exam_t1(cfg_saved=5900.0)
+    r_dry_bad = SimpleNamespace(
+        args={"idol": idol, "resume_exam": run_id, "dry_run": True, "think": 0.5},
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=dry_modal),
+        scene=AsyncMock(return_value=dry_modal),
+        step=AsyncMock(),
+        tap=AsyncMock(),
+    )
+    res_bad = asyncio.run(produce.produce_play(r_dry_bad))
+    assert res_bad.startswith("stopped safely: exam verification failed")
+    r_dry_bad.tap.assert_not_awaited()

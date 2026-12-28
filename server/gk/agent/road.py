@@ -1347,6 +1347,53 @@ def lesson_trace_fits(path: Path, now: int, total: int, spec: dict) -> bool:
         return False
 
 
+def exam_trace_fits(path: Path, now: int, total: int, spec: dict) -> bool:
+    """Only replay a matching, unfinished Produce exam that has not run ahead of the verified dial."""
+    try:
+        kind = spec.get("kind") if isinstance(spec, dict) else None
+        if kind not in ("midterm", "final"):
+            return False
+        expected_stage_key = f"produce-{kind}"
+        rows, marks = traces.read_file(path) if path.is_file() else ([], [])
+        if traces.final_mark(marks):
+            return False
+        snap_path = traces.snapshot_path(path)
+        if not rows:
+            if now != 1:
+                return False
+            snap_meta = json.loads(traces.state_snapshot_path(path).read_text())
+            state = snap_meta.get("state") if isinstance(snap_meta, dict) else None
+            if not (
+                isinstance(state, dict)
+                and snap_meta.get("turn") == 1
+                and snap_meta.get("last_row_t") is None
+                and not state.get("is_lesson")
+                and state.get("max_turns") == total
+            ):
+                return False
+            if snap_path.is_file():
+                snapshot = json.loads(snap_path.read_text())
+                if (
+                    snapshot.get("is_lesson")
+                    or snapshot.get("stage_key") != expected_stage_key
+                    or len(snapshot.get("turns") or ()) != total
+                ):
+                    return False
+            return True
+        snapshot = json.loads(snap_path.read_text())
+        return bool(
+            not snapshot.get("is_lesson")
+            and snapshot.get("stage_key") == expected_stage_key
+            and len(snapshot["turns"]) == total
+            and all(
+                1 <= row["turn"] <= now and row["turn"] + row["turns_left"] == total + 1
+                for row in rows
+            )
+        )
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def lesson_label_x(view: View, frame: np.ndarray, hand: list[tuple[str, float]], index: int) -> float | None:
     """Resolve the ranked copy by label order. A dark title strip says nothing about playability."""
     row = lesson_boxes(frame).get("hand")
@@ -7215,17 +7262,33 @@ async def _maybe_recover_open_pile_picker(
     *,
     budget: float,
     guard: ProduceGuard | None = None,
+    is_lesson: bool = True,
+    view: View | None = None,
+    dry_run: bool = False,
 ) -> bool:
-    """Fail-closed `resume_lesson` recovery when paused inside an already-open battle pile-picker modal."""
+    """Fail-closed `resume_lesson` / `resume_exam` recovery when paused inside an open battle pile-picker modal."""
     from gk.agent.actions import Failed
 
-    windows = getattr(r, "lesson_trace_windows", None)
+    if is_lesson:
+        windows = getattr(r, "lesson_trace_windows", None)
+        expected_stage_key = "produce-lesson"
+        mode_label = "resume_lesson"
+        objective = "lesson"
+    else:
+        windows = getattr(r, "exam_trace_windows", None)
+        exam_kind = battle_spec.get("kind") if isinstance(battle_spec, dict) else None
+        if exam_kind not in ("midterm", "final"):
+            raise Failed("resume_exam pile picker: invalid exam kind")
+        expected_stage_key = f"produce-{exam_kind}"
+        mode_label = "resume_exam"
+        objective = "mean"
     if not windows:
         return False
-    view = getattr(getattr(r, "service", None), "view", None)
+    if view is None:
+        view = getattr(getattr(r, "service", None), "view", None)
     if (view is None or not battle_targets.is_battle_pile_picker(view)) and hasattr(r, "_scene"):
         try:
-            view = await r._scene(lambda v: True, "resume lesson entry check", 3.0)
+            view = await r._scene(lambda v: True, f"{mode_label} entry check", 3.0)
         except Exception:
             view = None
     if view is None or not battle_targets.is_battle_pile_picker(view):
@@ -7236,47 +7299,61 @@ async def _maybe_recover_open_pile_picker(
     _, tiles = modal
     cur = current_battle(r)
     trace_file = str(cur.get("trace") or "")
-    if (cur.get("idol") != r.args.get("idol") or cur.get("stage_key") != "produce-lesson"
+    if (cur.get("idol") != r.args.get("idol") or cur.get("stage_key") != expected_stage_key
             or not trace_file or Path(trace_file).name != trace_file):
-        raise Failed("resume_lesson pile picker: no matching produce-lesson trace in current.json")
+        raise Failed(f"{mode_label} pile picker: no matching {expected_stage_key} trace in current.json")
     path = r.service.cfg.data / "road" / "traces" / trace_file
     snap_path = traces.snapshot_path(path)
     state_snap_path = traces.state_snapshot_path(path)
+    kind_noun = "lesson" if is_lesson else "exam"
     if not state_snap_path.is_file():
-        raise Failed("resume_lesson pile picker: missing lesson trace or state snapshot")
+        raise Failed(f"{mode_label} pile picker: missing {kind_noun} trace or state snapshot")
     rows, marks = traces.read_file(path) if path.is_file() else ([], [])
     if traces.final_mark(marks):
-        raise Failed("resume_lesson pile picker: lesson trace already has final mark")
+        raise Failed(f"{mode_label} pile picker: {kind_noun} trace already has final mark")
     if rows and not snap_path.is_file():
-        raise Failed("resume_lesson pile picker: missing lesson trace or state snapshot")
-    expected_turns = [battle_spec["turn_type"]] * int(battle_spec["turns"])
+        raise Failed(f"{mode_label} pile picker: missing {kind_noun} trace or state snapshot")
+    expected_total = int(battle_spec["turns"])
+    expected_turns = [battle_spec["turn_type"]] * expected_total if is_lesson else None
     snap_meta = json.loads(state_snap_path.read_text())
     expected_row_t = rows[-1].get("t") if rows else None
     if (not isinstance(snap_meta, dict) or not isinstance(snap_meta.get("state"), dict)
             or snap_meta.get("last_row_t") != expected_row_t
             or (not rows and snap_meta.get("turn") != 1)):
-        raise Failed("resume_lesson pile picker: state snapshot out of sync with trace")
+        raise Failed(f"{mode_label} pile picker: state snapshot out of sync with trace")
+    snap_state = snap_meta["state"]
     if snap_path.is_file():
         cfg = json.loads(snap_path.read_text())
-        if (cfg.get("idol") != cur["idol"] or cfg.get("stage_key") != "produce-lesson"
-                or cfg.get("turns") != expected_turns
+        turns_ok = (
+            cfg.get("turns") == expected_turns
+            if is_lesson
+            else (isinstance(cfg.get("turns"), list) and len(cfg["turns"]) == expected_total)
+        )
+        if (cfg.get("idol") != cur["idol"] or cfg.get("stage_key") != expected_stage_key
+                or ("is_lesson" in cfg and bool(cfg["is_lesson"]) != bool(is_lesson))
+                or bool(snap_state.get("is_lesson")) != bool(is_lesson)
+                or not turns_ok
                 or not any(a <= cfg["saved"] <= b for a, b in windows)
                 or (rows and not any(a <= rows[-1]["t"] <= b for a, b in windows))):
-            raise Failed("resume_lesson pile picker: lesson trace does not match resumed run window")
+            raise Failed(f"{mode_label} pile picker: {kind_noun} trace does not match resumed run window")
     else:
         # Turn 1 pause before the first action completes: `.jsonl` and `.config.json` are not yet on disk,
         # so anchor identity and run-window membership on `current.json` + `<trace>.state.json`.
         cur_t = cur.get("t")
         snap_t = snap_meta.get("t")
-        snap_state = snap_meta["state"]
+        turns_ok = (
+            snap_state.get("turn_types") == expected_turns
+            if is_lesson
+            else (isinstance(snap_state.get("turn_types"), list) and len(snap_state["turn_types"]) == expected_total)
+        )
         if (not isinstance(cur_t, (int, float)) or not any(a <= cur_t <= b for a, b in windows)
                 or not isinstance(snap_t, (int, float)) or not any(a <= snap_t <= b for a, b in windows)
-                or not snap_state.get("is_lesson")
+                or bool(snap_state.get("is_lesson")) != bool(is_lesson)
                 or snap_state.get("turn") != 1
-                or snap_state.get("max_turns") != len(expected_turns)
-                or snap_state.get("turn_types") != expected_turns):
-            raise Failed("resume_lesson pile picker: lesson trace does not match resumed run window")
-    s = sim.State.from_snapshot(snap_meta["state"], lib=lib)
+                or snap_state.get("max_turns") != expected_total
+                or not turns_ok):
+            raise Failed(f"{mode_label} pile picker: {kind_noun} trace does not match resumed run window")
+    s = sim.State.from_snapshot(snap_state, lib=lib)
     expected_op = battle_targets.pile_picker_op(view)
     legal = set(sim.legal_actions(s))
     matching_slots = [
@@ -7289,19 +7366,27 @@ async def _maybe_recover_open_pile_picker(
         and bool(sim.choice_points(s, sim.drink_action(slot)))
     ]
     if len(matching_slots) != 1:
-        raise Failed(f"resume_lesson pile picker: expected 1 matching pile drink, found {matching_slots}")
+        raise Failed(f"{mode_label} pile picker: expected 1 matching pile drink, found {matching_slots}")
     slot = matching_slots[0]
     drink = s.drinks[slot]
     a = sim.drink_action(slot)
     pile_bases = {resolve.card_key(s.cards[i].name).removesuffix("+") for i in (*s.deck, *s.discard)}
+    verified_tiles = 0
     for t in tiles:
+        if t.text and is_effect_line_name(t.text):
+            continue
         tk = resolve.card_key(t.text) if t.text else ""
         if not tk or tk.removesuffix("+") not in pile_bases:
-            raise Failed(f"resume_lesson pile picker: visible tile {t.text!r} not in snapshot pile")
+            raise Failed(f"{mode_label} pile picker: visible tile {t.text!r} not in snapshot pile")
+        verified_tiles += 1
+    if verified_tiles == 0:
+        raise Failed(f"{mode_label} pile picker: no verifiable card tiles in snapshot pile")
+    if dry_run:
+        return True
     m_snap = Mirror.__new__(Mirror)
     m_snap.s = s.copy()
     m_snap.rng = random.Random(0)
-    ranked = search.evaluate_choices(s, a, budget=max(0.5, float(budget)), objective="lesson")
+    ranked = search.evaluate_choices(s, a, budget=max(0.5, float(budget)), objective=objective)
     candidates: list[tuple] = [row[0] for row in ranked if row and row[0]]
     if not candidates:
         cp = sim.choice_points(s, a)
@@ -7314,8 +7399,8 @@ async def _maybe_recover_open_pile_picker(
             chosen_target = target
             break
     if chosen_target is None:
-        raise Failed(f"resume_lesson pile picker: no unambiguous target for {drink.name}")
-    await r.step(f"lesson resume: completing open {drink.name} pile picker -> {chosen_target[0]}")
+        raise Failed(f"{mode_label} pile picker: no unambiguous target for {drink.name}")
+    await r.step(f"{kind_noun} resume: completing open {drink.name} pile picker -> {chosen_target[0]}")
     await _pick_pile_drink_card(
         r,
         drink.name,
@@ -7371,7 +7456,10 @@ async def play_battle(
     item_names = sorted({e["name"] for e in zukan["kinds"]["item"]})
     resuming_exam = bool(getattr(r, "verified_exam", None))
     if is_lesson and battle_spec and getattr(r, "lesson_trace_windows", None):
-        if await _maybe_recover_open_pile_picker(r, battle_spec, lib, budget=budget, guard=guard):
+        if await _maybe_recover_open_pile_picker(r, battle_spec, lib, budget=budget, guard=guard, is_lesson=True):
+            r.road_resumed = True
+    elif not is_lesson and battle_spec and getattr(r, "exam_trace_windows", None):
+        if await _maybe_recover_open_pile_picker(r, battle_spec, lib, budget=budget, guard=guard, is_lesson=False):
             r.road_resumed = True
     hud = await wait_ready(r, catalogue, allow_empty=resuming_exam)
     opening_hud = hud
@@ -7604,6 +7692,11 @@ async def play_battle(
         if cur.get("trace") and not lesson_trace_fits(
                 r.service.cfg.data / "road" / "traces" / cur["trace"], now, total, r.road_lesson):
             await r.step("lesson: discarded incompatible old trace, rebuilding from verified HUD", "warn")
+            cur = {}
+    elif not is_lesson and battle_spec and cur.get("trace") and getattr(r, "road_resumed", False):
+        if not exam_trace_fits(
+                r.service.cfg.data / "road" / "traces" / cur["trace"], now, total, battle_spec):
+            await r.step("exam: discarded incompatible old trace, rebuilding from verified HUD", "warn")
             cur = {}
     resumed = None  # the trace a resumed battle goes on in
     # A battle resumed during added turns (ターン追加) often reads sched["current"]=None (now=1) with turns_left<=2.

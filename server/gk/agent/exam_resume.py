@@ -283,6 +283,30 @@ def same_exam_inventory(data, saved, count):
             and count == read["tab_count"] == read["observed_count"] == len(cfg["deck"]))
 
 
+def _exam_trace_windows(data_dir: Path, state, saved: dict) -> list[tuple[float, float]]:
+    """Return `(started_at, updated_at)` windows for contiguous interrupted exam segments."""
+    spec = saved.get("last_battle_spec") or {}
+    windows: list[tuple[float, float]] = []
+    for segment in reversed(state.campaign_sources or [saved["run_id"]]):
+        if not segment or Path(segment).name != segment:
+            break
+        run = json.loads((runs_dir(data_dir) / (segment + ".json")).read_text())
+        prior = run.get("last_battle_spec") or {}
+        if (
+            run.get("run_id") != segment
+            or run.get("campaign_origin") != state.campaign_origin
+            or run.get("idol") != state.idol
+            or run.get("dry_run", True)
+            or run.get("status") not in ("failed", "stopped")
+            or not run.get("history")
+            or run["history"][-1].get("screen") != "lesson_or_exam"
+            or any(prior.get(k) != spec.get(k) for k in ("kind", "week", "battle_config_id", "audition_difficulty_id"))
+        ):
+            break
+        windows.append((float(run["started_at"]), float(run["updated_at"])))
+    return windows
+
+
 async def verify(r, data_dir, state, guard, source, *, initial: View | None = None):
     from gk.agent import campaign_state, produce as p
 
@@ -324,6 +348,33 @@ async def verify(r, data_dir, state, guard, source, *, initial: View | None = No
             return None
         await p.guarded_tap(r, guard, second, close, "close verified interrupted exam inventory",
                             dry_run=False, state=state, data_dir=data_dir)
+    elif battle_targets.is_battle_pile_picker(first):
+        from gk.agent.actions import Failed
+
+        if first.dialog or guard.classify(first).dangerous:
+            raise ValueError("unsafe pile picker modal")
+        windows = _exam_trace_windows(data_dir, state, saved)
+        if not windows:
+            raise ValueError("no matching exam trace window for pile picker")
+        r.exam_trace_windows = windows
+        try:
+            recovered = await road._maybe_recover_open_pile_picker(
+                r,
+                saved["last_battle_spec"],
+                road.load_cards(),
+                budget=float(r.args.get("think") or 1.0),
+                guard=guard,
+                is_lesson=False,
+                view=first,
+                dry_run=state.dry_run,
+            )
+        except Failed as exc:
+            raise ValueError(str(exc)) from exc
+        if not recovered:
+            raise ValueError("unverified exam pile picker modal")
+        if state.dry_run:
+            return None
+        r.road_resumed = True
     elif road.status_overlay_close(first, await r.frame()):
         second = await r.scene(lambda v: v.ts > first.ts, what="verify interrupted exam status")
         close = road.status_overlay_close(second, await r.frame())

@@ -13307,6 +13307,8 @@ async def _run_battle_handoff(
     # A produce run contains several independent battles. Only road.current_battle
     # may reattach a trace for an actual resume.
     r.lesson_trace_windows = context.get("trace_windows") if eff_lesson and resumed else None
+    if not getattr(r, "verified_exam", None):
+        r.exam_trace_windows = None
     r.exam_resume_scope = ((state.campaign_origin, tuple(state.campaign_sources))
                            if getattr(r, "verified_exam", None) else None)
     r.road_trace = None

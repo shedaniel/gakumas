@@ -179,7 +179,16 @@ def _pile_picker_title_op(el: El) -> str | None:
     """Return the pile-picker op if `el` is a top header pill/label, else None."""
     if el.kind not in ("button", "text") or el.box[1] >= 0.15:
         return None
-    text = norm(el.text)
+    raw = (el.text or "").strip()
+    if not raw:
+        return None
+    parts = raw.split(None, 1)
+    if len(parts) == 2 and len(parts[0]) == 1:
+        rest = norm(parts[1])
+        for title, op in _PILE_PICKER_TITLES:
+            if rest == title:
+                return op
+    text = norm(raw)
     if not text:
         return None
     for title, op in _PILE_PICKER_TITLES:
