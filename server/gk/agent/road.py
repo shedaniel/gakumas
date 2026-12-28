@@ -6657,20 +6657,25 @@ async def _pick_pile_drink_card(
             log.warning("P-drink %s unrecognized pile modal: %s", drink_name, _describe_modal_elements(modal))
             raise Failed(f"{drink_name}: unrecognized pile picker modal after 使う")
 
-    for page in range(max_scrolls + 1):
+    async def _try_page(cur: View) -> tuple[bool, View]:
         tried: set[tuple[int, int]] = set()
-        candidates = battle_targets.pile_picker_candidates(modal, target_name, target_mods=target_mods)
+        candidates = battle_targets.pile_picker_candidates(
+            cur,
+            target_name,
+            target_mods=target_mods,
+            allow_base_match=allow_base_match,
+        )
         for tile, label_exact in candidates:
             pos_key = (round(tile.cx * 1000), round(tile.cy * 1000))
             if pos_key in tried:
                 continue
             tried.add(pos_key)
             if guard is not None:
-                guard.check_tap(modal, tile.text or target_name, f"select {target_name} for {drink_name}")
+                guard.check_tap(cur, tile.text or target_name, f"select {target_name} for {drink_name}")
             await r.tap(tile, f"{drink_name}: select {target_name}")
             await nap(r, 0.5)
-            selected = await r._scene(lambda v: v.ts > modal.ts, f"{drink_name} pile selection", 10.0)
-            if selected.ts <= modal.ts:
+            selected = await r._scene(lambda v: v.ts > cur.ts, f"{drink_name} pile selection", 10.0)
+            if selected.ts <= cur.ts:
                 raise Failed(f"{drink_name}: stale screen after tapping pile card {target_name}")
             confirm = battle_targets.pile_picker_selection_matches(
                 selected,
@@ -6681,34 +6686,72 @@ async def _pick_pile_drink_card(
             )
             if confirm is not None:
                 await _confirm_selection(selected, confirm)
-                return
+                return True, selected
             log.info(
                 "P-drink %s candidate tile for %s rejected on selection preview; observed=%s",
                 drink_name, target_name, _describe_modal_elements(selected),
             )
             if battle_targets.pile_picker_modal(selected) is None:
                 raise Failed(f"{drink_name}: pile picker lost after tapping candidate {target_name}")
-            modal = selected
+            cur = selected
+        return False, cur
 
-        if page >= max_scrolls:
-            break
-        anchor = battle_targets.pile_picker_scroll_anchor(modal, size=modal.size or (W, H))
-        if anchor is None or not hasattr(r, "wheel"):
-            break
-        page_sig = _pile_picker_page_signature(modal)
+    async def _scroll_step(cur: View, notches: int) -> tuple[bool, View]:
+        anchor = battle_targets.pile_picker_scroll_anchor(cur, size=cur.size or (W, H))
+        if anchor is None:
+            return False, cur
+        page_sig = _pile_picker_page_signature(cur)
         prev_frame = await r.frame() if hasattr(r, "frame") else None
-        await r.wheel(*anchor, 6)
+        if hasattr(r, "wheel"):
+            await r.wheel(*anchor, notches)
+        elif hasattr(r, "drag"):
+            span = battle_targets.pile_picker_scroll_drag(cur, down=notches > 0)
+            if span is None:
+                return False, cur
+            start, end = span
+            await r.drag(start, end, f"{drink_name}: scroll pile picker {'down' if notches > 0 else 'up'}")
+        else:
+            return False, cur
         if hasattr(r, "frame"):
-            await _wait_scroll_frame(r, prev_frame, notches=6, expect_change=True)
+            await _wait_scroll_frame(r, prev_frame, notches=notches, expect_change=True)
         else:
             await nap(r, 0.4)
-        next_modal = await r._scene(lambda v: v.ts > modal.ts, f"{drink_name} pile scroll", 10.0)
-        if next_modal.ts <= modal.ts or battle_targets.pile_picker_modal(next_modal) is None:
+        next_modal = await r._scene(lambda v: v.ts > cur.ts, f"{drink_name} pile scroll", 10.0)
+        if next_modal.ts <= cur.ts or battle_targets.pile_picker_modal(next_modal) is None:
             log.warning("P-drink %s pile picker lost during scroll: %s", drink_name, _describe_modal_elements(next_modal))
             raise Failed(f"{drink_name}: pile picker lost during scroll")
-        if _pile_picker_page_signature(next_modal) == page_sig:
-            break
+        return _pile_picker_page_signature(next_modal) != page_sig, next_modal
+
+    found, modal = await _try_page(modal)
+    if found:
+        return
+    seen_sigs: set[tuple[tuple[str, str], ...]] = {_pile_picker_page_signature(modal)}
+    down_steps = 0
+    for _ in range(max_scrolls):
+        moved, next_modal = await _scroll_step(modal, 6)
         modal = next_modal
+        if not moved:
+            break
+        down_steps += 1
+        sig = _pile_picker_page_signature(modal)
+        if sig not in seen_sigs:
+            seen_sigs.add(sig)
+            found, modal = await _try_page(modal)
+            if found:
+                return
+
+    if initial_modal is not None:
+        for _ in range(max_scrolls + down_steps):
+            moved, next_modal = await _scroll_step(modal, -6)
+            modal = next_modal
+            if not moved:
+                break
+            sig = _pile_picker_page_signature(modal)
+            if sig not in seen_sigs:
+                seen_sigs.add(sig)
+                found, modal = await _try_page(modal)
+                if found:
+                    return
 
     log.warning(
         "P-drink %s target %r unverified/not found in pile picker; observed=%s",

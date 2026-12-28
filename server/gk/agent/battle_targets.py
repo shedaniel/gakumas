@@ -348,12 +348,14 @@ def pile_picker_candidates(
     target_name: str,
     *,
     target_mods: tuple[int, ...] = (0, 0, 0, 0),
+    allow_base_match: bool = False,
 ) -> list[tuple[El, bool]]:
     """Return `(tile, label_exact)` candidates matching `target_name` in reading order.
 
     `label_exact=True` means an OCR label directly attached to the tile confirmed the exact
-    canonical name including `+` upgrade parity. Art-only tile matches carry `label_exact=False`
-    and MUST be verified via the post-tap preview before confirming `決定`.
+    canonical name including `+` upgrade parity. Art-only tile matches (and base-matched labels
+    when `allow_base_match=True`) carry `label_exact=False` and MUST be verified via the
+    post-tap preview before confirming `決定`/`移動`.
     """
     from gk.exam import resolve
 
@@ -376,11 +378,13 @@ def pile_picker_candidates(
         if labels:
             if all(lbl == target_canon for lbl in labels):
                 exact_hits.append((tile, True))
+            elif allow_base_match and all(lbl.removesuffix("+") == target_base for lbl in labels):
+                art_hits.append((tile, False))
             continue
         tile_canon = resolve.card_key(tile.text) if tile.text else ""
         if not tile_canon or tile_canon.removesuffix("+") != target_base:
             continue
-        if tile_canon.endswith("+") and not want_plus:
+        if tile_canon.endswith("+") and not want_plus and not allow_base_match:
             continue
         art_hits.append((tile, False))
     return exact_hits + art_hits
@@ -452,6 +456,29 @@ def pile_picker_scroll_anchor(
     if not (0 < cx < 1 and 0 < cy < 1):
         return None
     return round(cx * dims[0]), round(cy * dims[1])
+
+
+def pile_picker_scroll_drag(
+    view: View,
+    *,
+    down: bool = True,
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Derive normalized `(start, end)` drag endpoints strictly from detected pile-picker tile bounds."""
+    modal = pile_picker_modal(view)
+    if modal is None:
+        return None
+    confirm, tiles = modal
+    cx = (min(t.x0 for t in tiles) + max(t.x1 for t in tiles)) / 2
+    top_y = min(t.y0 for t in tiles)
+    bot_y = min(confirm.y0, max(t.y1 for t in tiles))
+    span = bot_y - top_y
+    if not (0 < cx < 1 and span > 0):
+        return None
+    y_hi = top_y + 0.15 * span
+    y_lo = bot_y - 0.15 * span
+    if not (0 < y_hi < y_lo < 1):
+        return None
+    return ((cx, y_lo), (cx, y_hi)) if down else ((cx, y_hi), (cx, y_lo))
 
 
 def hand_and_skip(frame: np.ndarray) -> dict[str, tuple[int, int, int, int]]:

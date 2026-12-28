@@ -2062,3 +2062,262 @@ def test_exam_turn1_pile_picker_recovery_and_fail_closed(tmp_path, monkeypatch):
     res_bad = asyncio.run(produce.produce_play(r_dry_bad))
     assert res_bad.startswith("stopped safely: exam verification failed")
     r_dry_bad.tap.assert_not_awaited()
+
+
+def _run21_pile_grid_view(
+    ts: float,
+    tile_names: list[str],
+    *,
+    confirm_state: str = "dim",
+    preview_card: str | None = None,
+) -> View:
+    """Build a 4-column `手札へ移動` pile-picker view modeled on Live Run #21 W18 Final Attempt 2."""
+    xs = (0.113, 0.3167, 0.5204, 0.7241)
+    ys = (0.3021, 0.4167, 0.5312, 0.6458, 0.7615)
+    els: list[El] = [
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "手札へ移動", state="secondary"),
+        El("text", (0.6611, 0.025, 0.3074, 0.0344), "スキルカード確認"),
+    ]
+    if preview_card is None:
+        els.append(El("text", (0.2296, 0.174, 0.5407, 0.026), "スキルカードが選択されていません"))
+    else:
+        els.append(El("tile", (0.05, 0.0854, 0.2, 0.1125), preview_card.removesuffix("+"), tile_class="card", ref={"kind": "card"}))
+        els.append(El("text", (0.2648, 0.0823, 0.2, 0.0281), preview_card))
+    for idx, name in enumerate(tile_names):
+        col = idx % 4
+        row = idx // 4
+        els.append(El("tile", (xs[col], ys[row], 0.1648, 0.0938), name, tile_class="card", ref={"kind": "card"}))
+    els.append(El("button", (0.3222, 0.875, 0.3556, 0.0625), "移動", state=confirm_state))
+    return View(els, ts, size=(540, 960))
+
+
+def test_pile_picker_base_match_and_drag_scroll_down_on_19_tile_grid(monkeypatch):
+    """Wave 61P: `pile_picker_candidates` honors `allow_base_match`, and `_pick_pile_drink_card`
+    scrolls down a 19-tile grid using tile-derived drag geometry when `wheel` is absent."""
+    monkeypatch.setattr(road, "nap", AsyncMock())
+
+    bottom_19 = [
+        "祝福", "魅惑のパフォーマンス", "成就", "至高のエンタメ",
+        "仕切り直し", "ひと呼吸", "スポットライト", "始まりの合図",
+        "存在感", "願いのカ+", "大声援", "発勝負",
+        "大胆不敵", "無自覚チャーム", "国民的アイドル", "鳴り止まない拍手",
+        "天真爛漫", "魅惑の視線", "眠気",
+    ]
+    top_20 = [
+        "シュプレヒコール+", "飛躍+", "祝福", "エキサイト+",
+        *bottom_19[:16],
+    ]
+
+    v_top = _run21_pile_grid_view(10.0, top_20)
+    # Strict `+` parity by default; `allow_base_match=True` accepts `飛躍+` for target `飛躍`.
+    assert battle_targets.pile_picker_candidates(v_top, "飛躍", allow_base_match=False) == []
+    hits = battle_targets.pile_picker_candidates(v_top, "飛躍", allow_base_match=True)
+    assert len(hits) == 1 and hits[0][0].text == "飛躍+" and hits[0][1] is False
+
+    # Tile-derived drag geometry stays strictly inside the detected grid bounds.
+    v_page0 = _run21_pile_grid_view(20.0, bottom_19)
+    down_span = battle_targets.pile_picker_scroll_drag(v_page0, down=True)
+    up_span = battle_targets.pile_picker_scroll_drag(v_page0, down=False)
+    assert down_span is not None and up_span is not None
+    (sx, sy), (ex, ey) = down_span
+    assert sx == ex and 0.11 < sx < 0.89
+    assert 0.30 < ey < sy < 0.875
+    assert up_span == ((ex, ey), (sx, sy))
+
+    # Positive drag-scroll case: target `飛躍+` appears after 1 downward drag on a 19-tile grid.
+    v_page1 = _run21_pile_grid_view(21.0, top_20)
+    v_sel = _run21_pile_grid_view(22.0, top_20, confirm_state="primary", preview_card="飛躍+")
+    v_closed = View([El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 23.0, size=(540, 960))
+    scenes = iter([v_page0, v_page1, v_sel, v_closed])
+
+    async def fake_scene(want, what, timeout):
+        v = next(scenes)
+        assert want(v), f"predicate failed for {what}"
+        return v
+
+    drags: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    taps: list[str] = []
+
+    async def fake_drag(start, end, why, **kw):
+        drags.append((start, end))
+
+    async def fake_tap(el, *args):
+        taps.append(el.text)
+
+    r = SimpleNamespace(_scene=fake_scene, drag=fake_drag, tap=fake_tap)
+    asyncio.run(road._pick_pile_drink_card(
+        r,
+        "初星黒酢",
+        ("飛躍", (0, 0, 0, 0)),
+        after_ts=19.0,
+        allow_base_match=True,
+    ))
+    assert len(drags) == 1 and drags[0] == down_span
+    assert taps == ["飛躍+", "移動"]
+
+
+def test_resume_exam_pile_picker_scrolls_up_from_bottom_and_fail_closed(tmp_path, monkeypatch):
+    """Wave 61P: `_maybe_recover_open_pile_picker` on Run #21's paused bottom-scrolled 19-tile modal
+    hits bottom on downward scroll, reverses upward (`notches=-6`) to find off-screen `飛躍+`, verifies
+    preview, and confirms `移動`; fails closed when target stays absent or modal disappears mid-scroll."""
+    import json
+    from gk.exam import sim, traces
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    lib = road.load_cards()
+    idol = "葛城リーリヤ【Agitato】"
+    battle_spec = {"kind": "final", "week": 18, "turns": 12, "battle_config_id": "cfg-final", "audition_difficulty_id": "diff-1"}
+    deck = [
+        "コール＆レスポンス", "軌道修正+", "完全無欠",
+        "魅惑のパフォーマンス+", "成就", "至高のエンタメ+", "シュプレヒコール+", "飛躍",
+        "祝福+", "祝福+", "エキサイト+", "無自覚チャーム+", "国民的アイドル+", "鳴り止まない拍手",
+        "天真爛漫+", "魅惑の視線+", "スポットライト+", "始まりの合図+", "存在感+", "願いの力+",
+        "大声援+", "一発勝負", "大胆不敵+", "ひと呼吸+", "仕切り直し", "眠気",
+    ]
+    m = road.Mirror(
+        deck,
+        [19.85, 19.85, 19.85, 12.23, 19.85, 15.65, 15.65, 15.65, 12.23, 12.23, 15.65, 19.85],
+        45,
+        lib,
+        drinks=["初星黒酢", "アイスコーヒ一", "ブーストエキス"],
+        is_lesson=False,
+    )
+    m.s.turn_types = ["vi", "vi", "vi", "vo", "vi", "da", "da", "da", "vo", "vo", "da", "vi"]
+    m.sync_hand(["コール＆レスポンス", "軌道修正+", "完全無欠"])
+
+    bottom_19 = [
+        "祝福", "魅惑のパフォーマンス", "成就", "至高のエンタメ",
+        "仕切り直し", "ひと呼吸", "スポットライト", "始まりの合図",
+        "存在感", "願いのカ+", "大声援", "発勝負",
+        "大胆不敵", "無自覚チャーム", "国民的アイドル", "鳴り止まない拍手",
+        "天真爛漫", "魅惑の視線", "眠気",
+    ]
+    top_20 = [
+        "シュプレヒコール+", "飛躍+", "祝福", "エキサイト+",
+        *bottom_19[:16],
+    ]
+
+    trace_name = "test-run21-produce-final-7000.jsonl"
+    road_dir = tmp_path / "road"
+    traces_dir = road_dir / "traces"
+    traces_dir.mkdir(parents=True)
+    trace_path = traces_dir / trace_name
+    snap_path = traces.snapshot_path(trace_path)
+    state_snap_path = traces.state_snapshot_path(trace_path)
+    windows = [(7000.0, 7050.0)]
+
+    def reset_state() -> None:
+        (road_dir / "current.json").write_text(json.dumps({
+            "idol": idol, "stage_key": "produce-final", "trace": trace_name, "t": 7010.0,
+        }, ensure_ascii=False))
+        snap_path.write_text(json.dumps({
+            "idol": idol, "stage_key": "produce-final", "is_lesson": False,
+            "saved": 7008.0, "turns": list(m.s.turn_types),
+        }, ensure_ascii=False))
+        state_snap_path.write_text(json.dumps({
+            "version": 1, "t": 7010.5, "turn": 1, "turns_left": 12,
+            "last_row_t": None, "state": m.s.to_snapshot(),
+        }, ensure_ascii=False))
+
+    monkeypatch.setattr(
+        road.search,
+        "evaluate_choices",
+        lambda s, a, **kw: [((("飛躍", (0, 0, 0, 0)),), 4711.0, 100, 4711.0)],
+    )
+
+    # 1. Positive mid-modal resume: starts at bottom (19 tiles), down scroll hits bottom (unchanged),
+    # up scroll reveals Row 0 (`飛躍+`), taps `飛躍+`, verifies preview, taps `移動`.
+    reset_state()
+    v_start = _run21_pile_grid_view(7020.0, bottom_19)
+    v_still_bottom = _run21_pile_grid_view(7021.0, bottom_19)
+    v_scrolled_top = _run21_pile_grid_view(7022.0, top_20)
+    v_selected = _run21_pile_grid_view(7023.0, top_20, confirm_state="primary", preview_card="飛躍+")
+    v_closed = View([El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 7024.0, size=(540, 960))
+    scenes = iter([v_still_bottom, v_scrolled_top, v_selected, v_closed])
+    wheels: list[tuple[int, int, int]] = []
+    taps: list[str] = []
+
+    async def fake_scene(want, what, timeout):
+        v = next(scenes)
+        assert want(v), f"predicate failed for {what}"
+        return v
+
+    async def fake_wheel(x, y, notches):
+        wheels.append((x, y, notches))
+
+    async def fake_tap(el, *args):
+        taps.append(el.text)
+
+    r = SimpleNamespace(
+        args={"idol": idol},
+        exam_trace_windows=windows,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=v_start),
+        _scene=fake_scene,
+        wheel=fake_wheel,
+        tap=fake_tap,
+        step=AsyncMock(),
+    )
+    assert asyncio.run(road._maybe_recover_open_pile_picker(r, battle_spec, lib, budget=0.5, is_lesson=False)) is True
+    assert [w[2] for w in wheels] == [6, -6]
+    assert taps == ["飛躍+", "移動"]
+    updated = sim.State.from_snapshot(json.loads(state_snap_path.read_text())["state"], lib=lib)
+    assert updated.drinks[0] is None
+    assert "飛躍" in [updated.cards[i].name for i in updated.hand]
+
+    # 2. Negative fail-closed: target absent after hitting both bottom and top -> fails without tapping wrong card.
+    reset_state()
+    v_absent_start = _run21_pile_grid_view(7030.0, bottom_19)
+    v_absent_bot = _run21_pile_grid_view(7031.0, bottom_19)
+    v_absent_top = _run21_pile_grid_view(7032.0, bottom_19)
+    scenes_absent = iter([v_absent_bot, v_absent_top])
+    taps_absent: list[str] = []
+    wheels_absent: list[int] = []
+
+    async def fake_scene_absent(want, what, timeout):
+        v = next(scenes_absent)
+        assert want(v), f"predicate failed for {what}"
+        return v
+
+    async def fake_wheel_absent(x, y, notches):
+        wheels_absent.append(notches)
+
+    async def fake_tap_absent(el, *args):
+        taps_absent.append(el.text)
+
+    r_absent = SimpleNamespace(
+        args={"idol": idol},
+        exam_trace_windows=windows,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=v_absent_start),
+        _scene=fake_scene_absent,
+        wheel=fake_wheel_absent,
+        tap=fake_tap_absent,
+        step=AsyncMock(),
+    )
+    with pytest.raises(Failed, match="not found or unverified in pile picker"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_absent, battle_spec, lib, budget=0.5, is_lesson=False))
+    assert wheels_absent == [6, -6]
+    assert taps_absent == []
+
+    # 3. Negative fail-closed: modal disappears mid-scroll -> fails closed immediately.
+    reset_state()
+    v_lost_start = _run21_pile_grid_view(7040.0, bottom_19)
+    v_lost_after = View([El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 7041.0, size=(540, 960))
+    scenes_lost = iter([v_lost_after])
+
+    async def fake_scene_lost(want, what, timeout):
+        v = next(scenes_lost)
+        assert want(v), f"predicate failed for {what}"
+        return v
+
+    r_lost = SimpleNamespace(
+        args={"idol": idol},
+        exam_trace_windows=windows,
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=v_lost_start),
+        _scene=fake_scene_lost,
+        wheel=AsyncMock(),
+        tap=AsyncMock(),
+        step=AsyncMock(),
+    )
+    with pytest.raises(Failed, match="pile picker lost during scroll"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_lost, battle_spec, lib, budget=0.5, is_lesson=False))
+    r_lost.tap.assert_not_awaited()
