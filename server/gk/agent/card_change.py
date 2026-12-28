@@ -65,11 +65,41 @@ def _strip_old_prefix(prefix: str, old_variants: tuple[str, ...]) -> str:
     return prefix
 
 
+def _matching_custom_keys(state, card_name: str) -> list[str]:
+    base = resolve.card_key(card_name).removesuffix("+")
+    return [k for k in state.custom_cards if resolve.card_key(k).removesuffix("+") == base]
+
+
+def custom_change_blocked(state, card_name: str) -> bool:
+    """True when changing `card_name` cannot uniquely retire its `custom_cards` entry
+    (base/+ mismatch with `custom_cards` or multiple copies of the card family in `state.deck`)."""
+    key = resolve.card_key(card_name)
+    matching = _matching_custom_keys(state, key)
+    if not matching:
+        return False
+    if any(resolve.card_key(k) != key for k in matching):
+        return True
+    base = key.removesuffix("+")
+    return sum(1 for c in state.deck if resolve.card_key(c).removesuffix("+") == base) != 1
+
+
+def _clear_replaced_custom_card(state, old: str) -> None:
+    """Retire customization metadata when the sole tracked copy of a customized card is replaced."""
+    old_key = resolve.card_key(old)
+    for store_name in ("custom_cards", "custom_card_slots", "custom_receipts"):
+        store = getattr(state, store_name, None)
+        if isinstance(store, dict):
+            for k in [k for k in store if resolve.card_key(k) == old_key]:
+                store.pop(k, None)
+
+
 def _preview_matches_old(state, old: str, candidate: str) -> bool:
     """Match `old` exactly, or `old+` when the grid tile emitted the base name and `old+` is not separately in `state.deck`."""
     cand = resolve.card_key(candidate)
     if cand == old:
         return True
+    if _matching_custom_keys(state, old):
+        return False
     return (
         not old.endswith("+")
         and cand == f"{old}+"
@@ -96,7 +126,7 @@ def _source(state, view, phase):
     old = pending[0]
     if state._deck_index(old) is None or old not in rulelang.card_db():
         return None
-    if any(resolve.card_key(k).removesuffix("+") == old.removesuffix("+") for k in state.custom_cards):
+    if custom_change_blocked(state, old):
         return None
     return old
 
@@ -158,7 +188,9 @@ def reselect_for_resume(state, view, report):
         return None
     if deck_key not in rulelang.card_db():
         return None
-    if any(resolve.card_key(k).removesuffix("+") == deck_key.removesuffix("+") for k in state.custom_cards):
+    if custom_change_blocked(state, deck_key):
+        return None
+    if sel_key != deck_key and _matching_custom_keys(state, deck_key):
         return None
     titles = {name for e in view.elements if e.kind == "text"
               and (name := resolve.rules_canonical("card", e.text))}
@@ -207,7 +239,7 @@ def receipt(state, view):
             candidates.append((norm(a.text) + norm(b.text), b))
     old_variants = (
         (old, f"{old}+")
-        if not old.endswith("+") and state._deck_index(f"{old}+") is None
+        if not old.endswith("+") and state._deck_index(f"{old}+") is None and not _matching_custom_keys(state, old)
         else (old,)
     )
     for text, el in candidates:
@@ -240,6 +272,7 @@ def receipt(state, view):
     if len(produce_pick._add_card_to_deck(other, new, db)) != len(state.deck):
         return None
     state.deck[i] = new
+    _clear_replaced_custom_card(state, old)
     state.pending_change = None
     return lines[0], {"action": "dismiss_popup", "cues": ["にチェンジ"], "outgoing": old,
                       "replacement": new, "deck_count": len(state.deck)}

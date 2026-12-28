@@ -4838,6 +4838,8 @@ def _plan_deck_removal_pick(
         from gk.agent.shop_target import plan_delete
         plan_delete(v, st, dp, selectable, result)
         return
+    from gk.agent import card_change as _card_change
+
     tile_deck_names: dict[int, str] = {}
     if locked_deck:
         # Seeing a base icon is not evidence that a tracked upgrade disappeared.
@@ -4862,7 +4864,7 @@ def _plan_deck_removal_pick(
                     mapped = base
                 else:
                     mapped = None
-                if mapped is not None:
+                if mapped is not None and not _card_change.custom_change_blocked(st, mapped):
                     tile_deck_names[id(c)] = mapped
                     mapped_selectable.append(c)
             elif c.name in st.deck:
@@ -4871,6 +4873,8 @@ def _plan_deck_removal_pick(
         selectable = mapped_selectable
     else:
         eval_cfg = _picker_eval_state_cfg(st, visible, filtered=False)
+        if is_change:
+            selectable = [c for c in selectable if not _card_change.custom_change_blocked(st, c.name)]
         for c in selectable:
             tile_deck_names[id(c)] = c.name
     cand_names = list(dict.fromkeys(tile_deck_names[id(c)] for c in selectable))

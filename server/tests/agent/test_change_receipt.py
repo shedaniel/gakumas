@@ -553,3 +553,184 @@ def test_w3_run19_change_pick_with_customize_toggle_and_icon_prefixed_confirm():
     dec = guard.check_tap(scene, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])
     assert dec["decision"] == "allow"
     assert dec["in_consult_shop"] is False
+
+
+def _w15_run21_change_scene(ts: float = 1798461284.67) -> View:
+    """Exact OCR boxes from Run #21 W15 `change_pick` pause (`/tmp/run21_agitato_w7_scene.json`)."""
+    els = [
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "二 チェンジ", "secondary"),
+        El("button", (0.0463, 0.2083, 0.2093, 0.0375), "カスタマイズ確認", "secondary"),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "チェンジ", "primary"),
+        El("text", (0.2611, 0.0802, 0.2037, 0.0323), "演出計画+"),
+        El("text", (0.3907, 0.1208, 0.2333, 0.025), "絶好調5ターン"),
+        El("text", (0.337, 0.175, 0.25, 0.0302), "固定元気+2"),
+        El("text", (0.3407, 0.2042, 0.1796, 0.0292), "元気+9"),
+        El("badge", (0.2093, 0.1313, 0.0204, 0.0115), ""),
+        El("badge", (0.237, 0.8052, 0.0204, 0.0115), ""),
+        El("tile", (0.05, 0.0854, 0.2, 0.1125), "演出計画", tile_class="card"),
+        El("tile", (0.113, 0.7688, 0.1648, 0.0938), "演出計画", tile_class="card"),
+        El("tile", (0.7241, 0.3115, 0.1648, 0.0927), "エキサイト", tile_class="card"),
+        El("tile", (0.3167, 0.7688, 0.1648, 0.0927), "存在感", tile_class="card"),
+        El("tile", (0.1111, 0.3115, 0.1648, 0.0927), "ステップの基本", tile_class="card"),
+    ]
+    return View(els, ts=ts)
+
+
+def test_w15_run21_single_copy_custom_card_resume_confirm_and_receipt_cleanup(monkeypatch):
+    """Run #21 W15 regression (steps 334-337): single-copy customized `演出計画+` is already
+    selected with the orange `チェンジ` button active. On resume (`pending_change=None`), the
+    controller re-selects the grid tile, confirms `チェンジ`, and retires `演出計画+` from
+    `custom_cards` / `custom_card_slots` / `custom_receipts` upon verified receipt."""
+    from gk.exam import instances
+
+    custom_plan = {
+        "effects": [
+            {"kind": "value", "line": "絶好調4ターン", "to": "絶好調5ターン"},
+            {"kind": "add", "to": "元気+9", "after": "以降、アクティブスキルカード使用時、固定元気+2"},
+        ],
+        "source": "master",
+        "picks": ["絶好調+ Lv1 + 元気追加"],
+        "pick_counts": [0, 1, 1],
+    }
+    custom_presence = {
+        "effects": [{"kind": "value", "line": "好調消費1ターン", "to": "好調消費0ターン"}],
+        "source": "master",
+        "picks": ["好調コスト値-"],
+        "pick_counts": [1, 0],
+    }
+    st = produce.ProduceState(
+        run_id="run21-w15",
+        week=15,
+        plan="センス",
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        campaign_origin="origin-run21",
+        deck=["演出計画+", "エキサイト+", "存在感+", "ステップの基本"],
+        custom_cards={"演出計画+": custom_plan, "存在感+": custom_presence},
+        custom_card_slots={"演出計画+": [4, 0], "存在感+": [4, 7]},
+        custom_receipts={
+            "演出計画+": {"variant": custom_plan, "slot": [4, 0], "copies": 1},
+            "存在感+": {"variant": custom_presence, "slot": [4, 7], "copies": 1},
+        },
+    )
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_deletions",
+        lambda *a, **kw: [
+            produce.produce_pick.PickEval("演出計画+", 17603.19, 966.12, 0.625, 636.73),
+            produce.produce_pick.PickEval("エキサイト+", 17217.56, 580.5, 0.5938, 527.7),
+        ],
+    )
+    guard = produce.ProduceGuard()
+
+    # Step 1 (resume, pending_change=None): re-select grid tile for 演出計画+.
+    v1 = _w15_run21_change_scene(ts=100.0)
+    r1 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v1, st, 1, guard))
+    assert r1["screen"] == "change_pick"
+    assert r1["recommendation"] == {"action": "select_change", "change": "演出計画+"}
+    assert r1["planned_tap"]["label"] == "演出計画"
+    assert r1["planned_tap"]["point"][1] > 0.30
+    assert guard.check_tap(v1, r1["planned_tap"]["label"], r1["planned_tap"]["reason"])["decision"] == "allow"
+
+    produce.record_picker_tap(st, "change_pick", r1["recommendation"], r1["planned_tap"])
+    card_change.remember(st, v1, r1["recommendation"])
+
+    # Step 2 (pending_change set): confirm orange チェンジ button.
+    v2 = _w15_run21_change_scene(ts=102.0)
+    r2 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v2, st, 1, guard))
+    assert r2["screen"] == "change_pick"
+    assert r2["recommendation"] == {"action": "confirm_change", "change": "演出計画+"}
+    assert r2["planned_tap"]["label"] == "チェンジ"
+    dec2 = guard.check_tap(v2, r2["planned_tap"]["label"], r2["planned_tap"]["reason"])
+    assert dec2["decision"] == "allow"
+    assert dec2["in_consult_shop"] is False
+
+    card_change.remember(st, v2, r2["recommendation"])
+
+    # Step 3 (receipt): replaces 演出計画+ and retires its custom metadata while keeping 存在感+.
+    v3 = View([El("text", (0.15, 0.55, 0.70, 0.04), "演出計画+が静かな意志+にチェンジしました！")], ts=104.0)
+    r3 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v3, st, 1, guard))
+    assert r3["screen"] == "popup_reward"
+    assert r3["recommendation"]["outgoing"] == "演出計画+"
+    assert r3["recommendation"]["replacement"] == "静かな意志+"
+    assert "演出計画+" not in st.deck and "静かな意志+" in st.deck
+    assert "演出計画+" not in st.custom_cards
+    assert "演出計画+" not in st.custom_card_slots
+    assert "演出計画+" not in st.custom_receipts
+    assert "存在感+" in st.custom_cards
+    cfg = instances.config(st.deck, st.custom_cards, st.custom_receipts, slots=st.custom_card_slots)
+    assert not cfg.get("custom_unresolved")
+
+
+def test_custom_change_fail_closed_for_multi_copy_and_upgrade_mismatch(monkeypatch):
+    """Fail-closed negative tests: multi-copy customized card or base/+ custom mismatch must
+    never be confirmed or selected for card change."""
+    custom_plan = {"effects": [], "source": "master", "pick_counts": [0, 1, 1]}
+
+    # Case 1: duplicate copies of 演出計画+ in deck (ambiguous which copy is customized).
+    st_dup = produce.ProduceState(
+        run_id="dup-custom",
+        week=15,
+        plan="センス",
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        campaign_origin="origin-dup",
+        deck=["演出計画+", "演出計画+", "エキサイト+", "ステップの基本"],
+        custom_cards={"演出計画+": custom_plan},
+    )
+    assert card_change.custom_change_blocked(st_dup, "演出計画+")
+    card_change.remember(st_dup, View([], ts=100.0), {"change": "演出計画+"})
+    v = _w15_run21_change_scene(ts=102.0)
+    confirm_rep = dict(
+        screen="change_pick",
+        recommendation=dict(action="confirm_change", change="演出計画+"),
+        planned_tap=dict(label="チェンジ", point=[0.50185, 0.90625]),
+        parsed=dict(selected_name="演出計画+"),
+    )
+    assert not card_change.confirmation(st_dup, v, confirm_rep)
+    st_dup.pending_change = None
+    assert card_change.reselect_for_resume(st_dup, v, confirm_rep) is None
+
+    # Unselected planner must exclude the blocked multi-copy custom card from candidates.
+    v_unsel = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "二 チェンジ", "secondary"),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "チェンジ", "dim"),
+        El("text", (0.2315, 0.175, 0.5389, 0.024), "スキルカードが選択されていません"),
+        El("tile", (0.113, 0.7688, 0.1648, 0.0938), "演出計画", tile_class="card"),
+        El("tile", (0.7241, 0.3115, 0.1648, 0.0927), "エキサイト", tile_class="card"),
+        El("tile", (0.1111, 0.3115, 0.1648, 0.0927), "ステップの基本", tile_class="card"),
+    ], ts=103.0)
+    seen_cands: list[str] = []
+
+    def _fake_rank(_cfg, cands, **kw):
+        seen_cands[:] = list(cands)
+        return [produce.produce_pick.PickEval(cands[0], 17200.0, 500.0, 0.6, 100.0)]
+
+    monkeypatch.setattr(produce.produce_pick, "rank_deletions", _fake_rank)
+    rep_unsel = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v_unsel, st_dup, 1, produce.ProduceGuard()))
+    assert rep_unsel["screen"] == "change_pick"
+    assert "演出計画+" not in seen_cands
+    assert rep_unsel["recommendation"].get("change") != "演出計画+"
+
+    # Pre-selected multi-copy custom card on resume fails closed without tapping confirm.
+    rep_dup = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v, st_dup, 1, produce.ProduceGuard()))
+    assert rep_dup["screen"] == "change_pick"
+    assert rep_dup["recommendation"].get("action") != "confirm_change"
+    assert rep_dup["recommendation"].get("change") != "演出計画+"
+
+    # Case 2: base/+ mismatch between custom_cards (`演出計画`) and deck/preview (`演出計画+`).
+    st_mismatch = produce.ProduceState(
+        run_id="mismatch-custom",
+        week=15,
+        plan="センス",
+        idol="葛城リーリヤ【Agitato】",
+        dry_run=False,
+        campaign_origin="origin-mismatch",
+        deck=["演出計画+", "エキサイト+"],
+        custom_cards={"演出計画": custom_plan},
+    )
+    assert card_change.custom_change_blocked(st_mismatch, "演出計画+")
+    card_change.remember(st_mismatch, View([], ts=100.0), {"change": "演出計画+"})
+    assert not card_change.confirmation(st_mismatch, v, confirm_rep)
+    st_mismatch.pending_change = None
+    assert card_change.reselect_for_resume(st_mismatch, v, confirm_rep) is None
