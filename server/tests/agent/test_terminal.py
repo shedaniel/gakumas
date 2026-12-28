@@ -2688,26 +2688,39 @@ def test_activity_sets_adaptive_paired_se_refinement_and_merges_extra_seeds():
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
             terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)):
+        # W12 is mid-campaign (<= 12): week_schedule uses max_deals=32, evpi_eval=120.0.
         rec, report = terminal.activity(st, options, 16)
         assert rec.kind == "lesson" and rec.stat == "vi" and rec.score == 15100.0
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
         assert seen_reqs[-1]["adaptive_z"] == 1.28
-        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 120.0
         assert report["seeds"][-2:] == [1016, 1017]
         assert len(report["seeds"]) == 18
 
-        # 32 deals still extends up to the 48-deal week_schedule cap when contenders are close.
+        # Already at/above the W12 32-deal cap does NOT request adaptive refinement.
         terminal.activity(st, options, 32)
+        assert "adaptive_max_seeds" not in seen_reqs[-1]
+
+        # W13+ retains the 48-deal cap and 50.0 EVPI threshold.
+        st_late = ProduceState("w13-adapt", week=13, stamina=40, max_stamina=45, p_points=200,
+                               deck=["眠気"], terminal_version=1)
+        terminal.activity(st_late, options, 16)
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 48
+        assert seen_reqs[-1]["adaptive_z"] == 1.28
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
+
+        # 32 deals on W13+ still extends up to the 48-deal week_schedule cap when contenders are close.
+        terminal.activity(st_late, options, 32)
         assert seen_reqs[-1]["adaptive_max_seeds"] == 48
         assert seen_reqs[-1]["adaptive_z"] == 1.28
         assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
 
         # Single-option week_schedule does NOT request adaptive refinement.
-        terminal.activity(st, [options[0]], 16)
+        terminal.activity(st_late, [options[0]], 16)
         assert "adaptive_max_seeds" not in seen_reqs[-1]
 
         # Already at/above the 48-deal cap does NOT request adaptive refinement.
-        terminal.activity(st, options, 48)
+        terminal.activity(st_late, options, 48)
         assert "adaptive_max_seeds" not in seen_reqs[-1]
 
         # Subsequent non-activity terminal.evaluate must NOT inherit adaptive_max_seeds.
@@ -2767,40 +2780,79 @@ def test_rewards_card_pick_drink_pick_shop_and_legend_pick_adaptive_and_effort_f
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
             terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)):
-        # 1. card_pick passes adaptive_max_seeds=32, adaptive_z=1.28, adaptive_evpi_eval=50.0 and resets ContextVar.
+        # 1. W10 (mid-campaign <= 12) card_pick passes adaptive_max_seeds=24, adaptive_z=1.28, adaptive_evpi_eval=120.0.
         terminal.rewards(st, ["存在感", "ハイタッチ"], 16, "card", True)
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 24
         assert seen_reqs[-1]["adaptive_z"] == 1.28
-        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 120.0
         assert seen_reqs[-1]["effort"] == "semifast"
         assert terminal._adaptive_spec.get() is None
 
-        # Single-choice card_pick or deals >= 32 does not enable adaptive refinement.
+        # Single-choice card_pick or deals >= 24 (W10) does not enable adaptive refinement.
         terminal.rewards(st, ["存在感"], 16, "card", False)
         assert "adaptive_max_seeds" not in seen_reqs[-1]
-        terminal.rewards(st, ["存在感", "ハイタッチ"], 32, "card", True)
+        terminal.rewards(st, ["存在感", "ハイタッチ"], 24, "card", True)
         assert "adaptive_max_seeds" not in seen_reqs[-1]
 
-        # 2. drink_pick passes adaptive_max_seeds=32, adaptive_z=1.28, adaptive_evpi_eval=50.0 and resets ContextVar.
+        # 2. W10 drink_pick passes adaptive_max_seeds=24, adaptive_z=1.28, adaptive_evpi_eval=120.0.
         terminal.rewards(st, ["アイスコーヒー", "ブーストエキス"], 16, "drink", True)
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 24
         assert seen_reqs[-1]["adaptive_z"] == 1.28
-        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 120.0
         assert seen_reqs[-1]["effort"] == "semifast"
         assert terminal._adaptive_spec.get() is None
 
-        # 3. shop passes adaptive_max_seeds=32, adaptive_z=1.28, adaptive_evpi_eval=50.0 and resets ContextVar.
+        # 3. W10 shop passes adaptive_max_seeds=24, adaptive_z=1.28, adaptive_evpi_eval=120.0 under semifast.
         cs = NS(upgrade_el=None, delete_el=None, delete_cost=None, upgrade_cost=None)
         cards = [
             NS(name=n, price=50, el=NS(state="", kind="tile", text=n, centre=(0.2 + i * 0.2, 0.3)))
             for i, n in enumerate(("存在感", "ハイタッチ"))
         ]
         terminal.shop(st, cs, cards, [], 16, list)
-        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 24
         assert seen_reqs[-1]["adaptive_z"] == 1.28
-        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 120.0
         assert seen_reqs[-1]["effort"] == "semifast"
         assert terminal._adaptive_spec.get() is None
+
+        # W13+ keeps 32-deal cap and 50.0 EVPI under semifast; W17 consult also raises effort_floor("balanced").
+        st_w13 = ProduceState(
+            "w13-adapt",
+            idol="葛城リーリヤ【Agitato】",
+            week=13,
+            stamina=40,
+            max_stamina=45,
+            p_points=250,
+            deck=["眠気"],
+            midterm_result={"midterm_rank": 1, "midterm_score": 40000},
+            terminal_version=1,
+        )
+        terminal.rewards(st_w13, ["存在感", "ハイタッチ"], 16, "card", True)
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
+        assert seen_reqs[-1]["effort"] == "semifast"
+
+        terminal.shop(st_w13, cs, cards, [], 16, list)
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
+        assert seen_reqs[-1]["effort"] == "semifast"
+
+        st_w17 = ProduceState(
+            "w17-adapt",
+            idol="葛城リーリヤ【Agitato】",
+            week=17,
+            stamina=40,
+            max_stamina=45,
+            p_points=250,
+            deck=["眠気"],
+            midterm_result={"midterm_rank": 1, "midterm_score": 40000},
+            terminal_version=1,
+        )
+        terminal.shop(st_w17, cs, cards, [], 16, list)
+        assert seen_reqs[-1]["adaptive_max_seeds"] == 32
+        assert seen_reqs[-1]["adaptive_evpi_eval"] == 50.0
+        assert seen_reqs[-1]["effort"] == "balanced"
+        assert terminal._effort_floor.get() is None
 
         # Shop with only exit (no affordable offers) does not enable adaptive refinement.
         st_broke = ProduceState("broke", week=10, p_points=10, deck=["眠気"], terminal_version=1)

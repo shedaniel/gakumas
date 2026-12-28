@@ -124,19 +124,28 @@ def test_terminal_visit_compares_each_venue_with_exit_and_full_rest(monkeypatch)
     scores = [10, 40, 80, 20]
     seen_counts = []
     seen_adaptive = []
+    seen_efforts = []
 
     def compare(state, choices, count):
         seen_counts.append(count)
         seen_adaptive.append(terminal._adaptive_spec.get())
+        seen_efforts.append(terminal.terminal_effort())
         assert choices == [{"kind":"save"}, {"kind":"activity","name":"consult"},
              {"kind":"activity","name":"training"}, {"kind":"event","hp":25}]
         return {"ranked":[{"index":i,"grades":[scores[i]] * count} for i in (2,1,3,0)], "seeds":list(range(count))}
 
+    monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
     monkeypatch.setattr(terminal, "evaluate", compare)
     assert final_visit.forecast(st, True, 32)["winner"] == "special_guidance"
     assert seen_counts[-1] == 64
     assert seen_adaptive[-1] == (128, 1.28, 50.0)
+    assert seen_efforts[-1] == "balanced"
     assert terminal._adaptive_spec.get() is None
+    assert terminal._effort_floor.get() is None
+    monkeypatch.setenv("GK_TERMINAL_EFFORT", "high")
+    assert final_visit.forecast(st, True, 32)["winner"] == "special_guidance"
+    assert seen_efforts[-1] == "high"
+    assert terminal._effort_floor.get() is None
     scores[1] = 80
     assert final_visit.forecast(st, True, 32)["margin"] == 0
     assert seen_counts[-1] == 64

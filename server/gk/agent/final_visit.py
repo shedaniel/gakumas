@@ -55,7 +55,7 @@ def indexed_forecast(st, rest_available, deals):
         kinds.append("rest")
         choices.append({"kind": "event", "hp": st.max_stamina * recovery // 1000})
     count = max(_W17_BASE_DEALS, int(deals)) if getattr(st, "terminal_version", 0) > 0 else max(64, int(deals))
-    with terminal._adaptive_refinement(
+    with terminal.effort_floor("balanced"), terminal._adaptive_refinement(
         choices,
         count,
         max_deals=_W17_ADAPTIVE_MAX_DEALS,

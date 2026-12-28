@@ -1621,7 +1621,7 @@ impl Hash for WeekKey {
 /// canonical interning maps) that can be shared across Stage 1 → Stage 2 (and
 /// across seeds) for the same immutable card library and optional policy model.
 #[derive(Default)]
-pub(crate) struct SharedCaches {
+pub struct SharedCaches {
     prepared: Table<PreparedKey, Arc<battle_pool::Prepared>>,
     rows: Table<RowKey, DeckEvalRow>,
     pools: Table<PoolKey, Arc<Compiled>>,
@@ -1653,17 +1653,17 @@ impl SharedCaches {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn pools_len(&self) -> usize {
+    pub fn pools_len(&self) -> usize {
         self.pools.len()
     }
 
     #[allow(dead_code)]
-    pub(crate) fn rows_len(&self) -> usize {
+    pub fn rows_len(&self) -> usize {
         self.rows.len()
     }
 
     #[allow(dead_code)]
-    pub(crate) fn prepared_len(&self) -> usize {
+    pub fn prepared_len(&self) -> usize {
         self.prepared.len()
     }
 }

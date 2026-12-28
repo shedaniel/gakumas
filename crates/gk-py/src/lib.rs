@@ -1538,9 +1538,13 @@ impl PyLibrary {
     }
 }
 
+static NEXT_DISTILL_MODEL_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
 /// Loaded distilled paired-Q or learned state-value neural model (`.npz` or `.json`).
 #[pyclass]
 pub(crate) struct PyDistillModel {
+    pub(crate) id: u64,
     pub(crate) inner: Arc<DistillModel>,
 }
 
@@ -1549,7 +1553,8 @@ impl PyDistillModel {
     #[staticmethod]
     fn load(path: &str) -> PyResult<Self> {
         let m = DistillModel::load(path).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(Self { inner: Arc::new(m) })
+        let id = NEXT_DISTILL_MODEL_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(Self { id, inner: Arc::new(m) })
     }
 
     #[getter]

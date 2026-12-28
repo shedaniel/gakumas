@@ -1,5 +1,6 @@
 //! Compare observed, mutually exclusive choices using the ordinary Produce runner.
 use super::*;
+pub use memo::SharedCaches;
 use early_shop::future_deck::Action;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -1913,7 +1914,16 @@ pub fn evaluate_with_model(
     r: Request,
     model: Option<&DistillModel>,
 ) -> Result<Report, ProduceError> {
-    evaluate_inner(env, r, model, None)
+    evaluate_inner(env, r, model, None, None)
+}
+
+pub fn evaluate_with_model_and_shared(
+    env: &ProduceSimEnv,
+    r: Request,
+    model: Option<&DistillModel>,
+    shared: Option<Arc<SharedCaches>>,
+) -> Result<Report, ProduceError> {
+    evaluate_inner(env, r, model, None, shared)
 }
 
 #[doc(hidden)]
@@ -1923,7 +1933,7 @@ pub fn evaluate_with_inner_policy(
     model: Option<&DistillModel>,
     inner_policy: InnerPolicy,
 ) -> Result<Report, ProduceError> {
-    evaluate_inner(env, r, model, Some(inner_policy))
+    evaluate_inner(env, r, model, Some(inner_policy), None)
 }
 
 fn evaluate_inner(
@@ -1931,6 +1941,7 @@ fn evaluate_inner(
     r: Request,
     model: Option<&DistillModel>,
     inner_policy_override: Option<InnerPolicy>,
+    shared: Option<Arc<memo::SharedCaches>>,
 ) -> Result<Report, ProduceError> {
     if r.seeds.is_empty() || r.choices.is_empty() {
         return Err(invalid("empty comparison"));
@@ -1944,7 +1955,7 @@ fn evaluate_inner(
     observed.prepare_battle_pool();
     let (rep_of, unique_reps) = r.equivalence_classes(&observed);
     let plan = tier_plan(&r, env.master.final_week());
-    let shared = Arc::new(memo::SharedCaches::default());
+    let shared = shared.unwrap_or_else(|| Arc::new(memo::SharedCaches::default()));
 
     let n = r.choices.len();
     let total_seeds = r.seeds.len();
@@ -3443,5 +3454,57 @@ mod tests {
             "all <=4 candidates should receive the same Stage-2 seed count (got {:?})",
             rep.ranked.iter().map(|e| e.seeds_evaluated).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn persistent_shared_caches_is_bit_exact_and_populates_tables() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        let make_req = || -> Request {
+            serde_json::from_value(json!({
+                "config": {"exam_rollouts": 16, "lesson_rollouts": 8, "deals": 4},
+                "week": 8,
+                "stats": [710, 590, 410],
+                "max_stamina": 40,
+                "stamina": 32,
+                "p_points": 150,
+                "deck": ["視線の基本", "ステップの基本", "ステージングの基本", "思考の基本", "タイミングの基本", "眠気", "楽観的+"],
+                "items": [],
+                "drinks": [],
+                "seeds": [15, 16, 17, 18],
+                "workers": 4,
+                "effort": "semifast",
+                "choices": [
+                    {"kind": "save"},
+                    {"kind": "card", "name": "情熱ターン", "price": 50},
+                    {"kind": "delete", "index": 0, "price": 100}
+                ]
+            }))
+            .unwrap()
+        };
+
+        let shared = Arc::new(SharedCaches::default());
+        assert_eq!(shared.pools_len(), 0);
+        assert_eq!(shared.rows_len(), 0);
+
+        let cold = evaluate_with_model_and_shared(&env, make_req(), None, Some(Arc::clone(&shared))).unwrap();
+        assert!(shared.pools_len() > 0, "cold run must populate compiled pools");
+        assert!(shared.rows_len() > 0, "cold run must populate rollout rows");
+
+        let warm = evaluate_with_model_and_shared(&env, make_req(), None, Some(Arc::clone(&shared))).unwrap();
+        let fresh = evaluate(&env, make_req()).unwrap();
+
+        for (label, other) in [("warm", &warm), ("fresh", &fresh)] {
+            assert_eq!(cold.best_index, other.best_index, "{label}: best_index mismatch");
+            assert_eq!(cold.ranked.len(), other.ranked.len(), "{label}: ranked len mismatch");
+            for (a, b) in cold.ranked.iter().zip(&other.ranked) {
+                assert_eq!(a.index, b.index, "{label}: index mismatch");
+                assert_eq!(a.grades, b.grades, "{label}: grades mismatch");
+                assert_eq!(a.passes, b.passes, "{label}: passes mismatch");
+                assert_eq!(a.mean_grade.to_bits(), b.mean_grade.to_bits(), "{label}: mean_grade mismatch");
+                assert_eq!(a.delta_vs_base.to_bits(), b.delta_vs_base.to_bits(), "{label}: delta mismatch");
+            }
+        }
     }
 }

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import copy, deepcopy
 import json
@@ -33,6 +33,35 @@ _ADAPTIVE_Z = 1.28
 _ADAPTIVE_EVPI_EVAL = 50.0
 _WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = 48
 _WEEK_SCHEDULE_ADAPTIVE_Z = _ADAPTIVE_Z
+_MID_CAMPAIGN_MAX_WEEK = 12
+_MID_CAMPAIGN_ADAPTIVE_MAX_DEALS = 24
+_MID_CAMPAIGN_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = 32
+_MID_CAMPAIGN_ADAPTIVE_EVPI_EVAL = 120.0
+
+
+def _is_final_visit_week(state) -> bool:
+    week = getattr(state, "week", None)
+    total_weeks = getattr(state, "total_weeks", None)
+    return week is not None and total_weeks is not None and int(week) + 1 == int(total_weeks)
+
+
+def _is_mid_campaign_week(state) -> bool:
+    week = getattr(state, "week", None)
+    return week is not None and int(week) <= _MID_CAMPAIGN_MAX_WEEK
+
+
+def _adaptive_budget(state, *, schedule: bool = False) -> tuple[int, float]:
+    """Return `(max_deals, evpi_eval)` scoped by campaign week (W1–W12 vs W13–W17)."""
+    # POLICY[TERM-02] Mid-campaign (W1–W12) uses tighter adaptive caps and wider EVPI indifference.
+    if _is_mid_campaign_week(state) and _effort_floor.get() is None:
+        return (
+            _MID_CAMPAIGN_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS if schedule else _MID_CAMPAIGN_ADAPTIVE_MAX_DEALS,
+            _MID_CAMPAIGN_ADAPTIVE_EVPI_EVAL,
+        )
+    return (
+        _WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS if schedule else _ADAPTIVE_MAX_DEALS,
+        _ADAPTIVE_EVPI_EVAL,
+    )
 
 
 def terminal_effort() -> str:
@@ -659,27 +688,30 @@ def shop(state, cs, cards, drinks, deals, slot_key):
                     continue
             choices.append(dict(kind=kind, index=state.deck.index(name), price=price))
             options.append(dict(kind=kind, target=name, price=price, label=control.text, point=list(control.centre)))
-    visit_key = _shop_visit_key(state, cs, cards, drinks, deals)
-    visit_cache = getattr(state, "_consult_shop_cache", None)
-    if visit_cache is None:
-        try:
-            visit_cache = {}
-            state._consult_shop_cache = visit_cache
-        except AttributeError:
-            visit_cache = None
-    session = _session.get()
-    report = None
-    if visit_cache is not None and not (session is not None and session["fresh"]):
-        cached = visit_cache.get(visit_key)
-        if cached is not None:
-            report = _project_shop_report(cached["choices"], cached["report"], choices)
-    if report is None:
-        with _adaptive_refinement(choices, deals):
-            report = evaluate(state, choices, deals)
-        if visit_cache is not None:
-            if len(visit_cache) >= 16:
-                visit_cache.clear()
-            visit_cache[visit_key] = {"choices": deepcopy(choices), "report": deepcopy(report)}
+    effort_ctx = effort_floor("balanced") if _is_final_visit_week(state) else nullcontext()
+    with effort_ctx:
+        visit_key = _shop_visit_key(state, cs, cards, drinks, deals)
+        visit_cache = getattr(state, "_consult_shop_cache", None)
+        if visit_cache is None:
+            try:
+                visit_cache = {}
+                state._consult_shop_cache = visit_cache
+            except AttributeError:
+                visit_cache = None
+        session = _session.get()
+        report = None
+        if visit_cache is not None and not (session is not None and session["fresh"]):
+            cached = visit_cache.get(visit_key)
+            if cached is not None:
+                report = _project_shop_report(cached["choices"], cached["report"], choices)
+        if report is None:
+            max_deals, evpi_eval = _adaptive_budget(state)
+            with _adaptive_refinement(choices, deals, max_deals=max_deals, evpi_eval=evpi_eval):
+                report = evaluate(state, choices, deals)
+            if visit_cache is not None:
+                if len(visit_cache) >= 16:
+                    visit_cache.clear()
+                visit_cache[visit_key] = {"choices": deepcopy(choices), "report": deepcopy(report)}
     rows = {row["index"]: row for row in report["ranked"]}
     for i, option in enumerate(options):
         delta = rows[i].get("delta_vs_base", rows[i]["mean_grade"] - rows[0]["mean_grade"])
@@ -709,7 +741,8 @@ def rewards(state, names, deals, kind, skip, reroll=False):
             choices.append(dict(kind=kind, name=name))
     if reroll:
         choices.append(dict(kind="reroll", allow_skip=skip))
-    with _adaptive_refinement(choices, deals):
+    max_deals, evpi_eval = _adaptive_budget(state)
+    with _adaptive_refinement(choices, deals, max_deals=max_deals, evpi_eval=evpi_eval):
         report = evaluate(state, choices, deals)
     rows = []
     for row in report["ranked"]:
@@ -741,7 +774,8 @@ def deck_actions(state, actions, deals, skip):
         labels.append(label)
         choices.append(dict(action, index=state.deck.index(name)))
     if any(c.get("kind") == "change" for c in choices):
-        with _adaptive_refinement(choices, deals):
+        max_deals, evpi_eval = _adaptive_budget(state)
+        with _adaptive_refinement(choices, deals, max_deals=max_deals, evpi_eval=evpi_eval):
             report = evaluate(state, choices, deals)
     else:
         report = evaluate(state, choices, deals)
@@ -1220,7 +1254,8 @@ def event_choices(state, choices_els, ranked_rows, previews, deals, *, event_kin
         choice_indices.append(idx)
         specs.append(spec)
     if _event_choices_vary_cards(specs):
-        with _adaptive_refinement(specs, deals):
+        max_deals, evpi_eval = _adaptive_budget(state)
+        with _adaptive_refinement(specs, deals, max_deals=max_deals, evpi_eval=evpi_eval):
             report = evaluate(state, specs, deals)
     else:
         report = evaluate(state, specs, deals)
@@ -1247,11 +1282,13 @@ def _activity_choice(option: dict) -> dict:
 
 def activity(state, options, deals):
     choices = [_activity_choice(o) for o in options]
+    max_deals, evpi_eval = _adaptive_budget(state, schedule=True)
     with _adaptive_refinement(
         choices,
         deals,
-        max_deals=_WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS,
+        max_deals=max_deals,
         z=_WEEK_SCHEDULE_ADAPTIVE_Z,
+        evpi_eval=evpi_eval,
     ):
         report = evaluate(state, choices, deals)
     ranked = []

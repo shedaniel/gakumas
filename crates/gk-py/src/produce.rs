@@ -2222,6 +2222,77 @@ impl PyMasterResolver {
     }
 }
 
+const TERMINAL_SHARED_CACHE_CAP: usize = 8;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TerminalSharedCacheKey {
+    master_dir: String,
+    rules_dir: String,
+    idol: String,
+    model_id: u64,
+    config_hash: u64,
+}
+
+fn terminal_shared_cache_key(
+    master_dir: &str,
+    rules_dir: &str,
+    config: &gk_produce::sim::ProduceSimConfig,
+    model_id: u64,
+) -> Result<TerminalSharedCacheKey, String> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let config_bytes = serde_json::to_vec(config).map_err(|e| e.to_string())?;
+    let mut hasher = DefaultHasher::new();
+    config_bytes.hash(&mut hasher);
+    std::env::var("GK_DISTILL_PLANS").ok().hash(&mut hasher);
+    Ok(TerminalSharedCacheKey {
+        master_dir: master_dir.to_string(),
+        rules_dir: rules_dir.to_string(),
+        idol: config.idol.clone(),
+        model_id,
+        config_hash: hasher.finish(),
+    })
+}
+
+fn get_or_insert_terminal_shared_cache_in(
+    lru: &mut std::collections::VecDeque<(
+        TerminalSharedCacheKey,
+        Arc<gk_produce::sim::terminal::SharedCaches>,
+    )>,
+    key: TerminalSharedCacheKey,
+    cap: usize,
+) -> Arc<gk_produce::sim::terminal::SharedCaches> {
+    if let Some(pos) = lru.iter().position(|(k, _)| *k == key) {
+        let entry = lru.remove(pos).unwrap();
+        let shared = Arc::clone(&entry.1);
+        lru.push_back(entry);
+        return shared;
+    }
+    if cap > 0 && lru.len() >= cap {
+        lru.pop_front();
+    }
+    let shared = Arc::new(gk_produce::sim::terminal::SharedCaches::default());
+    if cap > 0 {
+        lru.push_back((key, Arc::clone(&shared)));
+    }
+    shared
+}
+
+fn get_or_insert_terminal_shared_cache(
+    key: TerminalSharedCacheKey,
+) -> Arc<gk_produce::sim::terminal::SharedCaches> {
+    use std::collections::VecDeque;
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<
+        Mutex<VecDeque<(TerminalSharedCacheKey, Arc<gk_produce::sim::terminal::SharedCaches>)>>,
+    > = OnceLock::new();
+    let mutex = CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(TERMINAL_SHARED_CACHE_CAP)));
+    let mut lru = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    get_or_insert_terminal_shared_cache_in(&mut lru, key, TERMINAL_SHARED_CACHE_CAP)
+}
+
 #[pyfunction]
 #[pyo3(signature = (master_dir, rules_dir, request_json, setup_json, model = None))]
 pub fn produce_terminal(
@@ -2233,11 +2304,12 @@ pub fn produce_terminal(
     model: Option<&PyDistillModel>,
 ) -> PyResult<Py<PyAny>> {
     use gk_produce::sim::{terminal, ProduceSimEnv};
+    let model_id = model.map_or(0, |m| m.id);
     let model = model.map(|m| Arc::clone(&m.inner));
     let mut request: terminal::Request =
         serde_json::from_str(&request_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let result = py.allow_threads(move || {
-        let env = ProduceSimEnv::load(&master_dir, rules_dir)
+        let env = ProduceSimEnv::load(&master_dir, &rules_dir)
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let root = std::path::Path::new(&master_dir)
             .parent()
@@ -2249,8 +2321,68 @@ pub fn produce_terminal(
             &setup_json,
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        terminal::evaluate_with_model(&env, request, model.as_deref())
+        let cache_key =
+            terminal_shared_cache_key(&master_dir, &rules_dir, &request.config, model_id)
+                .map_err(PyValueError::new_err)?;
+        let shared = get_or_insert_terminal_shared_cache(cache_key);
+        terminal::evaluate_with_model_and_shared(&env, request, model.as_deref(), Some(shared))
             .map_err(|e| PyValueError::new_err(e.to_string()))
     })?;
     to_py_json(py, &result)
+}
+
+#[cfg(test)]
+mod terminal_shared_cache_tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn shared_cache_key_changes_with_every_relevant_dimension() {
+        let cfg = gk_produce::sim::ProduceSimConfig::default();
+        let k0 = terminal_shared_cache_key("/m", "/r", &cfg, 0).unwrap();
+        assert_eq!(k0, terminal_shared_cache_key("/m", "/r", &cfg, 0).unwrap());
+
+        let mut cfg_deals = cfg.clone();
+        cfg_deals.deals += 1;
+        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg_deals, 0).unwrap());
+
+        let mut cfg_idol = cfg.clone();
+        cfg_idol.idol = "葛城リーリヤ【白線】".into();
+        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg_idol, 0).unwrap());
+
+        let mut cfg_level = cfg.clone();
+        cfg_level.producer_level += 1;
+        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg_level, 0).unwrap());
+
+        assert_ne!(k0, terminal_shared_cache_key("/m2", "/r", &cfg, 0).unwrap());
+        assert_ne!(k0, terminal_shared_cache_key("/m", "/r2", &cfg, 0).unwrap());
+        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg, 1).unwrap());
+    }
+
+    #[test]
+    fn shared_cache_lru_reuses_promotes_and_evicts_oldest() {
+        let mut lru = VecDeque::new();
+        let mk = |n: u64| TerminalSharedCacheKey {
+            master_dir: "/m".into(),
+            rules_dir: "/r".into(),
+            idol: format!("idol-{n}"),
+            model_id: 0,
+            config_hash: n,
+        };
+        let a = get_or_insert_terminal_shared_cache_in(&mut lru, mk(1), 2);
+        let b = get_or_insert_terminal_shared_cache_in(&mut lru, mk(2), 2);
+        assert!(!Arc::ptr_eq(&a, &b));
+        // Hit on mk(1) returns exact same Arc and promotes it ahead of mk(2).
+        let a2 = get_or_insert_terminal_shared_cache_in(&mut lru, mk(1), 2);
+        assert!(Arc::ptr_eq(&a, &a2));
+        // Inserting mk(3) evicts mk(2), keeping mk(1).
+        let _c = get_or_insert_terminal_shared_cache_in(&mut lru, mk(3), 2);
+        assert_eq!(lru.len(), 2);
+        assert!(Arc::ptr_eq(
+            &a,
+            &get_or_insert_terminal_shared_cache_in(&mut lru, mk(1), 2)
+        ));
+        let b2 = get_or_insert_terminal_shared_cache_in(&mut lru, mk(2), 2);
+        assert!(!Arc::ptr_eq(&b, &b2));
+    }
 }
