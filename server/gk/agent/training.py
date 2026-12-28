@@ -296,19 +296,21 @@ def _strip_trailing_sign(text: str) -> str:
 
 
 def _option_label_matches(observed: str, target: str, all_labels) -> bool:
-    """Match a 特別指導 option label, allowing unique JP OCR confusable folds (e.g. `夕`↔`タ`)
-    and unambiguous sign-stripped stems when a long label's trailing `+`/`-` wraps or is dropped."""
+    """Match a 特別指導 option label, allowing unique JP OCR confusable folds (e.g. `夕`↔`タ`),
+    unique 1-char CJK-kanji-only OCR edits (length >= 5, preserving kana/digits/signs), and
+    unambiguous sign-stripped stems when a long label's trailing `+`/`-` wraps or is dropped."""
     obs_norm = norm(observed)
     tgt_norm = norm(target)
     if not obs_norm or not tgt_norm:
         return False
     if obs_norm == tgt_norm:
         return True
+    unique_labels = sorted({norm(lbl) for lbl in all_labels if lbl})
+    if unique_labels:
+        matched = _rust.load().rust_tokubetsu_match_option_label(obs_norm, unique_labels)
+        if matched is not None:
+            return norm(matched) == tgt_norm
     obs_folded = ocr_norm.fold_jp_ocr(obs_norm)
-    tgt_folded = ocr_norm.fold_jp_ocr(tgt_norm)
-    unique_labels = {norm(lbl) for lbl in all_labels if lbl}
-    if obs_folded and obs_folded == tgt_folded:
-        return sum(1 for lbl in unique_labels if ocr_norm.fold_jp_ocr(lbl) == tgt_folded) == 1
     stem = _strip_trailing_sign(tgt_norm)
     if stem != tgt_norm and len(stem) >= 4 and tgt_norm in unique_labels:
         stem_folded = ocr_norm.fold_jp_ocr(stem)

@@ -34,7 +34,7 @@ use ocr_norm::{
     rust_fold_dakuten, rust_fold_jp_ocr, rust_group_preview_rows, rust_is_aligned_icon_glyph,
     rust_match_canonical, rust_parse_pct_with_icon, rust_strip_icon_glyphs,
     rust_strip_picker_icon_prefix, rust_tokubetsu_card_title, rust_tokubetsu_match_card_title,
-    rust_tokubetsu_option_label,
+    rust_tokubetsu_match_option_label, rust_tokubetsu_option_label,
 };
 
 use produce::{
@@ -4025,6 +4025,7 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rust_tokubetsu_option_label, m)?)?;
     m.add_function(wrap_pyfunction!(rust_tokubetsu_card_title, m)?)?;
     m.add_function(wrap_pyfunction!(rust_tokubetsu_match_card_title, m)?)?;
+    m.add_function(wrap_pyfunction!(rust_tokubetsu_match_option_label, m)?)?;
     m.add_function(wrap_pyfunction!(rust_group_preview_rows, m)?)?;
     m.add_function(wrap_pyfunction!(rust_extract_training_success_lines, m)?)?;
     m.add_class::<PyLibrary>()?;

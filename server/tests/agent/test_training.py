@@ -5578,3 +5578,16 @@ def test_training_grid_batch_terminal_applies_lcb_gate(monkeypatch, delta, se, e
     else:
         assert rep["planned_tap"]["label"] == "×終了"
     assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_option_label_matches_single_jp_ocr_edit_and_rejects_ambiguous():
+    opts = ["パラメータ+", "パラメータ上昇回数+", "元気+"]
+    assert training._option_label_matches("パラメータ上鼻回数+", "パラメータ上昇回数+", opts)
+    assert not training._option_label_matches("パラメータ上鼻回数+", "パラメータ+", opts)
+    assert not training._option_label_matches("パラメータ上鼻回教+", "パラメータ上昇回数+", opts)
+    assert not training._option_label_matches("パラメータ上昇回数-", "パラメータ上昇回数+", opts)
+    assert not training._option_label_matches(
+        "パラメータ上降回数+",
+        "パラメータ上昇回数+",
+        ["パラメータ上昇回数+", "パラメータ下降回数+"],
+    )

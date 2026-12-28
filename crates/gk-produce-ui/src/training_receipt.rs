@@ -279,16 +279,15 @@ pub(crate) fn verified(
         return false;
     };
     let option = norm(&quote.option);
-    let option_folded = fold_jp_ocr(&quote.option);
-    let option_fold_unique = !option_folded.is_empty()
-        && entry
-            .options
-            .iter()
-            .filter(|op| fold_jp_ocr(&op.label) == option_folded)
-            .count()
-            == 1;
+    let option_candidates: Vec<String> = entry
+        .options
+        .iter()
+        .map(|op| norm(&op.label))
+        .filter(|lbl| !lbl.is_empty())
+        .collect();
     let option_matches = |candidate: &str| -> bool {
-        candidate == option || (option_fold_unique && fold_jp_ocr(candidate) == option_folded)
+        tokubetsu_match_option_label(candidate, &option_candidates)
+            .is_some_and(|matched| norm(&matched) == option)
     };
     let required = [
         ("button", "カスタマイズ実行確認"),
@@ -1060,6 +1059,118 @@ pub(crate) fn verified(
 }
 
 // ───────────────────────────── pure 特別指導 box parsers ─────────────────────────────
+
+fn is_cjk_kanji(c: char) -> bool {
+    ('\u{4E00}'..='\u{9FFF}').contains(&c)
+}
+
+/// True when `a` and `b` differ by exactly one single-character edit (substitution,
+/// insertion, or deletion) where every differing character is a CJK kanji
+/// (`is_cjk_kanji`). Preserves all katakana, hiragana, digits, ASCII letters, signs
+/// (`+`, `-`, `−`, `%`), and punctuation verbatim.
+fn kanji_only_edit_distance_one(a: &str, b: &str) -> bool {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let (la, lb) = (ac.len(), bc.len());
+    if la.abs_diff(lb) > 1 {
+        return false;
+    }
+    if la == lb {
+        let mut diff_pair: Option<(char, char)> = None;
+        for (&ca, &cb) in ac.iter().zip(bc.iter()) {
+            if ca != cb {
+                if diff_pair.is_some() {
+                    return false;
+                }
+                diff_pair = Some((ca, cb));
+            }
+        }
+        return matches!(diff_pair, Some((ca, cb)) if is_cjk_kanji(ca) && is_cjk_kanji(cb));
+    }
+    let (short, long) = if la < lb { (&ac, &bc) } else { (&bc, &ac) };
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut skipped: Option<char> = None;
+    while i < short.len() && j < long.len() {
+        if short[i] == long[j] {
+            i += 1;
+            j += 1;
+        } else {
+            if skipped.is_some() {
+                return false;
+            }
+            skipped = Some(long[j]);
+            j += 1;
+        }
+    }
+    if skipped.is_none() {
+        skipped = Some(long[long.len() - 1]);
+    }
+    matches!(skipped, Some(ch) if is_cjk_kanji(ch))
+}
+
+/// Resolve an OCR'd `特別指導` customization option label against a card's masterdata
+/// candidate option labels.
+///
+/// Resolution order (all fail-closed on ambiguity):
+/// 1. Unique exact normalized (`norm`) match.
+/// 2. Unique `fold_jp_ocr` match (e.g. `夕`↔`タ`, dakuten/dash confusables).
+/// 3. Unique 1-character CJK-kanji-only edit-distance match (`kanji_only_edit_distance_one`)
+///    for folded labels of length >= 5 chars, preserving katakana, hiragana, digits,
+///    ASCII letters, signs (`+`, `-`, `−`, `%`), and punctuation verbatim.
+pub fn tokubetsu_match_option_label<S: AsRef<str>>(
+    observed: &str,
+    candidates: &[S],
+) -> Option<String> {
+    let obs = norm(observed);
+    if obs.is_empty() {
+        return None;
+    }
+    let mut unique: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for cand in candidates {
+        let c = norm(cand.as_ref());
+        if c.is_empty() || !seen.insert(c.clone()) {
+            continue;
+        }
+        unique.push(c);
+    }
+    if unique.is_empty() {
+        return None;
+    }
+    if let Some(exact) = unique.iter().find(|c| c.as_str() == obs) {
+        return Some(exact.clone());
+    }
+    let obs_folded = fold_jp_ocr(&obs);
+    if obs_folded.is_empty() {
+        return None;
+    }
+    let folded_hits: Vec<&String> = unique
+        .iter()
+        .filter(|c| fold_jp_ocr(c) == obs_folded)
+        .collect();
+    if folded_hits.len() == 1 {
+        return Some(folded_hits[0].clone());
+    }
+    if folded_hits.len() > 1 {
+        return None;
+    }
+    if obs_folded.chars().count() < 5 {
+        return None;
+    }
+    let edit_hits: Vec<&String> = unique
+        .iter()
+        .filter(|c| {
+            let cf = fold_jp_ocr(c);
+            cf.chars().count() >= 5 && kanji_only_edit_distance_one(&obs_folded, &cf)
+        })
+        .collect();
+    if edit_hits.len() == 1 {
+        Some(edit_hits[0].clone())
+    } else {
+        None
+    }
+}
 
 /// Drop the price and P-coin/icon glyph from a `特別指導` option label while keeping
 /// the effect text, sign, and any explicit level.
@@ -1953,5 +2064,72 @@ mod parser_tests {
         assert_eq!(zero_cost_resource("絶好調消費0好調が8ターン以上の場合、使用可"), None);
         assert!(!matches_positive_cost_line("好印象消費0", "好印象消費0"));
         assert!(!matches_positive_cost_line("好調消費1ターン", "好印象消費0"));
+    }
+
+    #[test]
+    fn tokubetsu_match_option_label_handles_unique_single_jp_ocr_edit_and_fails_closed() {
+        let opts = ["パラメータ+", "パラメータ上昇回数+", "元気+"];
+        // Exact match
+        assert_eq!(
+            tokubetsu_match_option_label("パラメータ上昇回数+", &opts).as_deref(),
+            Some("パラメータ上昇回数+")
+        );
+        // Unique fold_jp_ocr match (`夕` -> `タ`)
+        assert_eq!(
+            tokubetsu_match_option_label("パラメー夕上昇回数+", &opts).as_deref(),
+            Some("パラメータ上昇回数+")
+        );
+        // Live Run #24 W9 PP-OCRv5 single-kanji misread (`昇` -> `鼻`)
+        assert_eq!(
+            tokubetsu_match_option_label("パラメータ上鼻回数+", &opts).as_deref(),
+            Some("パラメータ上昇回数+")
+        );
+        // Single dropped JP kanji on long label still uniquely matches
+        assert_eq!(
+            tokubetsu_match_option_label("パラメータ昇回数+", &opts).as_deref(),
+            Some("パラメータ上昇回数+")
+        );
+        // Two-char corruption must fail closed
+        assert_eq!(
+            tokubetsu_match_option_label("パラメータ上鼻回教+", &opts),
+            None
+        );
+        // Sign mismatch or dropped sign must fail closed
+        assert_eq!(
+            tokubetsu_match_option_label("パラメータ上昇回数-", &opts),
+            None
+        );
+        assert_eq!(
+            tokubetsu_match_option_label("パラメータ上昇回数", &opts),
+            None
+        );
+        // Digit mismatch must fail closed
+        let lv_opts = ["パラメータ+Lv1", "パラメータ+Lv2"];
+        assert_eq!(
+            tokubetsu_match_option_label("パラメータ+Lv3", &lv_opts),
+            None
+        );
+        // Ambiguous 1-edit match across two candidates must fail closed
+        let ambig_opts = ["パラメータ上昇回数+", "パラメータ下降回数+"];
+        assert_eq!(
+            tokubetsu_match_option_label("パラメータ上降回数+", &ambig_opts),
+            None
+        );
+        // Katakana substitution (`チ` vs `タ`) is NOT a kanji edit and must fail closed
+        assert_eq!(
+            tokubetsu_match_option_label("パラメーチ+", &opts),
+            None
+        );
+        // Short (< 5 chars) labels must not fuzzy-match across distinct stats
+        let short_opts = ["好調追加", "絶好調追加"];
+        assert_eq!(
+            tokubetsu_match_option_label("好調追力", &short_opts),
+            None
+        );
+        // Exact match on short label still works
+        assert_eq!(
+            tokubetsu_match_option_label("好調追加", &short_opts).as_deref(),
+            Some("好調追加")
+        );
     }
 }

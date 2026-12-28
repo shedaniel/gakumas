@@ -35,5 +35,6 @@ pub use screen::{
 pub use training_receipt::{
     TRAINING_SUCCESS_SUFFIX, extract_training_success_lines, extract_training_success_matches,
     find_balance_row, fold_blurred_hud_digits, group_preview_rows, is_provable_transition,
-    tokubetsu_card_title, tokubetsu_match_card_title, tokubetsu_option_label,
+    tokubetsu_card_title, tokubetsu_match_card_title, tokubetsu_match_option_label,
+    tokubetsu_option_label,
 };

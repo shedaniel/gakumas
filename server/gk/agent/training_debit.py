@@ -285,14 +285,10 @@ def receipt_lines(view):
                 if union > 0 and inter / union >= 0.85:
                     edits[id(e)] = []
     if prompt_el is not None and after_el is not None:
+        sorted_option_labels = sorted(option_labels)
+
         def _match_option_label(candidate: str) -> str | None:
-            if candidate in option_labels:
-                return candidate
-            folded = ocr_norm.fold_jp_ocr(candidate)
-            if not folded:
-                return None
-            matches = [lbl for lbl in option_labels if ocr_norm.fold_jp_ocr(lbl) == folded]
-            return matches[0] if len(matches) == 1 else None
+            return _rust.load().rust_tokubetsu_match_option_label(candidate, sorted_option_labels)
 
         fee_cands = [
             e for e in view.elements

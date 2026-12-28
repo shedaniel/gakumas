@@ -3998,3 +3998,161 @@ def test_run18_w9_yumemigokochi_live_modal_layout_and_guard(monkeypatch):
     st.training_execution = (v2.ts, exec_el.centre, reason)
     with pytest.raises(produce_guard.GuardBlocked):
         guard.check_training(v2, "実行する", reason, exec_el.centre, st, CONFIG.data)
+
+
+def test_training_debit_run24_single_kanji_ocr_misread_and_fail_closed(monkeypatch):
+    """Live Run #24 W9 特別指導 (`立ち位置チェック+` `パラメータ上昇回数+`, 300 -> 200):
+    PP-OCRv5 misread `上昇回数+` as `上鼻回数+`. Bounded single-CJK-kanji edit-distance
+    matching against the card's masterdata options must verify uniquely while wrong
+    options, 2-char corruptions, sign mismatches, and wrong P-point deltas fail closed."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+    import asyncio
+    import json
+    import numpy as np
+    from gk.agent import produce_guard, training
+    from gk.config import CONFIG
+    from gk.exam import customs, _rust
+
+    st = p.ProduceState(
+        run_id="r-run24-w9-ocr",
+        week=9,
+        p_points=300,
+        deck=["立ち位置チェック+"],
+        midterm_week=10,
+        total_weeks=18,
+    )
+    st.campaign_origin = "r-run24-origin"
+    st.prior_history = [
+        {
+            "week": 9,
+            "screen": "week_schedule",
+            "p_points": 300,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.7]},
+        },
+    ]
+    st.tokubetsu_target_card = "立ち位置チェック+"
+    st.tokubetsu_selected_slot = [4, 6]
+    st.tokubetsu_target_option = "パラメータ上昇回数+"
+    st.tokubetsu_pending_cost = 100
+    step = next(
+        s for s in p._training_steps("立ち位置チェック+", st)
+        if s["option_label"] == "パラメータ上昇回数+"
+    )
+    st.tokubetsu_pending_variant = step["record"]
+
+    def _run24_modal(
+        ts: float,
+        *,
+        opt_line1: str = "パラメータ",
+        opt_line2: str = "上鼻回数+",
+        fee: str = "100",
+        after_p: str = "200",
+        above_debit: str = "-100",
+    ) -> p.View:
+        return p.View(
+            [
+                p.El("button", (0.0556, 0.025, 0.3963, 0.099), above_debit, "secondary"),
+                p.El("button", (0.037, 0.1417, 0.7667, 0.049), debit.HEADER, "secondary"),
+                p.El("text", (0.4222, 0.2719, 0.1519, 0.025), opt_line1),
+                p.El("text", (0.4278, 0.2854, 0.1444, 0.0271), opt_line2),
+                p.El("text", (0.4815, 0.3167, 0.0759, 0.024), fee),
+                p.El("button", (0.0759, 0.4021, 0.2056, 0.1156), "15", "secondary", badge=True),
+                p.El("icon", (0.3204, 0.4375, 0.2833, 0.0719), "パラメータ+40"),
+                p.El("button", (0.0741, 0.6604, 0.4852, 0.075), "300", "secondary"),
+                p.El("button", (0.5593, 0.6604, 0.3667, 0.075), after_p, "secondary"),
+                p.El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+                p.El("button", (0.5222, 0.8771, 0.35, 0.0583), "実行する", "primary"),
+                p.El("text", (0.4574, 0.0531, 0.137, 0.0271), "45/45"),
+                p.El("text", (0.413, 0.0938, 0.0259, 0.0146), "P"),
+                p.El("text", (0.5056, 0.0844, 0.1019, 0.0302), "300"),
+                p.El("text", (0.0852, 0.2188, 0.8204, 0.0208), debit.PROMPT),
+                p.El("text", (0.0759, 0.3573, 0.1204, 0.0302), "実行後"),
+                p.El("text", (0.0759, 0.4031, 0.1222, 0.0281), "40×2"),
+                p.El("text", (0.2907, 0.4021, 0.3463, 0.0281), "立ち位置チェック+"),
+                p.El("text", (0.3574, 0.4271, 0.1704, 0.0281), "集中消費3"),
+                p.El("text", (0.3667, 0.4552, 0.2019, 0.0281), "元気+15"),
+                p.El("text", (0.6852, 0.4854, 0.1796, 0.025), "好調効果を"),
+                p.El("text", (0.2926, 0.5135, 0.1481, 0.025), "2倍適用）"),
+                p.El("text", (0.463, 0.5125, 0.0963, 0.026), "(2回)"),
+                p.El("text", (0.3648, 0.5406, 0.387, 0.0271), "元気增加無効2ターン"),
+                p.El("text", (0.2944, 0.5698, 0.2296, 0.025), "レッスン中1回"),
+                p.El("text", (0.3574, 0.7708, 0.3148, 0.024), "次回以降表示しない"),
+                p.El("text", (0.187, 0.8094, 0.6278, 0.025), "「メニュ>設定」からいつでも変更できます。"),
+                p.El("badge", (0.237, 0.45, 0.0204, 0.0115), ""),
+                p.El("tile", (0.0778, 0.4031, 0.2, 0.1125), "立ち位置チェック", tile_class="card", ref={"kind": "card", "id": 127}),
+            ],
+            ts,
+        )
+
+    v1 = _run24_modal(1798497936.66)
+    v2 = _run24_modal(1798497937.66)
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    monkeypatch.setattr(p, "_rank_training", lambda *_a, **_kw: (step, 705.75))
+
+    exec_el = debit.verify(v2, st, step, frame)
+    assert exec_el is not None and exec_el.text == "実行する"
+    debit.authorize(st, v1, v2, frame, 16, first_frame=frame)
+    assert st.training_authorization == (v2.ts, exec_el.centre)
+
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frame))
+    rep = asyncio.run(debit.plan(run, v2, st, {"parsed": {}}))
+    assert rep["recommendation"]["best"]["kind"] == "confirm_customize"
+    assert rep["planned_tap"]["label"] == "実行する"
+    reason = rep["planned_tap"]["reason"]
+    assert reason == "confirm verified training at 100P 立ち位置チェック+ パラメータ上昇回数+ 0,1,0"
+
+    guard = produce_guard.ProduceGuard()
+    dec = guard.check_training(v2, "実行する", reason, exec_el.centre, st, CONFIG.data)
+    assert dec["decision"] == "allow"
+
+    # Also prove Rust `guard_check_training` itself accepts un-rewritten `パラメータ` + `上鼻回数+`.
+    rl = debit.receipt_lines(v2)
+    rl_raw_opt = replace(
+        rl,
+        elements=[
+            el
+            for e in rl.elements
+            for el in (
+                [
+                    p.El("text", (0.4222, 0.2719, 0.1519, 0.025), "パラメータ"),
+                    p.El("text", (0.4278, 0.2854, 0.1444, 0.0271), "上鼻回数+"),
+                ]
+                if e.text == "パラメータ上昇回数+"
+                else [e]
+            )
+        ],
+    )
+    master = customs.master_customs()[customs.fold("立ち位置チェック+")]
+    quote = dict(
+        name="立ち位置チェック+",
+        card_id=master["id"],
+        previous=[0, 0, 0],
+        option="パラメータ上昇回数+",
+        next=[0, 1, 0],
+        cost=100,
+        balance=300,
+        automatic_preview=False,
+    )
+    raw_rust = _rust.load().guard_check_training(
+        rl_raw_opt, "実行する", reason, str(CONFIG.data / "master" / "customs.json"),
+        json.dumps(quote, ensure_ascii=False),
+    )
+    assert raw_rust["decision"] == "allow"
+
+    # Negative fail-closed cases: wrong option, 2-char OCR corruption, sign mismatch, wrong P-point delta/fee.
+    for label, bad_view in (
+        ("wrong_option", _run24_modal(1798497938.0, opt_line1="パラメータ", opt_line2="+")),
+        ("two_char_corruption", _run24_modal(1798497938.0, opt_line1="パラメータ", opt_line2="上鼻回教+")),
+        ("wrong_sign", _run24_modal(1798497938.0, opt_line1="パラメータ", opt_line2="上昇回数-")),
+        ("dropped_sign", _run24_modal(1798497938.0, opt_line1="パラメータ", opt_line2="上昇回数")),
+        ("wrong_after_balance", _run24_modal(1798497938.0, after_p="210")),
+        ("wrong_fee", _run24_modal(1798497938.0, fee="110")),
+        ("wrong_debit_projection", _run24_modal(1798497938.0, above_debit="-110")),
+    ):
+        assert debit.verify(bad_view, st, step, frame) is None, label
+        st.training_execution = (bad_view.ts, exec_el.centre, reason)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_training(bad_view, "実行する", reason, exec_el.centre, st, CONFIG.data)

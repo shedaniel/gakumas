@@ -7,7 +7,7 @@ use gk_produce_ui::ocr_norm::{
 };
 use gk_produce_ui::training_receipt::{
     extract_training_success_lines, group_preview_rows, tokubetsu_card_title,
-    tokubetsu_match_card_title, tokubetsu_option_label,
+    tokubetsu_match_card_title, tokubetsu_match_option_label, tokubetsu_option_label,
 };
 use gk_produce_ui::ElementInput;
 use pyo3::prelude::*;
@@ -204,6 +204,14 @@ pub(crate) fn rust_tokubetsu_match_card_title(
     candidates: Vec<String>,
 ) -> Option<String> {
     tokubetsu_match_card_title(text, &candidates)
+}
+
+#[pyfunction]
+pub(crate) fn rust_tokubetsu_match_option_label(
+    text: &str,
+    candidates: Vec<String>,
+) -> Option<String> {
+    tokubetsu_match_option_label(text, &candidates)
 }
 
 #[pyfunction]
