@@ -1239,6 +1239,369 @@ def _sync_rental_to_terminal_setup(
         )
 
 
+def _plan_rental_picker(
+    v: View,
+    st: ProduceState,
+    result: dict[str, Any],
+    step_tag: str,
+    joined_wizard: str,
+) -> dict[str, Any]:
+    """Unified `rental_picker` planner: target `rental_support` matching, bounded scroll, fallback, and `terminal_setup` sync."""
+    # Friend rental support / memory picker: select the target (or top eligible) rental card,
+    # then confirm `決定` once active/selected (never tap `リセット`, `おまかせ`,
+    # `フォロー`, `編成詳細`, or skill-card / P-item detail preview icons).
+    confirm_btn = next(
+        (
+            e for e in v.elements
+            if e.kind in ("button", "text")
+            and e.centre[1] >= 0.78
+            and _clean(e.text) in (_clean("決定"), _clean("決定する"))
+        ),
+        None,
+    )
+    cleaned_joined_rental = _clean(joined_wizard)
+    has_friend_list_layout = (
+        "編成詳細" in cleaned_joined_rental
+        or any(w in cleaned_joined_rental for w in ("フォロー", "フォロ-", "フォロワー", "ゲスト", "プラン適正", "プ適正"))
+        or any(_RENTAL_PLV_RE.search(_clean(e.text)) for e in v.elements)
+        or (
+            "ボーカル" in cleaned_joined_rental
+            and "ダンス" in cleaned_joined_rental
+            and "ビジュアル" in cleaned_joined_rental
+        )
+    )
+    y_min = 0.44 if has_friend_list_layout else 0.20
+
+    def _is_eligible_rental_el(e: El) -> bool:
+        if e.kind not in ("tile", "button", "text") or e.state == "dim":
+            return False
+        # Skill-card / P-item / P-drink preview icons open `スキルカード詳細` modals.
+        if e.kind == "tile" and e.tile_class in ("card", "item", "drink"):
+            return False
+        cx, cy = e.centre
+        if not (y_min <= cy <= 0.77):
+            return False
+        if has_friend_list_layout:
+            # Friend rows place the friend name flush-left (`x < 0.15`) and `PLv`/bio
+            # in the right-middle column (`0.49 <= x < 0.74`). Exclude the middle zone
+            # (`0.15 <= x < 0.49`: skill-card preview icons & floating card tooltips)
+            # and the right-edge `フォロー` / `プラン適正` column (`cx >= 0.74`).
+            bx0 = e.box[0]
+            if not (bx0 < 0.15 or (0.49 <= bx0 < 0.74 and cx < 0.74)):
+                return False
+        ct = _clean(e.text)
+        if (
+            not ct
+            or ct in _RENTAL_PICKER_SKIP_EXACT
+            or _RENTAL_PAGE_RE.match(ct)
+            or re.fullmatch(r"[+\-]\d+", ct)
+        ):
+            return False
+        if any(bad in ct for bad in _RENTAL_PICKER_BAD_SUBSTRINGS):
+            return False
+        return True
+
+    # A friend's card flagged プラン不一致 (live 2026-12-12: the top row, preselected) is never taken:
+    # drop every candidate whose row (from its line down to the next row) carries the badge.
+    # Rows badged サポート重複 (the friend's card is already in the formation; taking it opens
+    # 「サポートカード入れ替え」, live 2026-12-12 on x11) are skipped the same way.
+    mismatch_ys = [
+        e.centre[1] for e in v.elements
+        if _has_plan_mismatch(e.text, allow_single_char=False) or "重複" in _clean(e.text)
+    ]
+
+    # Rows are delimited by their 「PLv N」 lines (every friend row has one; a friend without
+    # フォロー/相互フォロー shows no badge, so those cannot delimit rows), else by the フォロー badges.
+    follow_ys = sorted(
+        e.centre[1] - 0.05 for e in v.elements
+        if re.match(r"^PL[vV]\s*\d", _clean(e.text))
+    )
+    if not follow_ys:
+        follow_ys = sorted(e.centre[1] for e in v.elements if "フォロ" in _clean(e.text))
+
+    def _row_of(y: float) -> int:
+        return sum(1 for fy in follow_ys if fy <= y + 0.01)
+
+    def _row_mismatched(e: El) -> bool:
+        if follow_ys:
+            return any(_row_of(my) == _row_of(e.centre[1]) for my in mismatch_ys)
+        return any(0.0 <= my - e.centre[1] <= 0.07 or abs(my - e.centre[1]) <= 0.025 for my in mismatch_ys)
+
+    card_candidates = sorted(
+        (e for e in v.elements if _is_eligible_rental_el(e) and not _row_mismatched(e)),
+        key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)),
+    )
+    rental_rows = _extract_rental_rows(v, card_candidates, follow_ys, has_friend_list_layout, y_min)
+    target_spec = (
+        st.setup_rental_target
+        if isinstance(st.setup_rental_target, Mapping)
+        else (
+            st.terminal_setup.get("rental_support")
+            if isinstance(st.terminal_setup, Mapping)
+            and isinstance(st.terminal_setup.get("rental_support"), Mapping)
+            else None
+        )
+    )
+    result["parsed"]["candidates"] = [c.text for c in card_candidates[:6]]
+
+    target_rec: Mapping[str, Any] | None = None
+    target_id = ""
+    target_name = ""
+    target_folded_name = ""
+    target_reward_folded: frozenset[str] = frozenset()
+    header_name: str | None = None
+    header_reward: str | None = None
+    header_rec: Mapping[str, Any] | None = None
+    header_matches_target = False
+
+    if target_spec is not None:
+        # Target `rental_support` configured in loadout: resolve via masterdata (zero hardcoded names).
+        target_rec = (
+            _resolve_support_record(str(target_spec.get("id") or ""), data_dir=st.run_data_dir)
+            or _resolve_support_record(str(target_spec.get("name") or ""), data_dir=st.run_data_dir)
+        )
+        target_id = str((target_rec or target_spec).get("id") or "")
+        target_name = str((target_rec or target_spec).get("name") or "")
+        target_folded_name = _fold_support_name(target_name)
+        target_reward_folded = frozenset(
+            _fold_support_name(r) for r in ((target_rec or {}).get("reward_names") or ()) if _fold_support_name(r)
+        )
+        header_name, header_reward = _rental_header_info(v)
+        header_rec = _resolve_support_record(
+            header_name, reward_name=header_reward, data_dir=st.run_data_dir
+        )
+        header_matches_target = bool(
+            (target_id and header_rec is not None and str(header_rec.get("id") or "") == target_id)
+            or (target_folded_name and header_name and _fold_support_name(header_name) == target_folded_name)
+            or (
+                target_reward_folded
+                and header_reward
+                and _fold_support_name(header_reward) in target_reward_folded
+                and (header_rec is None or not target_id or str(header_rec.get("id") or "") == target_id)
+            )
+        )
+        result["parsed"]["target_rental_id"] = target_id or None
+        result["parsed"]["target_rental_name"] = target_name or None
+        result["parsed"]["header_rental_name"] = header_name
+        result["parsed"]["header_matches_target"] = header_matches_target
+
+    confirm_active = confirm_btn is not None and confirm_btn.state != "dim"
+    confirm_ready = bool(
+        confirm_active
+        and (
+            (header_matches_target or (st.setup_rental_exhausted and st.setup_rental_picked))
+            if target_spec is not None
+            else st.setup_rental_picked
+        )
+    )
+    result["parsed"]["confirm_ready"] = confirm_ready
+
+    def _emit_confirm(
+        *,
+        actual_entry: Mapping[str, Any] | None = None,
+        fallback: bool = False,
+        reason: str,
+        extra_rec: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        assert confirm_btn is not None
+        if target_spec is not None:
+            _sync_rental_to_terminal_setup(st, actual_entry, target_rental=target_spec, fallback=fallback)
+        _reset_rental_search_state(st)
+        rec_out: dict[str, Any] = {"action": "confirm_rental", "step": step_tag}
+        if extra_rec:
+            rec_out.update(extra_rec)
+        result["recommendation"] = rec_out
+        result["planned_tap"] = {
+            "label": confirm_btn.text,
+            "point": list(confirm_btn.centre),
+            "reason": reason,
+        }
+        return result
+
+    # 1. Confirm immediately when target header matches (or no target is configured and a row was picked).
+    if target_spec is not None and header_matches_target and confirm_active:
+        actual_entry = (
+            _build_rental_setup_entry(header_rec, fallback_spec=target_spec)
+            if header_rec is not None
+            else (
+                _build_rental_setup_entry(target_rec, fallback_spec=target_spec)
+                if target_rec is not None
+                else dict(target_spec)
+            )
+        )
+        return _emit_confirm(
+            actual_entry=actual_entry,
+            fallback=False,
+            reason=f"confirm target friend rental card ({actual_entry.get('name') or target_name})",
+            extra_rec={
+                "rental_id": actual_entry.get("id"),
+                "rental_name": actual_entry.get("name"),
+            },
+        )
+    if target_spec is None and confirm_ready:
+        return _emit_confirm(reason="confirm selected friend rental card (決定)")
+
+    # 2. No eligible rows visible -> toggle プラン適正 once, else fail closed.
+    if not rental_rows:
+        plan_filter_el = None if st.setup_rental_filter_toggled else _find_rental_plan_filter_el(v)
+        if plan_filter_el is not None:
+            st.setup_rental_filter_toggled = True
+            result["recommendation"] = {
+                "action": "filter_rental_plan",
+                "step": step_tag,
+                "label": plan_filter_el.text,
+            }
+            result["planned_tap"] = {
+                "label": plan_filter_el.text,
+                "point": list(plan_filter_el.centre),
+                "reason": "toggle プラン適正 filter on rental_picker",
+            }
+        else:
+            result["recommendation"] = {
+                "action": "stop_no_rental_card",
+                "step": step_tag,
+                "reason": "no friend card of the idol's plan found on screen",
+            }
+        return result
+
+    # 3-5. Target search: direct match (Lv/LB tiebreak), inspect uncontradicted row, or bounded scroll.
+    if target_spec is not None:
+        viewport_sig = tuple(r.row_id for r in rental_rows)
+        if (
+            not st.setup_rental_exhausted
+            and st.setup_rental_scrolls > 0
+            and st.setup_rental_last_viewport
+            and viewport_sig == st.setup_rental_last_viewport
+        ):
+            st.setup_rental_exhausted = True
+
+        def _row_matches_target(row: _RentalRow) -> bool:
+            if target_reward_folded and any(_fold_support_name(rt) in target_reward_folded for rt in row.reward_tiles):
+                return True
+            for txt in row.texts:
+                ft = _fold_support_name(txt)
+                if target_folded_name and ft and (ft == target_folded_name or target_folded_name in ft):
+                    return True
+                if target_id:
+                    rec = _resolve_support_record(txt, data_dir=st.run_data_dir)
+                    if rec is not None and str(rec.get("id") or "") == target_id:
+                        return True
+            return False
+
+        def _row_contradicts_target(row: _RentalRow) -> bool:
+            if not target_reward_folded or not row.reward_tiles:
+                return False
+            return not any(_fold_support_name(rt) in target_reward_folded for rt in row.reward_tiles)
+
+        if not st.setup_rental_exhausted:
+            matching_rows = [
+                r for r in rental_rows
+                if _row_matches_target(r) and r.row_id not in st.setup_rental_inspected_rows
+            ]
+            if matching_rows:
+                matching_rows.sort(key=lambda r: (-r.level, -r.limit_break, round(r.y_min, 3)))
+                best = matching_rows[0]
+                st.setup_rental_picked = True
+                st.setup_rental_inspected_rows.append(best.row_id)
+                result["recommendation"] = {
+                    "action": "select_rental_card",
+                    "step": step_tag,
+                    "pick": best.tap_el.text,
+                    "target_match": True,
+                    "target_rental_id": target_id or None,
+                }
+                result["planned_tap"] = {
+                    "label": best.tap_el.text,
+                    "point": list(best.tap_el.centre),
+                    "reason": f"select matching target friend rental ({target_name or target_id} via {best.tap_el.text})",
+                }
+                return result
+
+            uninspected = [
+                r for r in rental_rows
+                if r.row_id not in st.setup_rental_inspected_rows and not _row_contradicts_target(r)
+            ]
+            if uninspected:
+                probe = uninspected[0]
+                st.setup_rental_picked = True
+                st.setup_rental_inspected_rows.append(probe.row_id)
+                result["recommendation"] = {
+                    "action": "select_rental_card",
+                    "step": step_tag,
+                    "pick": probe.tap_el.text,
+                    "inspecting": True,
+                    "target_rental_id": target_id or None,
+                }
+                result["planned_tap"] = {
+                    "label": probe.tap_el.text,
+                    "point": list(probe.tap_el.centre),
+                    "reason": f"inspect friend rental card ({probe.tap_el.text}) for target {target_name or target_id}",
+                }
+                return result
+
+            swipe = _rental_list_swipe(v)
+            if swipe is not None and st.setup_rental_scrolls < RENTAL_PICKER_MAX_SCROLLS:
+                st.setup_rental_scrolls += 1
+                st.setup_rental_last_viewport = viewport_sig
+                result["recommendation"] = {
+                    "action": "scroll_rental_picker",
+                    "step": step_tag,
+                    "scroll": st.setup_rental_scrolls,
+                    "target_rental_id": target_id or None,
+                }
+                result["planned_tap"] = {
+                    "label": "フレンドリスト",
+                    "point": list(swipe[0]),
+                    "drag_to": list(swipe[1]),
+                    "reason": f"scroll rental_picker down ({st.setup_rental_scrolls}/{RENTAL_PICKER_MAX_SCROLLS}) for {target_name or target_id}",
+                }
+                return result
+
+            st.setup_rental_exhausted = True
+
+        # 6a. Exhausted friend list without finding target: confirm picked fallback and sync `terminal_setup`.
+        if confirm_active and st.setup_rental_picked:
+            actual_entry = _build_rental_setup_entry(header_rec) if header_rec is not None else None
+            return _emit_confirm(
+                actual_entry=actual_entry,
+                fallback=True,
+                reason=f"confirm fallback friend rental card ({(actual_entry or {}).get('name') or header_name or 'selected'})",
+                extra_rec={
+                    "fallback": True,
+                    "expected_rental_id": target_id or None,
+                    "rental_id": actual_entry.get("id") if actual_entry else None,
+                    "rental_name": actual_entry.get("name") if actual_entry else header_name,
+                },
+            )
+
+    # 6b. Select best eligible row (fallback after target exhaustion, or default when no target is configured).
+    best_row = (
+        sorted(rental_rows, key=lambda r: (-r.level, -r.limit_break, round(r.y_min, 3)))[0]
+        if target_spec is not None
+        else rental_rows[0]
+    )
+    st.setup_rental_picked = True
+    rec_pick: dict[str, Any] = {
+        "action": "select_rental_card",
+        "step": step_tag,
+        "pick": best_row.tap_el.text,
+    }
+    if target_spec is not None:
+        rec_pick["fallback"] = True
+        rec_pick["expected_rental_id"] = target_id or None
+    result["recommendation"] = rec_pick
+    result["planned_tap"] = {
+        "label": best_row.tap_el.text,
+        "point": list(best_row.tap_el.centre),
+        "reason": (
+            f"select fallback friend rental card ({best_row.tap_el.text})"
+            if target_spec is not None
+            else f"select eligible friend rental card ({best_row.tap_el.text})"
+        ),
+    }
+    return result
+
+
 def _step1_idol_carousel_point(v: View, *, prev: bool) -> tuple[float, float] | None:
     """Derive the next/prev idol tap point on `1.アイドル選択` from detected frame anchors.
 
@@ -11991,368 +12354,7 @@ def scout_scene(
         if step_tag == "rental_picker":
             # POLICY[DESKTOP-08] Target configured `rental_support` first (with bounded scroll);
             # fall back to best available rental and sync `terminal_setup` when absent.
-            # Friend rental support / memory picker: select the target (or top eligible) rental card,
-            # then confirm `決定` once active/selected (never tap `リセット`, `おまかせ`,
-            # `フォロー`, `編成詳細`, or skill-card / P-item detail preview icons).
-            confirm_btn = next(
-                (
-                    e for e in v.elements
-                    if e.kind in ("button", "text")
-                    and e.centre[1] >= 0.78
-                    and _clean(e.text) in (_clean("決定"), _clean("決定する"))
-                ),
-                None,
-            )
-            cleaned_joined_rental = _clean(joined_wizard)
-            has_friend_list_layout = (
-                "編成詳細" in cleaned_joined_rental
-                or any(w in cleaned_joined_rental for w in ("フォロー", "フォロ-", "フォロワー", "ゲスト", "プラン適正", "プ適正"))
-                or any(_RENTAL_PLV_RE.search(_clean(e.text)) for e in v.elements)
-                or (
-                    "ボーカル" in cleaned_joined_rental
-                    and "ダンス" in cleaned_joined_rental
-                    and "ビジュアル" in cleaned_joined_rental
-                )
-            )
-            y_min = 0.44 if has_friend_list_layout else 0.20
-
-            def _is_eligible_rental_el(e: El) -> bool:
-                if e.kind not in ("tile", "button", "text") or e.state == "dim":
-                    return False
-                # Skill-card / P-item / P-drink preview icons open `スキルカード詳細` modals.
-                if e.kind == "tile" and e.tile_class in ("card", "item", "drink"):
-                    return False
-                cx, cy = e.centre
-                if not (y_min <= cy <= 0.77):
-                    return False
-                if has_friend_list_layout:
-                    # Friend rows place the friend name flush-left (`x < 0.15`) and `PLv`/bio
-                    # in the right-middle column (`0.49 <= x < 0.74`). Exclude the middle zone
-                    # (`0.15 <= x < 0.49`: skill-card preview icons & floating card tooltips)
-                    # and the right-edge `フォロー` / `プラン適正` column (`cx >= 0.74`).
-                    bx0 = e.box[0]
-                    if not (bx0 < 0.15 or (0.49 <= bx0 < 0.74 and cx < 0.74)):
-                        return False
-                ct = _clean(e.text)
-                if (
-                    not ct
-                    or ct in _RENTAL_PICKER_SKIP_EXACT
-                    or _RENTAL_PAGE_RE.match(ct)
-                    or re.fullmatch(r"[+\-]\d+", ct)
-                ):
-                    return False
-                if any(bad in ct for bad in _RENTAL_PICKER_BAD_SUBSTRINGS):
-                    return False
-                return True
-
-            # A friend's card flagged プラン不一致 (live 2026-12-12: the top row, preselected) is never taken:
-            # drop every candidate whose row (from its line down to the next row) carries the badge.
-            # Rows badged サポート重複 (the friend's card is already in the formation; taking it opens
-            # 「サポートカード入れ替え」, live 2026-12-12 on x11) are skipped the same way.
-            mismatch_ys = [e.centre[1] for e in v.elements
-                           if _has_plan_mismatch(e.text, allow_single_char=False) or "重複" in _clean(e.text)]
-
-            # Rows are delimited by their 「PLv N」 lines (every friend row has one; a friend without
-            # フォロー/相互フォロー shows no badge, so those cannot delimit rows), else by the フォロー badges.
-            follow_ys = sorted(e.centre[1] - 0.05 for e in v.elements
-                               if re.match(r"^PL[vV]\s*\d", _clean(e.text)))
-            if not follow_ys:
-                follow_ys = sorted(e.centre[1] for e in v.elements if "フォロ" in _clean(e.text))
-
-            def _row_of(y: float) -> int:
-                return sum(1 for fy in follow_ys if fy <= y + 0.01)
-
-            def _row_mismatched(e: El) -> bool:
-                if follow_ys:
-                    return any(_row_of(my) == _row_of(e.centre[1]) for my in mismatch_ys)
-                return any(0.0 <= my - e.centre[1] <= 0.07 or abs(my - e.centre[1]) <= 0.025 for my in mismatch_ys)
-
-            card_candidates = sorted(
-                (e for e in v.elements if _is_eligible_rental_el(e) and not _row_mismatched(e)),
-                key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)),
-            )
-            rental_rows = _extract_rental_rows(v, card_candidates, follow_ys, has_friend_list_layout, y_min)
-            target_spec = (
-                st.setup_rental_target
-                if isinstance(st.setup_rental_target, Mapping)
-                else (
-                    st.terminal_setup.get("rental_support")
-                    if isinstance(st.terminal_setup, Mapping)
-                    and isinstance(st.terminal_setup.get("rental_support"), Mapping)
-                    else None
-                )
-            )
-            result["parsed"]["candidates"] = [c.text for c in card_candidates[:6]]
-
-            if target_spec is None:
-                confirm_ready = (
-                    confirm_btn is not None
-                    and confirm_btn.state != "dim"
-                    and st.setup_rental_picked
-                )
-                result["parsed"]["confirm_ready"] = confirm_ready
-                if confirm_ready and confirm_btn is not None:
-                    _reset_rental_search_state(st)
-                    result["recommendation"] = {"action": "confirm_rental", "step": step_tag}
-                    result["planned_tap"] = {
-                        "label": confirm_btn.text,
-                        "point": list(confirm_btn.centre),
-                        "reason": "confirm selected friend rental card (決定)",
-                    }
-                elif card_candidates:
-                    pick = card_candidates[0]
-                    st.setup_rental_picked = True
-                    result["recommendation"] = {
-                        "action": "select_rental_card",
-                        "step": step_tag,
-                        "pick": pick.text,
-                    }
-                    result["planned_tap"] = {
-                        "label": pick.text,
-                        "point": list(pick.centre),
-                        "reason": f"select top friend rental card ({pick.text})",
-                    }
-                else:
-                    plan_filter_el = None if st.setup_rental_filter_toggled else _find_rental_plan_filter_el(v)
-                    if plan_filter_el is not None:
-                        st.setup_rental_filter_toggled = True
-                        result["recommendation"] = {
-                            "action": "filter_rental_plan",
-                            "step": step_tag,
-                            "label": plan_filter_el.text,
-                        }
-                        result["planned_tap"] = {
-                            "label": plan_filter_el.text,
-                            "point": list(plan_filter_el.centre),
-                            "reason": "toggle プラン適正 filter on rental_picker",
-                        }
-                    else:
-                        result["recommendation"] = {
-                            "action": "stop_no_rental_card",
-                            "step": step_tag,
-                            "reason": "no friend card of the idol's plan found on screen",
-                        }
-                return result
-
-            # Target `rental_support` configured in loadout: resolve via masterdata (zero hardcoded names).
-            target_rec = (
-                _resolve_support_record(str(target_spec.get("id") or ""), data_dir=st.run_data_dir)
-                or _resolve_support_record(str(target_spec.get("name") or ""), data_dir=st.run_data_dir)
-            )
-            target_id = str((target_rec or target_spec).get("id") or "")
-            target_name = str((target_rec or target_spec).get("name") or "")
-            target_folded_name = _fold_support_name(target_name)
-            target_reward_folded = frozenset(
-                _fold_support_name(r) for r in ((target_rec or {}).get("reward_names") or ()) if _fold_support_name(r)
-            )
-            header_name, header_reward = _rental_header_info(v)
-            header_rec = _resolve_support_record(
-                header_name, reward_name=header_reward, data_dir=st.run_data_dir
-            )
-            header_matches_target = bool(
-                (target_id and header_rec is not None and str(header_rec.get("id") or "") == target_id)
-                or (target_folded_name and header_name and _fold_support_name(header_name) == target_folded_name)
-                or (
-                    target_reward_folded
-                    and header_reward
-                    and _fold_support_name(header_reward) in target_reward_folded
-                    and (header_rec is None or not target_id or str(header_rec.get("id") or "") == target_id)
-                )
-            )
-            result["parsed"]["target_rental_id"] = target_id or None
-            result["parsed"]["target_rental_name"] = target_name or None
-            result["parsed"]["header_rental_name"] = header_name
-            result["parsed"]["header_matches_target"] = header_matches_target
-            result["parsed"]["confirm_ready"] = bool(
-                confirm_btn is not None
-                and confirm_btn.state != "dim"
-                and (header_matches_target or (st.setup_rental_exhausted and st.setup_rental_picked))
-            )
-
-            # 1. Currently selected header matches target rental -> confirm and sync `terminal_setup`.
-            if header_matches_target and confirm_btn is not None and confirm_btn.state != "dim":
-                actual_entry = (
-                    _build_rental_setup_entry(header_rec, fallback_spec=target_spec)
-                    if header_rec is not None
-                    else (
-                        _build_rental_setup_entry(target_rec, fallback_spec=target_spec)
-                        if target_rec is not None
-                        else dict(target_spec)
-                    )
-                )
-                _sync_rental_to_terminal_setup(st, actual_entry, target_rental=target_spec, fallback=False)
-                _reset_rental_search_state(st)
-                result["recommendation"] = {
-                    "action": "confirm_rental",
-                    "step": step_tag,
-                    "rental_id": actual_entry.get("id"),
-                    "rental_name": actual_entry.get("name"),
-                }
-                result["planned_tap"] = {
-                    "label": confirm_btn.text,
-                    "point": list(confirm_btn.centre),
-                    "reason": f"confirm target friend rental card ({actual_entry.get('name') or target_name})",
-                }
-                return result
-
-            # 2. No eligible rows visible -> toggle プラン適正 once, else fail closed.
-            if not rental_rows:
-                plan_filter_el = None if st.setup_rental_filter_toggled else _find_rental_plan_filter_el(v)
-                if plan_filter_el is not None:
-                    st.setup_rental_filter_toggled = True
-                    result["recommendation"] = {
-                        "action": "filter_rental_plan",
-                        "step": step_tag,
-                        "label": plan_filter_el.text,
-                    }
-                    result["planned_tap"] = {
-                        "label": plan_filter_el.text,
-                        "point": list(plan_filter_el.centre),
-                        "reason": "toggle プラン適正 filter on rental_picker",
-                    }
-                else:
-                    result["recommendation"] = {
-                        "action": "stop_no_rental_card",
-                        "step": step_tag,
-                        "reason": "no friend card of the idol's plan found on screen",
-                    }
-                return result
-
-            viewport_sig = tuple(r.row_id for r in rental_rows)
-            if (
-                not st.setup_rental_exhausted
-                and st.setup_rental_scrolls > 0
-                and st.setup_rental_last_viewport
-                and viewport_sig == st.setup_rental_last_viewport
-            ):
-                st.setup_rental_exhausted = True
-
-            def _row_matches_target(row: _RentalRow) -> bool:
-                if target_reward_folded and any(_fold_support_name(rt) in target_reward_folded for rt in row.reward_tiles):
-                    return True
-                for txt in row.texts:
-                    ft = _fold_support_name(txt)
-                    if target_folded_name and ft and (ft == target_folded_name or target_folded_name in ft):
-                        return True
-                    if target_id:
-                        rec = _resolve_support_record(txt, data_dir=st.run_data_dir)
-                        if rec is not None and str(rec.get("id") or "") == target_id:
-                            return True
-                return False
-
-            def _row_contradicts_target(row: _RentalRow) -> bool:
-                if not target_reward_folded or not row.reward_tiles:
-                    return False
-                return not any(_fold_support_name(rt) in target_reward_folded for rt in row.reward_tiles)
-
-            # 3. Direct match on current viewport (prefer highest Lv / LB among matching friends).
-            if not st.setup_rental_exhausted:
-                matching_rows = [
-                    r for r in rental_rows
-                    if _row_matches_target(r) and r.row_id not in st.setup_rental_inspected_rows
-                ]
-                if matching_rows:
-                    matching_rows.sort(key=lambda r: (-r.level, -r.limit_break, round(r.y_min, 3)))
-                    best = matching_rows[0]
-                    st.setup_rental_picked = True
-                    st.setup_rental_inspected_rows.append(best.row_id)
-                    result["recommendation"] = {
-                        "action": "select_rental_card",
-                        "step": step_tag,
-                        "pick": best.tap_el.text,
-                        "target_match": True,
-                        "target_rental_id": target_id or None,
-                    }
-                    result["planned_tap"] = {
-                        "label": best.tap_el.text,
-                        "point": list(best.tap_el.centre),
-                        "reason": f"select matching target friend rental ({target_name or target_id} via {best.tap_el.text})",
-                    }
-                    return result
-
-                # 4. Inspect any uninspected row whose reward tile does not contradict target.
-                uninspected = [
-                    r for r in rental_rows
-                    if r.row_id not in st.setup_rental_inspected_rows and not _row_contradicts_target(r)
-                ]
-                if uninspected:
-                    probe = uninspected[0]
-                    st.setup_rental_picked = True
-                    st.setup_rental_inspected_rows.append(probe.row_id)
-                    result["recommendation"] = {
-                        "action": "select_rental_card",
-                        "step": step_tag,
-                        "pick": probe.tap_el.text,
-                        "inspecting": True,
-                        "target_rental_id": target_id or None,
-                    }
-                    result["planned_tap"] = {
-                        "label": probe.tap_el.text,
-                        "point": list(probe.tap_el.centre),
-                        "reason": f"inspect friend rental card ({probe.tap_el.text}) for target {target_name or target_id}",
-                    }
-                    return result
-
-                # 5. Scroll down (anchor-derived geometry, bounded steps) to search below the fold.
-                swipe = _rental_list_swipe(v)
-                if swipe is not None and st.setup_rental_scrolls < RENTAL_PICKER_MAX_SCROLLS:
-                    st.setup_rental_scrolls += 1
-                    st.setup_rental_last_viewport = viewport_sig
-                    result["recommendation"] = {
-                        "action": "scroll_rental_picker",
-                        "step": step_tag,
-                        "scroll": st.setup_rental_scrolls,
-                        "target_rental_id": target_id or None,
-                    }
-                    result["planned_tap"] = {
-                        "label": "フレンドリスト",
-                        "point": list(swipe[0]),
-                        "drag_to": list(swipe[1]),
-                        "reason": f"scroll rental_picker down ({st.setup_rental_scrolls}/{RENTAL_PICKER_MAX_SCROLLS}) for {target_name or target_id}",
-                    }
-                    return result
-
-                st.setup_rental_exhausted = True
-
-            # 6. Exhausted friend list without finding target: fall back cleanly and sync `terminal_setup`.
-            if confirm_btn is not None and confirm_btn.state != "dim" and st.setup_rental_picked:
-                actual_entry = (
-                    _build_rental_setup_entry(header_rec)
-                    if header_rec is not None
-                    else None
-                )
-                _sync_rental_to_terminal_setup(st, actual_entry, target_rental=target_spec, fallback=True)
-                _reset_rental_search_state(st)
-                result["recommendation"] = {
-                    "action": "confirm_rental",
-                    "step": step_tag,
-                    "fallback": True,
-                    "expected_rental_id": target_id or None,
-                    "rental_id": actual_entry.get("id") if actual_entry else None,
-                    "rental_name": actual_entry.get("name") if actual_entry else header_name,
-                }
-                result["planned_tap"] = {
-                    "label": confirm_btn.text,
-                    "point": list(confirm_btn.centre),
-                    "reason": f"confirm fallback friend rental card ({(actual_entry or {}).get('name') or header_name or 'selected'})",
-                }
-                return result
-
-            best_fallback = sorted(rental_rows, key=lambda r: (-r.level, -r.limit_break, round(r.y_min, 3)))[0]
-            st.setup_rental_picked = True
-            result["recommendation"] = {
-                "action": "select_rental_card",
-                "step": step_tag,
-                "pick": best_fallback.tap_el.text,
-                "fallback": True,
-                "expected_rental_id": target_id or None,
-            }
-            result["planned_tap"] = {
-                "label": best_fallback.tap_el.text,
-                "point": list(best_fallback.tap_el.centre),
-                "reason": f"select fallback friend rental card ({best_fallback.tap_el.text})",
-            }
-            return result
+            return _plan_rental_picker(v, st, result, step_tag, joined_wizard)
 
         # Steps 1-3: on step2/step3, NEVER tap `おまかせ` or `リセット` (guardrail forbids overwriting
         # saved formations). Instead:
@@ -15300,6 +15302,8 @@ async def _slot20_hook(
         problems.append(f"the loadout is for {winner.idol}, this run is {state.idol}")
     if problems:
         raise slot20.Stop("plan guard refused the loadout: " + "; ".join(problems))
+    if state.setup_rental_target is None and not state.setup_rental_verified:
+        _hydrate_state_from_loadout(state, loadout_arg, data_dir)
     is_mem = step == "step3_memory"
     targets = winner.memories if is_mem else winner.supports
     if recorder := getattr(r, "produce_evidence", None):
@@ -17511,7 +17515,11 @@ async def produce_play(r: Run) -> str:
             return "stopped safely: observed week disagrees with campaign checkpoint"
     else:
         first_view = None
-    if not state.idol or (not state.terminal_version and not state.campaign_origin and state.campaign_sources):
+    if (
+        not state.idol
+        or (state.setup_rental_target is None and not state.setup_rental_verified)
+        or (not state.terminal_version and not state.campaign_origin and state.campaign_sources)
+    ):
         _hydrate_state_from_loadout(state, loadout_arg, data_dir)
     if not dry_run and os.environ.get("GK_TERMINAL_ORIGIN"):
         from gk.agent import terminal
