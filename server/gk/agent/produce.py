@@ -17377,11 +17377,11 @@ async def produce_play(r: Run) -> str:
                         else:
                             raise ValueError("missing 相談 receipt")
                 except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
-                    return (
-                        f"stopped safely: untouched shop verification failed ({exc})"
-                        if exchange_btn is not None
-                        else "stopped safely: an interrupted shop requires an explicit receipt"
-                    )
+                    if exchange_btn is not None:
+                        return f"stopped safely: untouched shop verification failed ({exc})"
+                    if isinstance(exc, ValueError) and str(exc) == "missing 相談 receipt":
+                        return "stopped safely: an interrupted shop requires an explicit receipt"
+                    return f"stopped safely: interrupted shop verification failed ({exc})"
             else:
                 from gk.agent import shop_target
                 try:
