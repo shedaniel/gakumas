@@ -2890,7 +2890,21 @@ def _normalize_consult_prices(v: View) -> View:
             return stripped
         return None
 
+    def _inside_tile_art(e: El) -> bool:
+        if e.kind != "text" or _pill_price(e.text) is None:
+            return False
+        cx, cy = e.centre
+        return any(
+            tx - 0.01 <= cx <= tx + tw + 0.01 and ty - 0.01 <= cy < ty + th
+            for tx, ty, tw, th in (t.box for t in tiles)
+        )
+
     for e in v.elements:
+        if _inside_tile_art(e):
+            # Replace in-place (preserving element indices for _el_from_target / _offer_from_rust).
+            els.append(El(e.kind, e.box, "", e.state, e.badge, e.tile_class))
+            changed = True
+            continue
         if e.kind == "button" and 0.45 <= e.centre[1] <= 0.67:
             t = _clean(e.text)
             price = _pill_price(e.text)

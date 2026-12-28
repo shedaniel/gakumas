@@ -115,3 +115,92 @@ def test_shop_receipt_rejects_changed_session_before_input(tmp_path, capture):
     source.write_text(source.read_text() + "\n")
     run, summary = _run(tmp_path, [view])
     assert "stale" in summary and not run.taps
+
+
+def test_consult_price_parsing_excludes_in_tile_art_and_accepts_single_text_price():
+    """Run #20 W17 layout: in-card art numbers (`40`, `15`) must not override prices,
+    and a single text price below a purchased (`交換済`) tile must parse cleanly."""
+    from gk.agent.scene import El
+
+    view = View([
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "相談", "secondary"),
+        El("button", (0.3889, 0.0729, 0.2222, 0.0333), "290", "dim"),
+        El("button", (0.3352, 0.8187, 0.3315, 0.0583), "交換する", "primary"),
+        El("button", (0.7852, 0.8167, 0.2148, 0.0625), "終了", "secondary"),
+        El("tile", (0.0907, 0.376, 0.1778, 0.099), "存在感", "", False, "card"),
+        El("tile", (0.3037, 0.376, 0.1778, 0.1), "ファーストステップ", "", False, "card"),
+        El("tile", (0.5148, 0.376, 0.1833, 0.1), "祝福", "", False, "card"),
+        El("tile", (0.7333, 0.376, 0.1778, 0.1), "コール&レスポンス", "", False, "card"),
+        # In-card artwork numbers strictly inside the tile boxes (must be ignored).
+        El("text", (0.5111, 0.374, 0.0833, 0.0323), "40"),
+        El("text", (0.735, 0.375, 0.07, 0.03), "15"),
+        # Price strip strictly below the card tiles; 祝福 has plain text `110` (no button).
+        El("button", (0.0796, 0.4813, 0.1963, 0.026), "P 110", "secondary"),
+        El("button", (0.2963, 0.4823, 0.1926, 0.025), "100", "secondary"),
+        El("text", (0.5796, 0.4802, 0.0796, 0.025), "110"),
+        El("button", (0.7259, 0.4823, 0.1926, 0.025), "150", "secondary"),
+    ], 1.0)
+
+    cards, drinks = sr._offers(view)
+    assert drinks == []
+    assert [(c.name, c.price) for c in cards] == [
+        ("存在感", 110),
+        ("ファーストステップ", 100),
+        ("祝福", 110),
+        ("コール＆レスポンス", 150),
+    ]
+
+    cs = p.parse_consult_screen(view)
+    assert [(c.name, c.price, p._slot_key(c.point)) for c in cs.cards] == [
+        ("存在感", 110, [2, 4]),
+        ("ファーストステップ", 100, [4, 4]),
+        ("祝福", 110, [6, 4]),
+        ("コール＆レスポンス", 150, [8, 4]),
+    ]
+
+
+def test_shop_offers_fails_closed_on_missing_or_ambiguous_prices():
+    from gk.agent.scene import El
+
+    tile = El("tile", (0.5148, 0.376, 0.1833, 0.1), "祝福", "", False, "card")
+    in_art = El("text", (0.5111, 0.374, 0.0833, 0.0323), "40")
+
+    # Only an in-card art number and no price below the tile -> fail closed.
+    with pytest.raises(ValueError, match="missing or ambiguous price"):
+        sr._offers(View([tile, in_art], 1.0))
+
+    # Two competing text prices below the tile -> fail closed.
+    with pytest.raises(ValueError, match="missing or ambiguous price"):
+        sr._offers(View([
+            tile,
+            El("text", (0.54, 0.482, 0.05, 0.025), "110"),
+            El("text", (0.61, 0.482, 0.05, 0.025), "77"),
+        ], 1.0))
+
+    # Two competing button prices below the tile -> fail closed.
+    with pytest.raises(ValueError, match="missing or ambiguous price"):
+        sr._offers(View([
+            tile,
+            El("button", (0.54, 0.482, 0.05, 0.025), "110", "secondary"),
+            El("button", (0.61, 0.482, 0.05, 0.025), "77", "secondary"),
+        ], 1.0))
+
+    # Non-icon button in the price strip alongside numeric text -> fail closed.
+    with pytest.raises(ValueError, match="missing or ambiguous price"):
+        sr._offers(View([
+            tile,
+            El("button", (0.53, 0.482, 0.06, 0.025), "確認", "secondary"),
+            El("text", (0.60, 0.482, 0.06, 0.025), "110"),
+        ], 1.0))
+
+    # Separated P icon button + single text price -> allowed; two text prices -> fail closed.
+    p_btn = El("button", (0.53, 0.482, 0.04, 0.025), "P", "secondary")
+    cards, _ = sr._offers(View([tile, p_btn, El("text", (0.59, 0.482, 0.06, 0.025), "110")], 1.0))
+    assert [(c.name, c.price) for c in cards] == [("祝福", 110)]
+    with pytest.raises(ValueError, match="missing or ambiguous price"):
+        sr._offers(View([
+            tile,
+            p_btn,
+            El("text", (0.57, 0.482, 0.05, 0.025), "110"),
+            El("text", (0.63, 0.482, 0.05, 0.025), "77"),
+        ], 1.0))

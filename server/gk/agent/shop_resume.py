@@ -51,10 +51,12 @@ def _offers(v):
         below = [e for e in v.elements if x <= e.centre[0] <= x + w
                  and y+h <= e.centre[1] < y+1.5*h and e.kind in ("button", "text")]
         prices = [e for e in below if e.kind == "button" and re.fullmatch(r"[P?]?\d+", norm(e.text))]
-        # OCR can separate the currency icon from both sale numbers. Require the
-        # matching P pill and a single price line directly underneath this tile.
-        if not prices and any(e.kind == "button" and norm(e.text) == "P" for e in below):
-            prices = [e for e in below if e.kind == "text" and norm(e.text).isdigit()]
+        # OCR can separate the currency icon from sale numbers, or emit a plain text
+        # price when the pill detector misses a faded/purchased (交換済) price tag.
+        # Still require a single unambiguous numeric line strictly below this tile
+        # and no competing non-icon button in the price strip.
+        if not prices and all(norm(e.text) in ("", "P", "?") for e in below if e.kind == "button"):
+            prices = [e for e in below if e.kind == "text" and re.fullmatch(r"[P?]?\d+", norm(e.text))]
         require(len(prices) == 1, "missing or ambiguous price for " + tile.text)
         raw = norm(prices[0].text).lstrip("P?")
         if len(raw) > 3:
