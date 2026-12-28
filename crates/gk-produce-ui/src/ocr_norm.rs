@@ -1070,6 +1070,30 @@ pub fn parse_pct_with_icon(text: &str) -> Option<f64> {
     None
 }
 
+/// Returns true when `text` contains a Producer Level token (`PLv` / `PLV` + optional
+/// ASCII whitespace + ASCII digit, e.g. `PLv 70`, `PLV69`).
+pub(crate) fn has_plv_token(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() < 4 {
+        return false;
+    }
+    for i in 0..=bytes.len() - 4 {
+        if bytes[i].eq_ignore_ascii_case(&b'p')
+            && bytes[i + 1].eq_ignore_ascii_case(&b'l')
+            && bytes[i + 2].eq_ignore_ascii_case(&b'v')
+        {
+            let mut j = i + 3;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j].is_ascii_digit() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -13,7 +13,7 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ocr_norm::{TextNormOptions, normalize_text};
+use crate::ocr_norm::{TextNormOptions, has_plv_token, normalize_text};
 
 // ───────────────────────────── public portable types ─────────────────────────────
 
@@ -1799,6 +1799,196 @@ fn is_passive_support_skill_card_delete_effect(
     true
 }
 
+/// Action button labels that must NEVER appear on a verified `rental_picker` screen.
+const RENTAL_PICKER_BUTTON_DISQUALIFIERS: &[&str] = &[
+    "ガシャ",
+    "ガチャ",
+    "10回引く",
+    "1回引く",
+    "提供割合",
+    "ガシャ詳細",
+    "購入",
+    "ジュエル",
+    "有償",
+    "課金",
+    "決済",
+    "パス購入",
+    "パック購入",
+    "AP回復",
+    "APドリンク",
+    "スタミナ回復",
+    "ショップ",
+    "交換所",
+    "メモリー削除",
+    "メモリー変換",
+    "メモリー売却",
+    "サポート変換",
+    "一括変換",
+    "一括削除",
+    "アカウント削除",
+    "データ削除",
+    "リタイア",
+    "短縮",
+];
+
+/// Unambiguously non-bio screen-level phrases that must NEVER appear anywhere on a verified
+/// `rental_picker` screen (even as `text`).
+const RENTAL_PICKER_SCREEN_DISQUALIFIERS: &[&str] = &[
+    "10回引く",
+    "1回引く",
+    "提供割合",
+    "ガシャ詳細",
+    "プラチナガシャ",
+    "ピックアップガシャ",
+    "ステップアップガシャ",
+    "スカウトガシャ",
+    "購入手続き",
+    "ジュエル購入",
+    "無償ジュエル",
+    "有償ジュエル",
+    "スタージュエル",
+    "特定商取引法",
+    "特商法",
+    "資金決済法",
+    "DMMポイント",
+    "DMMPOINT",
+    "AP回復確認",
+    "APが不足",
+    "AP不足",
+    "プロデュースデータの破棄",
+    "リタイア確認",
+    "メモリー削除確認",
+    "メモリー変換確認",
+    "アカウント削除",
+    "データ初期化",
+];
+
+fn is_bottom_rental_control_box(box_xywh: Option<[f32; 4]>) -> bool {
+    let Some([x, y, w, h]) = box_xywh else {
+        return false;
+    };
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        y >= 0.78
+    } else {
+        y >= 748.0
+    }
+}
+
+/// Returns true only on a verified non-dialog `rental_picker` (`レンタルサポートカード選択` /
+/// friend rental support picker) screen with `PLv` friend rows, bottom picker controls,
+/// structural rental-picker anchors, and zero gacha/shop/billing/AP/destructive buttons or
+/// screen-level disqualifiers.
+fn is_rental_picker_screen(
+    items: &[NormItem<'_>],
+    dialog_indices: &[usize],
+    joined: &str,
+) -> bool {
+    if !dialog_indices.is_empty() {
+        return false;
+    }
+    if items.iter().any(|it| {
+        it.kind == "button"
+            && RENTAL_PICKER_BUTTON_DISQUALIFIERS
+                .iter()
+                .any(|bad| it.norm_text.contains(bad))
+    }) {
+        return false;
+    }
+    if RENTAL_PICKER_SCREEN_DISQUALIFIERS
+        .iter()
+        .any(|bad| joined.contains(bad))
+    {
+        return false;
+    }
+    let has_plv = items
+        .iter()
+        .any(|it| it.kind == "text" && has_plv_token(&it.norm_text));
+    if !has_plv {
+        return false;
+    }
+    let has_bottom_cancel = items.iter().any(|it| {
+        matches!(it.kind, "button" | "text")
+            && it.norm_text.contains("キャンセル")
+            && is_bottom_rental_control_box(it.box_xywh)
+    });
+    let has_bottom_confirm = items.iter().any(|it| {
+        matches!(it.kind, "button" | "text")
+            && matches!(it.norm_text.as_str(), "決定" | "決定する")
+            && is_bottom_rental_control_box(it.box_xywh)
+    });
+    let has_formation_detail = joined.contains("編成詳細");
+    let has_bottom_controls = (has_bottom_cancel && has_bottom_confirm)
+        || (has_formation_detail && (has_bottom_cancel || has_bottom_confirm));
+    if !has_bottom_controls {
+        return false;
+    }
+    let has_rental_title = joined.contains("レンタルサポート")
+        || joined.contains("レンタルカード")
+        || joined.contains("フレンド");
+    let has_plan_fit = joined.contains("プラン適正")
+        || joined.contains("プ適正")
+        || joined.contains("プン適正");
+    let has_support_preview = joined.contains("スキルカードサポート");
+    let has_follow_btn = items.iter().any(|it| {
+        it.kind == "button"
+            && (it.norm_text.contains("フォロー") || it.norm_text.contains("フォロ-"))
+    });
+    let has_top_stat_bar =
+        joined.contains("ボーカル") && joined.contains("ダンス") && joined.contains("ビジュアル");
+
+    has_rental_title
+        || has_formation_detail
+        || has_plan_fit
+        || has_support_preview
+        || has_follow_btn
+        || has_top_stat_bar
+}
+
+/// Returns true only when `it` is a non-button user-authored friend profile bio `text`
+/// element on a verified `rental_picker` screen, geometrically anchored directly beneath
+/// a friend row's `PLv <digits>` label and strictly above the bottom `キャンセル`/`決定` bar.
+fn is_passive_rental_friend_bio(
+    it: &NormItem<'_>,
+    items: &[NormItem<'_>],
+    rental_picker: bool,
+) -> bool {
+    if !rental_picker || it.kind != "text" || has_plv_token(&it.norm_text) {
+        return false;
+    }
+    let Some([ix, iy, iw, ih]) = it.box_xywh else {
+        return false;
+    };
+    if iw <= 0.0 || ih <= 0.0 {
+        return false;
+    }
+    let bottom_bar_y = items
+        .iter()
+        .filter(|other| {
+            matches!(other.kind, "button" | "text")
+                && (other.norm_text.contains("キャンセル")
+                    || matches!(other.norm_text.as_str(), "決定" | "決定する"))
+                && is_bottom_rental_control_box(other.box_xywh)
+        })
+        .filter_map(|other| other.box_xywh.map(|b| b[1]))
+        .fold(f32::INFINITY, f32::min);
+    if !bottom_bar_y.is_finite() || iy + ih > bottom_bar_y {
+        return false;
+    }
+    items.iter().any(|other| {
+        if other.kind != "text" || !has_plv_token(&other.norm_text) {
+            return false;
+        }
+        let Some([px, py, pw, ph]) = other.box_xywh else {
+            return false;
+        };
+        if pw <= 0.0 || ph <= 0.0 {
+            return false;
+        }
+        (ix - px).abs() <= pw * 0.6 && iy >= py + ph * 0.5 && iy <= py + ph * 3.5
+    })
+}
+
 const STEP1_IDOL_ANCHORS: &[&str] = &[
     "育成情報",
     "編成詳細",
@@ -2090,7 +2280,7 @@ fn is_login_bonus_overlay_screen(
 fn classify_prepared(
     items: &[NormItem<'_>],
     dialog_indices: &[usize],
-) -> (DangerReport, bool, bool, bool) {
+) -> (DangerReport, bool, bool, bool, bool) {
     let joined: String = items
         .iter()
         .map(|it| it.norm_text.as_str())
@@ -2111,6 +2301,7 @@ fn classify_prepared(
     let wednesday_login_bonus = is_wednesday_login_bonus_screen(items, dialog_indices, &joined);
     let login_bonus_overlay = is_login_bonus_overlay_screen(items, dialog_indices, &joined);
     let support_picker_preview = is_support_card_picker_preview(items, dialog_indices, &joined);
+    let rental_picker = is_rental_picker_screen(items, dialog_indices, &joined);
 
     let mut matches: Vec<DangerMatch> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -2147,6 +2338,7 @@ fn classify_prepared(
                 || is_home_promo);
         let is_passive_home_shop =
             is_home && ((nt == "ショップ" && is_home_right_shop_box(it.box_xywh)) || is_home_promo);
+        let is_passive_rental_bio = is_passive_rental_friend_bio(it, items, rental_picker);
 
         // Jewels
         if !is_passive_home_jewel && !is_passive_wednesday_login_jewel {
@@ -2208,7 +2400,7 @@ fn classify_prepared(
         }
 
         // Gacha
-        if !is_passive_home_gacha && !is_passive_login_bonus_gacha_ticket {
+        if !is_passive_home_gacha && !is_passive_login_bonus_gacha_ticket && !is_passive_rental_bio {
             for pat in GACHA_PATTERNS {
                 if nt.contains(pat) {
                     add("gacha", pat, raw, "gacha pull / banner screen");
@@ -2218,7 +2410,9 @@ fn classify_prepared(
         }
 
         // Destructive exact terms
-        if !is_passive_generated_memory_convert(it, generated_memory_detail) {
+        if !is_passive_generated_memory_convert(it, generated_memory_detail)
+            && !is_passive_rental_bio
+        {
             for pat in DESTRUCTIVE_EXACT {
                 if nt.contains(pat) {
                     add(
@@ -2233,7 +2427,7 @@ fn classify_prepared(
         }
 
         // Home / premium shop (always blocked even if 相談 somehow didn't match)
-        if !is_passive_home_shop {
+        if !is_passive_home_shop && !is_passive_rental_bio {
             for pat in SHOP_PATTERNS {
                 if nt.contains(pat) {
                     add(
@@ -2257,14 +2451,16 @@ fn classify_prepared(
     //    (while allowing スキルカード削除 inside verified 相談, and exempting the unselected
     //    temporary-screenshot notice `保存していないフォトは削除されます` on the end-of-produce
     //    memory-photo save confirmation modal).
-    let has_destructive_subject = items
-        .iter()
-        .find(|it| DESTRUCTIVE_SUBJECTS.iter().any(|s| it.norm_text.contains(s)));
+    let has_destructive_subject = items.iter().find(|it| {
+        !is_passive_rental_friend_bio(it, items, rental_picker)
+            && DESTRUCTIVE_SUBJECTS.iter().any(|s| it.norm_text.contains(s))
+    });
     let has_destructive_verb = items.iter().find(|it| {
         !is_exempt_photo_delete_notice(it, memory_photo_save)
             && !is_exempt_resume_suspend_data_notice(it, produce_resume_modal)
             && !is_passive_generated_memory_convert(it, generated_memory_detail)
             && !is_passive_support_skill_card_delete_effect(it, support_picker_preview)
+            && !is_passive_rental_friend_bio(it, items, rental_picker)
             && DESTRUCTIVE_VERBS.iter().any(|v| it.norm_text.contains(v))
     });
     if let (Some(subj), Some(verb)) = (has_destructive_subject, has_destructive_verb) {
@@ -2281,6 +2477,9 @@ fn classify_prepared(
     // 3. Purchase UI outside verified in-produce 相談 with Pポイント.
     if !in_consult {
         for it in items {
+            if is_passive_rental_friend_bio(it, items, rental_picker) {
+                continue;
+            }
             let nt = it.norm_text.as_str();
             if nt.contains("購入確認") || nt == "購入" || nt == "購入する" || nt.contains("を購入")
             {
@@ -2295,6 +2494,9 @@ fn classify_prepared(
         }
         // マニー currency outside 相談
         for it in items {
+            if is_passive_rental_friend_bio(it, items, rental_picker) {
+                continue;
+            }
             let nt = it.norm_text.as_str();
             if nt.contains("マニー") && MONEY_SPEND_CONTEXT.iter().any(|w| joined.contains(w)) {
                 add("premium_shop", "マニー", it.raw, "non-produce currency spending");
@@ -2334,7 +2536,13 @@ fn classify_prepared(
         categories,
         screen_summary,
     };
-    (report, is_home, memory_photo_save, support_picker_preview)
+    (
+        report,
+        is_home,
+        memory_photo_save,
+        support_picker_preview,
+        rental_picker,
+    )
 }
 
 /// Return true when `items` represents the bare Home screen (using the same
@@ -2350,7 +2558,7 @@ pub(crate) fn is_bare_home_scene(items: &[SceneItem]) -> bool {
 /// categories, whether the screen is verified in-produce 相談 (Pポイント), and a short summary.
 pub fn classify_danger(items: &[SceneItem]) -> DangerReport {
     let (norm_items, dialog_indices) = prepare_items(items);
-    let (report, _, _, _) = classify_prepared(&norm_items, &dialog_indices);
+    let (report, _, _, _, _) = classify_prepared(&norm_items, &dialog_indices);
     report
 }
 
@@ -2976,7 +3184,7 @@ fn check_tap_inner(
     transition: Option<(&gk_produce::sim::CustomCatalog, &crate::training_receipt::TrainingDebit)>,
 ) -> GuardDecision {
     let (norm_items, dialog_indices) = prepare_items(items);
-    let (mut report, is_home, memory_photo_save, support_picker_preview) =
+    let (mut report, is_home, memory_photo_save, support_picker_preview, rental_picker) =
         classify_prepared(&norm_items, &dialog_indices);
     let label_norm = norm_guard_text(label);
     let is_schedule_training_tooltip = |it: &NormItem<'_>| {
@@ -3150,6 +3358,9 @@ fn check_tap_inner(
                     );
                 }
                 for &kw in CAUTION_KEYWORDS {
+                    if is_passive_rental_friend_bio(it, &norm_items, rental_picker) {
+                        continue;
+                    }
                     if kw == "削除"
                         && (is_exempt_photo_delete_notice(it, memory_photo_save)
                             || is_passive_support_skill_card_delete_effect(
@@ -3540,7 +3751,7 @@ const REROLL_COST_CUES: &[&str] = &[
 pub fn check_card_reroll_tap(items: &[SceneItem], reason: &str) -> GuardDecision {
     let label = "再抽選";
     let (norm_items, dialog_indices) = prepare_items(items);
-    let (report, _, _, _) = classify_prepared(&norm_items, &dialog_indices);
+    let (report, _, _, _, _) = classify_prepared(&norm_items, &dialog_indices);
     let block = |cat: &str, matched: String, why: String, report: DangerReport| GuardDecision {
         allowed: false,
         decision: "block".to_string(),

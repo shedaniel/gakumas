@@ -4195,3 +4195,183 @@ fn run21_generated_memory_detail_with_text_next_is_safe_while_convert_tap_and_di
     assert!(pri_rep.dangerous);
     assert!(pri_rep.categories.iter().any(|c| c == "destructive_action"));
 }
+
+#[test]
+fn run24_rental_picker_friend_bio_gacha_is_safe_while_tap_and_real_gacha_block() {
+    // Exact inlined fixture from Live Run #24 (`/tmp/run24_agitato_scene.json`, seq=3288):
+    // `rental_picker` scroll 3/10 with friend bio `ガチャ禁ができそうでできない` anchored under `PLv 70`.
+    let run24_rental = vec![
+        SceneItem::with_box("button", "ビジアル上昇+20", [0.4278, 0.1521, 0.5481, 0.074])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "ランダムな名前に「基本」を含 むスキルカードを異なるスキル カードにチェンジ",
+            [0.4278, 0.2354, 0.5481, 0.074],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("button", "素敵なお仕事", [0.0241, 0.2646, 0.3815, 0.0448])
+            .with_state("secondary"),
+        SceneItem::with_box(
+            "button",
+            "スキルカードサポート：ビジュアルレッスン/確率大",
+            [0.0204, 0.3198, 0.9593, 0.0458],
+        )
+        .with_state("secondary"),
+        SceneItem::with_box("button", "フォロ-", [0.7778, 0.4448, 0.1852, 0.0229])
+            .with_state("primary"),
+        SceneItem::with_box("button", "608x×x", [0.0574, 0.4802, 0.3019, 0.0969])
+            .with_state("dim"),
+        SceneItem::with_box("button", "フォロー", [0.7778, 0.5958, 0.1852, 0.025])
+            .with_state("primary"),
+        SceneItem::with_box("button", "60", [0.0574, 0.6333, 0.3019, 0.0969]).with_state("dim"),
+        SceneItem::with_box("icon", "プロデューサー", [0.0574, 0.6885, 0.2685, 0.0979]),
+        SceneItem::with_box("button", "国 編成詳細", [0.0389, 0.8083, 0.2593, 0.0458])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "Lv", [0.6333, 0.8229, 0.1926, 0.0292]).with_state("dim"),
+        SceneItem::with_box("button", "キャンセル", [0.1296, 0.875, 0.3481, 0.0615])
+            .with_state("secondary"),
+        SceneItem::with_box("button", "決定", [0.5222, 0.8771, 0.35, 0.0583])
+            .with_state("primary"),
+        SceneItem::with_box("text", "ボーカル", [0.1963, 0.0198, 0.1315, 0.0271]),
+        SceneItem::with_box("text", "ダンス", [0.4056, 0.0208, 0.0981, 0.025]),
+        SceneItem::with_box("text", "ビジュアル", [0.5778, 0.024, 0.1444, 0.0208]),
+        SceneItem::with_box("text", "体力", [0.8407, 0.0229, 0.0667, 0.0229]),
+        SceneItem::with_box("text", "もうすぐ本番ですね", [0.0315, 0.1219, 0.3111, 0.026]),
+        SceneItem::with_box("text", "獲得", [0.0389, 0.1562, 0.0815, 0.0271]),
+        SceneItem::with_box("text", "1/2", [0.4463, 0.4, 0.1074, 0.0302]),
+        SceneItem::with_box("text", "あち", [0.0519, 0.45, 0.0907, 0.0312]),
+        SceneItem::with_box("text", "プラン不ー致", [0.1593, 0.4771, 0.1981, 0.0312]),
+        SceneItem::with_box("text", "PLv 70", [0.5093, 0.4823, 0.1111, 0.0219]),
+        SceneItem::with_box(
+            "text",
+            "ガチャ禁ができそうでできない",
+            [0.5111, 0.5042, 0.3981, 0.0208],
+        ),
+        SceneItem::with_box("text", "Alsa", [0.0481, 0.601, 0.1056, 0.0354]),
+        SceneItem::with_box("text", "PLV69", [0.5074, 0.6333, 0.1148, 0.025]),
+        SceneItem::with_box("text", "よろしくお願いします！", [0.5111, 0.6573, 0.3093, 0.0208]),
+        SceneItem::with_box("text", "PLV62", [0.5093, 0.7885, 0.113, 0.0219]),
+        SceneItem::with_box("text", "√プラン適正", [0.7444, 0.7812, 0.2056, 0.025]),
+        SceneItem::with_box("tile", "素敵なお仕事", [0.1259, 0.1646, 0.1778, 0.1])
+            .with_tile_class("item"),
+        SceneItem::with_box("tile", "とうちょーのきろく", [0.3648, 0.6615, 0.1167, 0.0667])
+            .with_tile_class("item"),
+        SceneItem::with_box("tile", "ほかほか焼き芋", [0.363, 0.5083, 0.1185, 0.0656])
+            .with_tile_class("card"),
+    ];
+
+    // Positive: verified `rental_picker` with friend bio `ガチャ禁ができそうでできない` is safe.
+    let rep = classify_danger(&run24_rental);
+    assert!(
+        !rep.dangerous,
+        "expected safe on Run #24 rental_picker with friend bio, got {:?}",
+        rep.matches
+    );
+    assert!(check_tap(&run24_rental, "フレンドリスト", "scroll rental list", GuardPolicy::strict()).allowed);
+    assert!(check_tap(&run24_rental, "Alsa", "select friend row", GuardPolicy::strict()).allowed);
+    assert!(check_tap(&run24_rental, "決定", "confirm rental card", GuardPolicy::strict()).allowed);
+
+    // Strictly blocked: tapping the forbidden bio text itself STILL blocks (`gacha`)!
+    let bio_tap = check_tap(
+        &run24_rental,
+        "ガチャ禁ができそうでできない",
+        "must never tap forbidden label",
+        GuardPolicy::strict(),
+    );
+    assert!(!bio_tap.allowed);
+    assert_eq!(bio_tap.decision, "block");
+    assert_eq!(bio_tap.category.as_deref(), Some("gacha"));
+
+    // Positive: friend bio containing shop / destructive keywords on verified `rental_picker`
+    // is also exempted from screen danger & confirm caution, while tapping those labels still blocks.
+    for (bio_text, bad_tap, expected_cat) in [
+        ("ショップ巡りが好き", "ショップ巡りが好き", "premium_shop"),
+        ("メモリー変換したい", "メモリー変換したい", "destructive_action"),
+        ("購入予定あり", "購入予定あり", "premium_shop"),
+    ] {
+        let mut with_bio = run24_rental.clone();
+        for it in &mut with_bio {
+            if it.text == "よろしくお願いします！" {
+                it.text = bio_text.to_string();
+            }
+        }
+        let bio_rep = classify_danger(&with_bio);
+        assert!(
+            !bio_rep.dangerous,
+            "expected safe for friend bio {bio_text:?}, got {:?}",
+            bio_rep.matches
+        );
+        assert!(
+            check_tap(&with_bio, "決定", "confirm rental card", GuardPolicy::strict()).allowed,
+            "expected 決定 allowed for friend bio {bio_text:?}"
+        );
+        let blk = check_tap(&with_bio, bad_tap, "must block forbidden tap", GuardPolicy::strict());
+        assert!(!blk.allowed);
+        assert_eq!(blk.category.as_deref(), Some(expected_cat));
+    }
+
+    // Negative: genuine gacha screen STILL classifies as dangerous (`gacha`).
+    let genuine_gacha = vec![
+        SceneItem::with_box("text", "プラチナガシャ", [0.05, 0.03, 0.35, 0.04]),
+        SceneItem::with_box("button", "10回引く", [0.55, 0.78, 0.35, 0.06]).with_state("primary"),
+        SceneItem::with_box("text", "提供割合", [0.75, 0.12, 0.18, 0.03]),
+    ];
+    let gacha_rep = classify_danger(&genuine_gacha);
+    assert!(gacha_rep.dangerous);
+    assert!(gacha_rep.categories.iter().any(|c| c == "gacha"));
+
+    // Negative: `dialog` containing `ガチャ` over `rental_picker` STILL classifies as dangerous (`gacha`).
+    let mut with_gacha_dialog = run24_rental.clone();
+    with_gacha_dialog.push(SceneItem::with_box(
+        "dialog",
+        "ガチャ確認",
+        [0.04, 0.35, 0.92, 0.50],
+    ));
+    let dlg_rep = classify_danger(&with_gacha_dialog);
+    assert!(dlg_rep.dangerous);
+    assert!(dlg_rep.categories.iter().any(|c| c == "gacha"));
+
+    // Negative: primary or secondary `button` with gacha/purchase label on `rental_picker` STILL blocks.
+    for (btn_text, expected_cat) in [
+        ("10回引く", "gacha"),
+        ("ガシャを引く", "gacha"),
+        ("購入", "premium_shop"),
+    ] {
+        let mut with_btn = run24_rental.clone();
+        with_btn.push(
+            SceneItem::with_box("button", btn_text, [0.51, 0.504, 0.35, 0.04])
+                .with_state("primary"),
+        );
+        let btn_rep = classify_danger(&with_btn);
+        assert!(btn_rep.dangerous, "expected dangerous for button {btn_text:?}");
+        assert!(
+            btn_rep.categories.iter().any(|c| c == expected_cat),
+            "expected {expected_cat} for button {btn_text:?}, got {:?}",
+            btn_rep.categories
+        );
+    }
+
+    // Negative: `text` containing `ガチャ` OUTSIDE a `PLv`-anchored bio slot STILL blocks (`gacha`).
+    let mut non_bio_gacha = run24_rental.clone();
+    non_bio_gacha.push(SceneItem::with_box(
+        "text",
+        "ガチャバナー",
+        [0.05, 0.03, 0.30, 0.03],
+    ));
+    let non_bio_rep = classify_danger(&non_bio_gacha);
+    assert!(non_bio_rep.dangerous);
+    assert!(non_bio_rep.categories.iter().any(|c| c == "gacha"));
+
+    // Negative: screen lacking `rental_picker` anchors (no `PLv` / no bottom controls) STILL blocks (`gacha`).
+    let unanchored = vec![
+        SceneItem::with_box("text", "あち", [0.0519, 0.45, 0.0907, 0.0312]),
+        SceneItem::with_box(
+            "text",
+            "ガチャ禁ができそうでできない",
+            [0.5111, 0.5042, 0.3981, 0.0208],
+        ),
+    ];
+    let unanchored_rep = classify_danger(&unanchored);
+    assert!(unanchored_rep.dangerous);
+    assert!(unanchored_rep.categories.iter().any(|c| c == "gacha"));
+}

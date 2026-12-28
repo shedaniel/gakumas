@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use crate::guard::{DangerReport, SceneItem, classify_danger, is_bare_home_scene};
+use crate::ocr_norm::has_plv_token;
 use gk_produce::master::sequence_matcher_ratio;
 
 use super::catalog::*;
@@ -161,28 +162,6 @@ pub(super) fn infer_setup_wizard_step(items: &[SceneItem], joined: &str) -> (&'s
         return ("2.サポート選択", "step2_support");
     }
     ("1.アイドル選択", "step1_idol")
-}
-
-pub(super) fn has_plv_token(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    if bytes.len() < 4 {
-        return false;
-    }
-    for i in 0..=bytes.len() - 4 {
-        if bytes[i].eq_ignore_ascii_case(&b'p')
-            && bytes[i + 1].eq_ignore_ascii_case(&b'l')
-            && bytes[i + 2].eq_ignore_ascii_case(&b'v')
-        {
-            let mut j = i + 3;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
-            }
-            if j < bytes.len() && bytes[j].is_ascii_digit() {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 pub(super) fn is_memory_picker_header(items: &[SceneItem], joined: &str) -> bool {

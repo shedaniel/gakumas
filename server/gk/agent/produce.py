@@ -43,6 +43,7 @@ from gk.agent.produce_guard import (
     ProduceGuard,
     _report_from_rust,
     card_reroll_allowed,
+    is_forbidden_tap_label,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.stat_filter import StatFilter
@@ -1142,7 +1143,8 @@ def _extract_rental_rows(
         for idx in sorted(grouped):
             cands = sorted(grouped[idx], key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)))
             left_cands = [e for e in cands if e.box[0] < 0.15]
-            tap_el = left_cands[0] if left_cands else cands[0]
+            plv_cands = [e for e in cands if _RENTAL_PLV_RE.search(_clean(e.text))]
+            tap_el = left_cands[0] if left_cands else (plv_cands[0] if plv_cands else cands[0])
             row_els = [
                 e for e in v.elements
                 if y_min <= e.centre[1] <= 0.79 and _row_idx(e.centre[1]) == idx
@@ -1298,6 +1300,8 @@ def _plan_rental_picker(
         ):
             return False
         if any(bad in ct for bad in _RENTAL_PICKER_BAD_SUBSTRINGS):
+            return False
+        if is_forbidden_tap_label(e.text):
             return False
         return True
 

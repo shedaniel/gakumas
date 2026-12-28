@@ -272,6 +272,12 @@ def check_tap(
     return _audit_decision(raw, label_raw, reason_str, ts, audit_log)
 
 
+def is_forbidden_tap_label(label: str) -> bool:
+    """Return True when `label` alone violates Rust `guard::check_tap`'s forbidden-label veto."""
+    raw = _rust.load().guard_check_tap([], str(label or ""), "label_check", False, False)
+    return not bool(raw["allowed"])
+
+
 def _audit_decision(raw, label_raw, reason_str, ts, audit_log):
     report = _report_from_rust(raw["report"])
     decision = str(raw["decision"])

@@ -621,3 +621,45 @@ def test_run23_step16_fresh_explicit_idol_hydrates_rental_target_and_matches(tmp
     assert st.setup_rental_actual is not None
     assert st.setup_rental_actual["id"] == "s_card-3-0093"
     assert st.terminal_setup["rental_support"]["id"] == "s_card-3-0093"
+
+
+def test_rental_picker_never_taps_forbidden_bio_and_prefers_plv_when_name_missing(tmp_path: Path):
+    """Friend row with forbidden bio (`ガチャ禁ができそうでできない`) and missing/forbidden name
+    must tap `PLv` (never the bio) and pass `ProduceGuard.check_tap` cleanly."""
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+    st = _make_state(tmp_path)
+
+    # Row 0 has no left-column text friend name (e.g. OCR'd as icon) and a forbidden bio right below `PLv 70`.
+    # Row 1 has a forbidden friend name (`ガチャ勢`) and a normal `PLV 69`.
+    els: list[El] = [
+        _el("text", "ボーカル", 0.1963, 0.0198, 0.1315, 0.0271),
+        _el("text", "ダンス", 0.4056, 0.0208, 0.0981, 0.025),
+        _el("text", "ビジュアル", 0.5778, 0.024, 0.1444, 0.0208),
+        _el("text", "体力", 0.8407, 0.0229, 0.0667, 0.0229),
+        _el("text", "もうすぐ本番ですね", 0.0315, 0.1219, 0.3111, 0.026),
+        _el("text", "獲得", 0.0389, 0.1562, 0.0815, 0.0271),
+        _el("tile", "素敵なお仕事", 0.1259, 0.1646, 0.1778, 0.1, tile_class="item"),
+        _el("button", "素敵なお仕事", 0.0241, 0.2646, 0.3815, 0.0448, state="secondary"),
+        _el("button", "スキルカードサポート：ビジュアルレッスン/確率大", 0.0204, 0.3198, 0.9593, 0.0458, state="secondary"),
+        _el("text", "1/2", 0.4463, 0.4, 0.1074, 0.0302),
+        # Row 0: missing text name (icon only), matching reward tile, `PLv 70` + forbidden bio.
+        _el("icon", "あち", 0.0519, 0.45, 0.0907, 0.0312),
+        _el("button", "フォロー", 0.7778, 0.4448, 0.1852, 0.0229, state="primary"),
+        _el("text", "PLv 70", 0.5093, 0.4823, 0.1111, 0.0219),
+        _el("text", "ガチャ禁ができそうでできない", 0.5111, 0.5042, 0.3981, 0.0208),
+        _el("tile", "夢を叶えるために", 0.363, 0.5083, 0.1185, 0.0656, tile_class="item"),
+        # Bottom controls
+        _el("text", "√プラン適正", 0.7444, 0.7812, 0.2056, 0.025),
+        _el("button", "国 編成詳細", 0.0389, 0.8083, 0.2593, 0.0458, state="secondary"),
+        _el("button", "キャンセル", 0.1296, 0.875, 0.3481, 0.0615, state="secondary"),
+        _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+    ]
+    v = View(els, 10.0)
+    rep = produce.scout_scene(v, state=st, guard=guard)
+    assert rep["screen"] == "setup_wizard"
+    assert rep["parsed"]["step"] == "rental_picker"
+    assert rep["recommendation"]["action"] == "select_rental_card"
+    assert rep["planned_tap"]["label"] == "PLv 70"
+    assert "ガチャ" not in rep["planned_tap"]["label"]
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
