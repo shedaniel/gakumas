@@ -713,3 +713,178 @@ def test_w18_run15_alias_custom_unresolved_and_merged_log_row(monkeypatch, tmp_p
         ],
     })
     assert final_retry._log_elements(non_log_view) == []
+
+
+def test_run21_w18_pre_row0_resume_exam_ranking_recovery(monkeypatch, tmp_path):
+    """Isolated replay of Run #21 (20261228-143019 resuming 20261228-141212 on Turn 1 after
+    初星黒酢 pile-picker crash before row 0): recovers verified Turn-1 opening deck/drinks/stamina
+    for final_retry on exam_ranking, and fails closed on incomplete scans or tampered deltas."""
+    import asyncio
+    import copy
+    import hashlib
+    import shutil
+    import time
+    from pathlib import Path
+    from gk.agent.produce_guard import ProduceGuard
+    from test_final_retry import Fresh
+
+    live_root = CONFIG.data
+    source = "20261228-143019-初-legend-葛城リーリヤ_Agitato_"
+    parent = "20261228-141212-初-legend-葛城リーリヤ_Agitato_"
+    trace_name = "葛城リーリヤ【Agitato】-produce-final-1798467316.jsonl"
+    cfg_name = trace_name.removesuffix(".jsonl") + ".config.json"
+
+    if not (live_root / "produce/runs" / f"{source}.json").exists():
+        pytest.skip("local Run #21 W18 run absent")
+
+    # Copy Run #21 lineage + evidence + battle trace/config into isolated tmp_path.
+    cur_id = source
+    seen_ids = set()
+    while cur_id and cur_id not in seen_ids:
+        seen_ids.add(cur_id)
+        src_run = live_root / "produce/runs" / f"{cur_id}.json"
+        if not src_run.exists():
+            break
+        dst_run = tmp_path / "produce/runs" / f"{cur_id}.json"
+        dst_run.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_run, dst_run)
+        cur_id = json.loads(src_run.read_text()).get("campaign_parent")
+
+    for rel in (
+        f"produce/evidence/{parent}/events.jsonl",
+        f"produce/evidence/{source}/events.jsonl",
+        f"road/traces/{trace_name}",
+        f"road/traces/{cfg_name}",
+    ):
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(live_root / rel, dst)
+
+    saved = json.loads((tmp_path / "produce/runs" / f"{source}.json").read_text())
+    assert saved["history"][-1]["recommendation"] == {
+        "action": "stop_final_retry", "reason": "incomplete opening deck scan",
+    }
+
+    saved_scene_path = Path("/tmp/run21_agitato_w18final_scene.json")
+    if saved_scene_path.exists():
+        base_payload = json.loads(saved_scene_path.read_text())["payload"]
+    else:
+        base_payload = {
+            "ms": 351, "size": [540, 960], "misses": 16,
+            "elements": [
+                {"kind": "button", "box": [0.037, 0.4302, 0.2074, 0.1042], "text": "3rd", "score": 0.957, "state": "dim"},
+                {"kind": "button", "box": [0.2444, 0.4302, 0.4259, 0.1042], "text": "葛城リーリヤ 173,116Pt", "score": 0.999, "state": "dim"},
+                {"kind": "button", "box": [0.6704, 0.4302, 0.2926, 0.1042], "text": "ログ", "score": 0.995, "state": "dim"},
+                {"kind": "button", "box": [0.037, 0.5427, 0.9259, 0.1042], "text": "篠澤広 th 137,479pt", "score": 1.0, "state": "dim"},
+                {"kind": "button", "box": [0.037, 0.7677, 0.9407, 0.0656], "text": "赤羽カオリ", "score": 0.99, "state": "dim"},
+                {"kind": "button", "box": [0.0278, 0.8615, 0.2556, 0.0448], "text": "再挑戦", "score": 0.925, "state": "secondary"},
+                {"kind": "button", "box": [0.3259, 0.8562, 0.3519, 0.0583], "text": "次", "score": 1.0, "state": "primary"},
+                {"kind": "text", "box": [0.037, 0.2271, 0.1556, 0.0688], "text": "1st", "score": 0.99},
+                {"kind": "text", "box": [0.2944, 0.2229, 0.1722, 0.0333], "text": "紫雲 清夏", "score": 0.945},
+                {"kind": "text", "box": [0.2963, 0.2635, 0.1963, 0.025], "text": "397,784Pt", "score": 0.986},
+                {"kind": "text", "box": [0.2963, 0.3375, 0.1704, 0.0292], "text": "有村麻央", "score": 1.0},
+                {"kind": "text", "box": [0.0981, 0.3667, 0.087, 0.026], "text": "nd", "score": 0.993},
+                {"kind": "text", "box": [0.2963, 0.376, 0.1944, 0.025], "text": "261,024Pt", "score": 0.984},
+                {"kind": "text", "box": [0.0426, 0.6781, 0.1481, 0.0594], "text": "5th", "score": 0.974},
+                {"kind": "text", "box": [0.2944, 0.6719, 0.2074, 0.0344], "text": "春野 しおり", "score": 0.946},
+                {"kind": "text", "box": [0.2963, 0.7135, 0.1944, 0.024], "text": "123,933Pt", "score": 0.954},
+                {"kind": "text", "box": [0.0278, 0.8375, 0.1259, 0.026], "text": "あと3回", "score": 0.993},
+            ],
+        }
+
+    def ranking_scene(free_badge=False):
+        payload = copy.deepcopy(base_payload)
+        payload["ts"] = time.time()
+        if free_badge:
+            payload["elements"] = [e for e in payload["elements"] if e.get("text") != "あと3回"]
+            payload["elements"].append({
+                "kind": "text", "box": [0.0278, 0.8375, 0.2278, 0.026],
+                "text": final_retry.FREE, "score": 0.999,
+            })
+        return produce._as_view(payload)
+
+    claim_unused = tmp_path / "unused-claim.json"
+    monkeypatch.setattr(final_retry, "_claim_path", lambda *_: claim_unused)
+    guard = ProduceGuard()
+
+    # 1) Positive recovery on the actual Run #21 ranking scene (あと3回, no free badge):
+    #    recovers verified opening (stamina 45, 3 drinks incl. 初星黒酢, 30/30 deck, restriction None).
+    state = produce.ProduceState.from_dict(saved)
+    state.campaign_parent = source
+    first = ranking_scene(free_badge=False)
+    run = Fresh([ranking_scene(free_badge=False), ranking_scene(free_badge=False)])
+    later = asyncio.run(review_resume.recover(run, tmp_path, state, source, first, guard))
+    ctx = state.retry_context
+    assert ctx is not None and ctx.get("restriction") is None
+    assert ctx.get("keep_only") is True
+    assert ctx["config"]["stamina"] == 45
+    assert ctx["config"]["drinks"] == ["初星黒酢", "アイスコーヒ一", "ブーストエキス"]
+    assert len(ctx["config"]["deck"]) == 30
+    assert ctx["config"]["deck_read"]["opening"] is True
+
+    # With a positive forecast on unmodalized あと3回, review evaluates cleanly (no incomplete deck stop)
+    # and holds on unverified payment rather than tapping paid 再挑戦.
+    positive_dec = {
+        "retry": True, "reason": "retry: mean gain +2874.2", "semantics": "last",
+        "delta": 2874.25, "lower_gain": 2219.69, "midterm_included": True,
+        "current_evaluation": 15452, "score_is_bound": False,
+        "scenarios": [{"ss_plus_probability": 0.67, "sss_probability": 0.21, "worse_probability": 0.0}],
+    }
+    monkeypatch.setattr(final_retry, "_evaluate", lambda c, o: positive_dec)
+    report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    asyncio.run(final_retry.review(run, tmp_path, state, guard, later, report))
+    assert report["recommendation"]["action"] == "stop_final_retry"
+    assert report["recommendation"]["reason"] == "unverified retry button or payment"
+    assert report["retry_review"]["forecast"]["retry"] is True
+    assert not claim_unused.exists()
+
+    # 2) Same Run #21 recovery with a verified free daily retry badge plans retry_final cleanly.
+    st_free = produce.ProduceState.from_dict(saved)
+    st_free.campaign_parent = source
+    run_free = Fresh([ranking_scene(free_badge=True), ranking_scene(free_badge=True)])
+    later_free = asyncio.run(
+        review_resume.recover(run_free, tmp_path, st_free, source, ranking_scene(free_badge=True), guard)
+    )
+    assert st_free.retry_context is not None and not st_free.retry_context.get("keep_only")
+    report_free = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    asyncio.run(final_retry.review(run_free, tmp_path, st_free, guard, later_free, report_free))
+    assert report_free["recommendation"]["action"] == "retry_final"
+    assert report_free["planned_tap"]["label"] == "再挑戦"
+
+    # 3) Negative fail-closed cases:
+    # 3a) Genuinely incomplete opening deck scan (complete=False) fails closed.
+    cfg_path = tmp_path / "road/traces" / cfg_name
+    orig_cfg_bytes = cfg_path.read_bytes()
+    bad_cfg = json.loads(orig_cfg_bytes)
+    bad_cfg["deck_read"]["complete"] = False
+    bad_cfg_bytes = json.dumps(bad_cfg, ensure_ascii=False).encode()
+    cfg_path.write_bytes(bad_cfg_bytes)
+    child_ev_path = tmp_path / f"produce/evidence/{source}/events.jsonl"
+    orig_child_ev = child_ev_path.read_text()
+    updated_ev = []
+    for line in orig_child_ev.splitlines():
+        row = json.loads(line)
+        if row.get("event") == "trace_digest" and row.get("file") == cfg_name:
+            row["sha256"] = hashlib.sha256(bad_cfg_bytes).hexdigest()
+            row["bytes"] = len(bad_cfg_bytes)
+        updated_ev.append(json.dumps(row, ensure_ascii=False))
+    child_ev_path.write_text("\n".join(updated_ev) + "\n")
+    with pytest.raises(ValueError, match="unverified initial inventory"):
+        review_resume.archived_review(tmp_path, produce.ProduceState.from_dict(saved), saved, allow_failed=True)
+    # Restore valid config/digest.
+    cfg_path.write_bytes(orig_cfg_bytes)
+    child_ev_path.write_text(orig_child_ev)
+
+    # 3b) Missing guard_audit drink confirmation in parent fails closed.
+    parent_path = tmp_path / "produce/runs" / f"{parent}.json"
+    orig_parent = json.loads(parent_path.read_text())
+    no_audit_parent = dict(orig_parent, guard_audit=[])
+    parent_path.write_text(json.dumps(no_audit_parent, ensure_ascii=False))
+    with pytest.raises(ValueError, match="unverified initial hand"):
+        review_resume.archived_review(tmp_path, produce.ProduceState.from_dict(saved), saved, allow_failed=True)
+
+    # 3c) Stamina delta mismatch fails closed.
+    bad_hp_parent = dict(orig_parent, stamina=orig_parent["stamina"] - 1)
+    parent_path.write_text(json.dumps(bad_hp_parent, ensure_ascii=False))
+    with pytest.raises(ValueError, match="unverified initial hand"):
+        review_resume.archived_review(tmp_path, produce.ProduceState.from_dict(saved), saved, allow_failed=True)

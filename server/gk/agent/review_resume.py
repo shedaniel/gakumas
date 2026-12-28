@@ -397,6 +397,98 @@ def _resolve_upgraded_customs(cfg, state, saved):
     return compiler.compile_stage(rebuilt)
 
 
+def _recover_pre_row0_turn1_opening(before, saved, current, rows, parent_events, child_events):
+    """Recover a verified Turn-1 opening config when `resume_exam` resumed before row 0.
+
+    Strictly fail-closed: requires a complete Turn-1 `piles` scan whose base multiset
+    matches `before["deck"]`, corroborated pre-resume and post-resume Turn-1 HUD captures,
+    and either zero drinks spent or a single parsed, non-deck-mutating hand-pick drink
+    whose stamina cost and guard audit match the `before -> current` delta.
+    """
+    from collections import Counter
+    import copy
+    from gk.exam import resolve, sim
+    from gk.exam.effects import CardMod, Consume, Draw, Heal, If, LoseStamina, Zone
+
+    plays = [row for row in rows[:-1] if row.get("kind") != "resume"]
+    turns = current.get("turns") or ()
+    read = current.get("deck_read")
+    if (not plays or not turns or current.get("from_turn") != 1
+            or plays[0].get("turn") != 1 or plays[0].get("turns_left") != len(turns)
+            or plays[0].get("hand_partial")
+            or (plays[0].get("hud") or {}).get("score") != 0
+            or (plays[0].get("hud") or {}).get("hp") != current.get("stamina")
+            or not saved["started_at"] <= float(current.get("saved") or 0) <= plays[0]["t"] <= saved["updated_at"]):
+        raise ValueError("unverified initial hand")
+    first_drink = next((p for p in plays if "drink_slots" in p), None)
+    if first_drink is not None and first_drink["drink_slots"] != current.get("drinks"):
+        raise ValueError("unverified initial hand")
+    before_deck = before.get("deck") or []
+    cur_deck = current.get("deck") or []
+    hand = plays[0].get("hand") or []
+    if (not isinstance(read, dict) or read.get("source") != "piles"
+            or read.get("turn_at_scan") != 1 or read.get("complete") is not True
+            or (read.get("counts") or {}).get("手札") != len(hand)
+            or read.get("tab_count") != len(cur_deck) or read.get("observed_count") != len(cur_deck)
+            or len(cur_deck) != len(before_deck)
+            or Counter(c.removesuffix("+") for c in cur_deck) != Counter(c.removesuffix("+") for c in before_deck)):
+        raise ValueError("unverified initial inventory")
+
+    before_drinks = list(before.get("drinks") or [])
+    cur_drinks = list(current.get("drinks") or [])
+    spent = Counter(before_drinks) - Counter(cur_drinks)
+    added = Counter(cur_drinks) - Counter(before_drinks)
+    if added or sum(spent.values()) not in (0, 1):
+        raise ValueError("unverified initial hand")
+    if not spent:
+        if before.get("stamina") != current.get("stamina"):
+            raise ValueError("unverified initial hand")
+        pick_n = 0
+    else:
+        used_drink = next(iter(spent))
+        drink_obj = sim.load_drinks().get(resolve.rules_canonical("drink", used_drink) or used_drink)
+        if not drink_obj or not drink_obj.parsed or drink_obj.unknown:
+            raise ValueError("unverified initial hand")
+        hand_picks = [e for e in drink_obj.effects if isinstance(e, Zone) and e.op == "hand_pick"]
+        if (len(hand_picks) != 1
+                or any(isinstance(e, Zone) and e.op != "hand_pick" for e in drink_obj.effects)
+                or any(isinstance(e, (Draw, Heal, LoseStamina, CardMod, If))
+                       for e in drink_obj.effects)):
+            raise ValueError("unverified initial hand")
+        hp_cost = sum(e.amount for e in drink_obj.effects if isinstance(e, Consume) and e.res == "stamina")
+        if int(before.get("stamina") or 0) - int(current.get("stamina") or 0) != hp_cost:
+            raise ValueError("unverified initial hand")
+        if not any(a.get("decision") == "allow" and used_drink in (a.get("reason") or "")
+                   for a in (before.get("guard_audit") or ())):
+            raise ValueError("unverified initial hand")
+        pick_n = int(hand_picks[0].n)
+
+    hand_bases = Counter(c.removesuffix("+") for c in hand)
+    parent_huds = {
+        r["captured"] for r in parent_events
+        if r.get("event") == "hud" and r["captured"] <= before["updated_at"]
+        and (h := r.get("hud") or {}).get("turns_left") == len(turns)
+        and h.get("score") == 0 and h.get("hp") == before.get("stamina") and not h.get("select")
+        and len(h.get("hand") or ()) + pick_n == len(hand)
+        and not (Counter(c.removesuffix("+") for c in (h.get("hand") or ())) - hand_bases)
+    }
+    child_huds = {
+        r["captured"] for r in child_events
+        if r.get("event") == "hud" and r["captured"] < plays[0]["t"]
+        and (h := r.get("hud") or {}).get("turns_left") == len(turns)
+        and h.get("score") == 0 and h.get("hp") == current.get("stamina") and not h.get("select")
+        and Counter(c.removesuffix("+") for c in (h.get("hand") or ())) == hand_bases
+    }
+    if len(parent_huds) < 2 or len(child_huds) < 2:
+        raise ValueError("unverified initial hand")
+
+    cfg = copy.deepcopy(current)
+    cfg["stamina"] = before["stamina"]
+    cfg["drinks"] = before_drinks
+    cfg["deck_read"] = dict(read, opening=True)
+    return cfg, plays, child_events
+
+
 def archived_review(root, state, saved, *, allow_failed=False):
     from collections import Counter
 
@@ -407,6 +499,7 @@ def archived_review(root, state, saved, *, allow_failed=False):
             or saved["last_battle_spec"]["kind"] != "final" or saved["week"] != state.total_weeks
             or saved["history"][-1].get("planned_tap") or retry._claim_path(root, state.campaign_origin).exists()):
         raise ValueError("not a linked unspent final")
+    pre_row0_resume = False
     if resume_exam:
         if not parent or parent != resume_exam:
             raise ValueError("not a linked unspent final")
@@ -417,12 +510,21 @@ def archived_review(root, state, saved, *, allow_failed=False):
         current, rows, child_events = _final_archive(root, source)
         child_jsonl = [row for row in _final_trace_digests(child_events).values() if row["file"].endswith(".jsonl")]
         with (root / "produce/evidence" / parent / "events.jsonl").open() as log:
-            parent_digests = _final_trace_digests(map(json.loads, log))
+            parent_events = list(map(json.loads, log))
+        parent_digests = _final_trace_digests(parent_events)
         if len(child_jsonl) == 1 and child_jsonl[0]["file"] in parent_digests:
             cfg, plays, events = _final_archive(root, parent, appended=child_jsonl[0])
             if not plays or len(rows) < 2 or rows[:len(plays)] != plays:
                 raise ValueError("changed final trace")
             combined = [row for row in rows[:-1] if row.get("kind") != "resume"]
+        elif (not parent_digests and len(rows) >= 3
+              and rows[0].get("kind") == "resume" and rows[0].get("turn") == 1
+              and rows[0].get("replayed") == 0):
+            cfg, plays, events = _recover_pre_row0_turn1_opening(
+                before, saved, current, rows, parent_events, child_events,
+            )
+            combined = plays
+            pre_row0_resume = True
         else:
             cfg, plays, events = _final_archive(root, parent)
             combined = [row for row in (plays + rows[:-1]) if row.get("kind") != "resume"]
@@ -460,7 +562,8 @@ def archived_review(root, state, saved, *, allow_failed=False):
     read = cfg["deck_read"]
     hand = plays[0]["hand"]
     first_drink = next((p for p in combined if "drink_slots" in p), None)
-    if (not read["opening"] or read["source"] != "piles" or read["counts"]["手札"] != len(hand)
+    if not pre_row0_resume and (
+            not read["opening"] or read["source"] != "piles" or read["counts"]["手札"] != len(hand)
             or plays[0]["turn"] != 1 or plays[0]["hand_partial"]
             or (first_drink is not None and first_drink["drink_slots"] != cfg["drinks"])
             or plays[0]["hud"]["hp"] != cfg["stamina"] or not before["started_at"] <= cfg["saved"] <= plays[0]["t"] <= before["updated_at"]

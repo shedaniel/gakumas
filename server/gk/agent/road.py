@@ -3349,7 +3349,8 @@ def trace(r: Run, row: dict) -> None:
     if not (root / name).is_file():  # the battle's first row
         if getattr(r, "road_memset", None):  # the set road-clear formed (memform)
             row = {**row, "memset": r.road_memset}
-        _save_trace_config(r, root / name)
+        if not traces.snapshot_path(root / name).is_file():
+            _save_trace_config(r, root / name)
     with open(root / name, "a") as f:
         f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
     recorder = _battle_recorder(r)

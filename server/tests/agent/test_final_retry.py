@@ -405,6 +405,117 @@ def test_linked_final_recovers_only_a_completely_verified_hidden_prefix():
     assert not retry.linked_opening(data,state,trace.name,current,modified)
 
 
+def test_road_trace_preserves_existing_opening_config_on_resume(tmp_path):
+    """When a battle crashes on Turn 1 before writing row 0, <trace>.config.json already holds
+    the authentic Turn-1 opening config. A resumed battle's first `trace()` call must NOT clobber it."""
+    from types import SimpleNamespace
+    from gk.agent import road
+    from gk.exam import traces
+
+    trace_name = "test-produce-final-1798467316.jsonl"
+    traces_dir = tmp_path / "road/traces"
+    traces_dir.mkdir(parents=True)
+    trace_path = traces_dir / trace_name
+    cfg_path = traces.snapshot_path(trace_path)
+    original_cfg = {"from_turn": 1, "stamina": 45, "drinks": ["初星黒酢", "ブーストエキス"],
+                    "deck_read": {"opening": True, "complete": True}}
+    cfg_path.write_text(json.dumps(original_cfg, ensure_ascii=False))
+
+    resumed_cfg = {"from_turn": 1, "stamina": 43, "drinks": ["ブーストエキス"],
+                   "deck_read": {"opening": False, "complete": True}}
+    r = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+        args={"idol": "test"},
+        road_trace=trace_name,
+        road_saved=resumed_cfg,
+        road_memset=None,
+    )
+    road.trace(r, {"kind": "resume", "t": 1798468300.0, "turn": 1, "turns_left": 12, "replayed": 0})
+    assert trace_path.is_file()
+    assert json.loads(cfg_path.read_text()) == original_cfg
+
+
+def test_linked_opening_turn1_pre_row0_resume(tmp_path):
+    """linked_opening recovers the parent's Turn-1 opening config when the parent crashed before
+    row 0 and the child resumed on Turn 1 with a resume mark before row 0, and fails closed otherwise."""
+    from gk.exam import traces
+
+    origin = "20261228-110403-初-legend-葛城リーリヤ_Agitato_"
+    parent_id = "20261228-141212-初-legend-葛城リーリヤ_Agitato_"
+    child_id = "20261228-143019-初-legend-葛城リーリヤ_Agitato_"
+    idol = "葛城リーリヤ【Agitato】"
+    trace_name = f"{idol}-produce-final-1798467316.jsonl"
+    turns = ["vi", "da", "vi", "vo", "vi", "vi", "vo", "da", "da", "vo", "da", "vi"]
+    mults = {"vo": 12.23, "da": 15.65, "vi": 19.85}
+    deck = [f"card_{i}" for i in range(6)]
+
+    opening_cfg = {
+        "stage_key": "produce-final",
+        "idol": idol,
+        "from_turn": 1,
+        "saved": 1798467316.0,
+        "stamina": 45,
+        "drinks": ["初星黒酢", "ブーストエキス"],
+        "deck": deck,
+        "mults": mults,
+        "turns": turns,
+        "challenge": None,
+        "custom_instances": {},
+        "deck_read": {
+            "opening": True, "complete": True, "source": "piles", "turn_at_scan": 1,
+            "tab_count": len(deck), "observed_count": len(deck),
+        },
+    }
+    current_cfg = dict(opening_cfg, saved=1798468296.0, stamina=43, drinks=["ブーストエキス"],
+                       deck_read=dict(opening_cfg["deck_read"], opening=False))
+
+    runs_path = tmp_path / "produce/runs"
+    runs_path.mkdir(parents=True)
+    parent_run = {
+        "run_id": parent_id, "campaign_origin": origin, "campaign_parent": None,
+        "campaign_sources": [], "idol": idol, "dry_run": False, "status": "failed",
+        "started_at": 1798467132.0, "updated_at": 1798467335.0,
+        "stamina": 45, "drinks": ["初星黒酢", "ブーストエキス"], "deck": deck,
+        "last_battle_spec": {"kind": "final"},
+        "history": [{"screen": "lesson_or_exam"}],
+    }
+    (runs_path / f"{parent_id}.json").write_text(json.dumps(parent_run, ensure_ascii=False))
+
+    traces_dir = tmp_path / "road/traces"
+    traces_dir.mkdir(parents=True)
+    trace_path = traces_dir / trace_name
+    traces.snapshot_path(trace_path).write_text(json.dumps(opening_cfg, ensure_ascii=False))
+    trace_rows = [
+        {"kind": "resume", "t": 1798468300.0, "turn": 1, "turns_left": 12, "replayed": 0},
+        {"t": 1798468320.0, "turn": 1, "turns_left": 12, "type": "vi", "mult": 1985,
+         "hud": {"hp": 43, "score": 0}, "play": "SKIP"},
+    ]
+    trace_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in trace_rows) + "\n")
+
+    state = produce.ProduceState(
+        run_id=child_id, idol=idol, started_at=1798468219.0,
+        campaign_origin=origin, campaign_parent=parent_id, campaign_sources=[parent_id],
+    )
+    scope = (origin, (parent_id,))
+    recovered = retry.linked_opening(tmp_path, state, trace_name, current_cfg, scope)
+    assert recovered is not None
+    entry, started = recovered
+    assert entry["stamina"] == 45
+    assert entry["drinks"] == ["初星黒酢", "ブーストエキス"]
+    assert entry["deck_read"]["opening"] is True
+    assert started == parent_run["started_at"]
+
+    # Fail closed if the Turn-1 resume mark is absent.
+    trace_path.write_text(json.dumps(trace_rows[1], ensure_ascii=False) + "\n")
+    assert retry.linked_opening(tmp_path, state, trace_name, current_cfg, scope) is None
+
+    # Fail closed if the opening deck scan itself was incomplete.
+    trace_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in trace_rows) + "\n")
+    bad_opening = dict(opening_cfg, deck_read=dict(opening_cfg["deck_read"], complete=False))
+    traces.snapshot_path(trace_path).write_text(json.dumps(bad_opening, ensure_ascii=False))
+    assert retry.linked_opening(tmp_path, state, trace_name, current_cfg, scope) is None
+
+
 def _archived_ranking(seq):
     from gk.agent import shop_resume
     from gk.config import CONFIG

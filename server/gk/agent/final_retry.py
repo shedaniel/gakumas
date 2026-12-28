@@ -836,8 +836,8 @@ def linked_opening(data, state, trace, current, scope):
                             for k, r in state.custom_receipts.items()}
         if len(records) != len(custom_inst) or records != expected_records:
             return None
-        rows,_=traces.read_file(path)
-        if (not rows or rows[0]["turn"]!=1 or not saved<=rows[0]["t"]
+        rows, marks = traces.read_file(path)
+        if (not rows or rows[0]["turn"] != 1 or not saved <= rows[0]["t"]
                 or not _verified_final_schedule(opening, current, rows)):
             return None
         for index in reversed(range(len(scope[1]))):
@@ -851,11 +851,23 @@ def linked_opening(data, state, trace, current, scope):
                     or row["campaign_parent"] != (scope[1][index-1] if index else None)
                     or row["last_battle_spec"]["kind"]!="final" or row["history"][-1]["screen"]!="lesson_or_exam"):
                 return None
-            if row["started_at"] <= saved <= rows[0]["t"] <= row["updated_at"]:
-                if (row["stamina"] != opening["stamina"] or row["drinks"]!=opening["drinks"]
-                        or len(row["deck"])!=len(opening["deck"])):
-                    return None
-                return opening, row["started_at"]
+            if row["started_at"] <= saved <= row["updated_at"]:
+                row0_in_parent = rows[0]["t"] <= row["updated_at"]
+                row0_in_resumed_t1 = (
+                    not row0_in_parent
+                    and any(
+                        m.get("kind") == "resume" and m.get("turn") == 1
+                        and saved <= m["t"] <= rows[0]["t"]
+                        for m in marks
+                    )
+                    and state.started_at <= rows[0]["t"]
+                )
+                if row0_in_parent or row0_in_resumed_t1:
+                    if (row["stamina"] != opening["stamina"] or row["drinks"] != opening["drinks"]
+                            or len(row["deck"]) != len(opening["deck"])):
+                        return None
+                    return opening, row["started_at"]
+                return None
             if row["started_at"]<=saved:
                 return None
     except (KeyError,ValueError,TypeError,OSError,IndexError):
