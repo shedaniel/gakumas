@@ -20699,3 +20699,124 @@ def test_wave58n_produce_play_step4_challenge_panel_settles_and_fails_closed(tmp
     out_stop = asyncio.run(produce.produce_play(r_stop))
     assert out_stop == "stopped safely on step4_confirm: Challenge P-item panel not found on 開始確認"
     assert r_stop.taps == []
+
+
+def test_wave62e_run23_icon_prefixed_change_pick_and_dimmed_speaker_transition(tmp_path: Path):
+    """Wave 62E (Run #23 W2 Step 114–117):
+    1. Exact inlined Run #23 `二 チェンジ` scene classifies as `change_pick`, parses all 11 tiles
+       (10 selectable + `眠気` trouble), plans a legal tap, and passes `ProduceGuard.check_tap`.
+    2. A lone dimmed wide speaker nameplate (`あさり先生`) during the post-`眠気` / pre-`チェンジ`
+       transition is filtered from `parse_event_screen().choices`, demotes control-less frames to
+       `unknown` (`in_produce_transition`) so `produce_play` waits >4 frames instead of aborting,
+       and taps `早送り` when dialogue controls are present.
+    3. Fail-closed negatives: genuine 2–3 choice menus (including all-dimmed 3-choice menus),
+       active (`secondary`) buttons, delta/effect buttons, and chevron-marked buttons are never
+       stripped or misclassified.
+    """
+    def _run23_change_pick_view(ts: float) -> View:
+        return _view(
+            _el("button", "二 チェンジ", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+            _el("button", "チェンジ", 0.3222, 0.875, 0.3556, 0.0625, state="dim"),
+            _el("text", "スキルカードが選択されていません", 0.2333, 0.1771, 0.5352, 0.0208),
+            _el("text", "ンがしかて", 0.1037, 0.7646, 0.5278, 0.024),
+            _el("text", "大丈夫そでね", 0.1037, 0.7937, 0.3111, 0.024),
+            _el("badge", "", 0.4407, 0.576, 0.0204, 0.0115),
+            _el("tile", "無自覚チャーム", 0.3167, 0.5406, 0.1648, 0.0927),
+            _el("tile", "エキサイト", 0.7222, 0.3115, 0.1667, 0.0938),
+            _el("tile", "眠気", 0.5204, 0.5396, 0.1667, 0.0938),
+            _el("tile", "ステップの基本", 0.3167, 0.3104, 0.1648, 0.0927),
+            _el("tile", "視線の基本", 0.3167, 0.426, 0.1667, 0.0927),
+            _el("tile", "思考の基本", 0.5204, 0.425, 0.1648, 0.0927),
+            _el("tile", "シュプレヒコール", 0.113, 0.426, 0.1648, 0.0927),
+            _el("tile", "ステップの基本", 0.5204, 0.3104, 0.1667, 0.0927),
+            _el("tile", "スポットライト", 0.113, 0.5396, 0.1648, 0.0927),
+            _el("tile", "ステージングの基本", 0.113, 0.3115, 0.1648, 0.0927),
+            _el("tile", "タイミングの基本", 0.7241, 0.426, 0.1667, 0.0927),
+            ts=ts,
+        )
+
+    def _dim_speaker_transition(ts: float) -> View:
+        return _view(
+            _el("button", "あさり先生", 0.06, 0.70, 0.88, 0.14, state="dim"),
+            _el("text", "ンがしかて", 0.1037, 0.7646, 0.5278, 0.024),
+            _el("text", "大丈夫そでね", 0.1037, 0.7937, 0.3111, 0.024),
+            ts=ts,
+        )
+
+    # 1. Positive: Run #23 `二 チェンジ` scene classifies as `change_pick`, plans a tap, and passes guard.
+    v_chg = _run23_change_pick_view(1798482488.25)
+    info_chg = produce.inspect_produce_screen(v_chg)
+    assert info_chg.kind == "change_pick"
+    dp = produce.parse_change_pick(v_chg)
+    assert len(dp.candidates) == 11
+    assert len(dp.selectable_candidates) == 10
+    assert dp.trouble_candidates == ["眠気"]
+    guard = produce.ProduceGuard()
+    st = produce.ProduceState(run_id="wave62e-run23", week=2, plan="センス")
+    rep_chg = produce.scout_scene(v_chg, st, guard=guard)
+    assert rep_chg["screen"] == "change_pick"
+    assert rep_chg["planned_tap"] is not None
+    tap_el = produce._el_for_planned_tap(v_chg, rep_chg["planned_tap"])
+    assert guard.check_tap(v_chg, tap_el, rep_chg["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Positive: dimmed wide speaker nameplate without controls demotes to `unknown` (`in_produce_transition`).
+    v_dim = _dim_speaker_transition(1798482455.2)
+    assert produce.parse_event_screen(v_dim).choices == []
+    info_dim = produce.inspect_produce_screen(v_dim)
+    assert info_dim.kind == "unknown"
+    assert info_dim.cues == ("in_produce_transition",)
+
+    # 2b. End-to-end `produce_play`: 5 dimmed speaker transition frames (> NO_PLANNED_TAP_MAX_STREAK=4)
+    # settle cleanly without aborting and then tap a card once `二 チェンジ` appears.
+    t0 = 1798482455.0
+    frames = [_dim_speaker_transition(t0 + i * 0.5) for i in range(5)] + [_run23_change_pick_view(t0 + 3.0)]
+    r = FakeProduceRun(
+        frames,
+        args={"dry_run": "0", "max_steps": "6"},
+        data_dir=tmp_path / "wave62e_transition_to_change",
+    )
+    out = asyncio.run(produce.produce_play(r))
+    assert not out.startswith("stopped safely"), out
+    assert len(r.taps) == 1
+
+    # 2c. Positive: dimmed speaker nameplate WITH `早送り` stays `event_choice` and taps `早送り`.
+    v_dim_ff = _view(
+        _el("button", "あさり先生", 0.06, 0.70, 0.88, 0.14, state="dim"),
+        _el("text", "ンがしかて", 0.1037, 0.7646, 0.5278, 0.024),
+        _el("button", "早送り", 0.789, 0.919, 0.174, 0.037, state="primary"),
+    )
+    rep_ff = produce.scout_scene(v_dim_ff)
+    assert rep_ff["screen"] == "event_choice"
+    assert rep_ff["recommendation"]["action"] == "fast_forward"
+    assert rep_ff["planned_tap"]["label"] == "早送り"
+
+    # 3. Negative (fail-closed): genuine 3-choice all-dimmed menu stays `event_choice` (`no_available_choice`).
+    v_all_dim = _view(
+        _el("button", "映画館に行こうかと", 0.07, 0.52, 0.85, 0.06, state="dim"),
+        _el("button", "街に出ようかと", 0.07, 0.59, 0.85, 0.06, state="dim"),
+        _el("button", "ライブに行きます", 0.07, 0.67, 0.85, 0.06, state="dim"),
+        _el("button", "早送り", 0.79, 0.92, 0.17, 0.04, state="primary"),
+    )
+    rep_dim = produce.scout_scene(v_all_dim)
+    assert rep_dim["screen"] == "event_choice"
+    assert rep_dim["planned_tap"] is None
+    assert rep_dim["recommendation"]["action"] == "no_available_choice"
+
+    # 3b. Negative (fail-closed): genuine 2-choice `event_choice` never misclassifies as `change_pick` or `unknown`.
+    v_real_event = _view(
+        _el("button", "水分補給もお忘れなく", 0.074, 0.596, 0.852, 0.058, state="secondary"),
+        _el("button", "わくわくしてますね", 0.074, 0.675, 0.852, 0.058, state="secondary"),
+        _el("button", "早送り", 0.789, 0.919, 0.174, 0.037, state="primary"),
+    )
+    assert produce.inspect_produce_screen(v_real_event).kind == "event_choice"
+    assert len(produce.parse_event_screen(v_real_event).choices) == 2
+
+    # 3c. Negative (fail-closed): active (`secondary`) or delta-bearing (`体力+10`) single buttons are NOT stripped.
+    v_active_single = _view(
+        _el("button", "確認する", 0.06, 0.70, 0.88, 0.06, state="secondary"),
+    )
+    assert [c.text for c in produce.parse_event_screen(v_active_single).choices] == ["確認する"]
+    v_delta_single = _view(
+        _el("button", "体力+10", 0.06, 0.70, 0.88, 0.06, state="dim"),
+    )
+    assert [c.text for c in produce.parse_event_screen(v_delta_single).choices] == ["体力+10"]

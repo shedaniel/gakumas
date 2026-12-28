@@ -2507,6 +2507,21 @@ def inspect_produce_screen(
     if (
         not danger.dangerous
         and kind == "event_choice"
+        and cues == ("event_choice",)
+        and v.dialog is None
+    ):
+        joined = "".join(_clean(e.text) for e in v.elements if _clean(e.text))
+        if (
+            "選択肢" not in joined
+            and not _EVENT_SIGNED_DELTA_RE.search(joined)
+            and not parse_event_screen(v).choices
+        ):
+            kind = "unknown"
+            cues = ("in_produce_transition",)
+            summary = "transient dimmed dialogue speaker"
+    if (
+        not danger.dangerous
+        and kind == "event_choice"
         and v.dialog is None
         and danger.in_consult_shop
         and _consult_card_receipt_layout(v) is not None
@@ -3742,6 +3757,41 @@ def parse_consult_screen(
     return cs
 
 
+_EVENT_SIGNED_DELTA_RE = re.compile(r"[+＋\-－]\s*\d+")
+_EVENT_CHEVRON_TOKENS: frozenset[str] = frozenset({">>", ">", "»", "》"})
+
+
+def _is_lone_dimmed_speaker_choice(v: View, choices: Sequence[El]) -> bool:
+    """True when `parse_event_choices` emitted only a single dimmed speaker nameplate pill.
+
+    During post-popup / pre-picker transitions (e.g. W2 `授業` after dismissing `眠気` while
+    `チェンジ` fades in over `あさり先生`'s dialogue box), a dimmed speaker nameplate merged with
+    the dialogue box frame can exceed Rust `is_speaker_zone`'s width/height cap (`w < 0.55` or
+    `h <= 0.045`). Genuine Gakumas event choice menus always have 2–3 choices, so a lone dim
+    non-effect button in the lower-left speaker zone is never an actionable choice.
+    """
+    if len(choices) != 1:
+        return False
+    c = choices[0]
+    if c.kind != "button" or c.state != "dim":
+        return False
+    if c.box[0] >= 0.25 or not (0.64 <= c.centre[1] <= 0.80):
+        return False
+    ct = _clean(c.text)
+    if not ct or len(ct) > 10:
+        return False
+    if _EVENT_SIGNED_DELTA_RE.search(ct):
+        return False
+    if any(tok in ct for tok in _EVENT_TOOLTIP_HINTS) or any(tok in ct for tok in ("回復", "選択")):
+        return False
+    if any(
+        _clean(e.text) in _EVENT_CHEVRON_TOKENS and abs(e.centre[1] - c.centre[1]) < 0.04
+        for e in v.elements
+    ):
+        return False
+    return True
+
+
 def parse_event_screen(scene: Any) -> EventScreen:
     """Parse produce dialogue / event options via Rust `gk-produce::screen::parse_event_choices`."""
     v = _as_view(scene)
@@ -3754,6 +3804,10 @@ def parse_event_screen(scene: Any) -> EventScreen:
         if isinstance(t, Mapping) and str(t.get("state") or "") == "dim" and el.state != "dim":
             el = replace(el, state="dim")
         choices.append(el)
+    selected_choice = _el_from_target(v, raw.get("selected_choice"))
+    if _is_lone_dimmed_speaker_choice(v, choices):
+        choices = []
+        selected_choice = None
     tooltips = {int(k): str(val) for k, val in (raw.get("choice_tooltips") or {}).items()}
     skip_raw = raw.get("skip_el")
     skip_el = _el_from_target(v, skip_raw)
@@ -3770,7 +3824,7 @@ def parse_event_screen(scene: Any) -> EventScreen:
                 )
     return EventScreen(
         choices=choices,
-        selected_choice=_el_from_target(v, raw.get("selected_choice")),
+        selected_choice=selected_choice,
         skip_el=skip_el,
         fast_forward_el=_el_from_target(v, raw.get("fast_forward_el")),
         advance_el=_el_from_target(v, raw.get("advance_el")),
@@ -17930,6 +17984,7 @@ async def produce_play(r: Run) -> str:
                     and (
                         _is_produce_hud_transition(v)
                         or _is_battle_entry_transition(v, state, danger=danger)
+                        or "in_produce_transition" in ((report.get("screen_info") or {}).get("cues") or ())
                     )
                 )
                 sleep_s = UNKNOWN_RETRY_SLEEP_S
