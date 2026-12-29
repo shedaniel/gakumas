@@ -199,7 +199,6 @@ def test_sparse_campaign(tmp_path, monkeypatch, reader, case):
     for mod in (p, actions):
         monkeypatch.setattr(mod, "time", SimpleNamespace(time=lambda: run.now))
         monkeypatch.setattr(mod, "asyncio", SimpleNamespace(**dict(vars(asyncio), sleep=run.sleep)))
-    monkeypatch.setattr(p.weekly, "queue", lambda *args, **kwargs: None)
     (tmp_path / "master").mkdir()
     shutil.copyfile(ARCHIVE.parent / "master/customs.json", tmp_path / "master/customs.json")
     original = terminal.scout

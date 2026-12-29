@@ -91,7 +91,6 @@ class Replay(FakeProduceRun):
         for mod in (p, actions):
             monkeypatch.setattr(mod, "time", SimpleNamespace(time=lambda: self.now))
             monkeypatch.setattr(mod, "asyncio", SimpleNamespace(**dict(vars(asyncio), sleep=self.sleep)))
-        monkeypatch.setattr(p.weekly, "queue", lambda *args, **kwargs: None)  # unrelated background forecasts
         reason = asyncio.run(p.produce_play(self))
         assert reason.startswith("reached max_steps"), reason
         assert next(self.frames, None) is None and not self.drags

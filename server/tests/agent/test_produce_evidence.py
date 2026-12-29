@@ -119,7 +119,6 @@ def test_offline_controller_exit_records_the_accepted_observations_and_input(tmp
     for key in [*prior["campaign_sources"], source.stem]:
         original = source.parent / (key + ".json")
         (produce.runs_dir(root) / original.name).symlink_to(original.resolve())
-    monkeypatch.setattr(produce.weekly, "queue", lambda *a, **k: None)
     monkeypatch.setattr(actions.Run, "frame", lambda *a: asyncio.sleep(0, result=frame))
     monkeypatch.setattr(actions, "SETTLE_AFTER_TAP", 0)
 
