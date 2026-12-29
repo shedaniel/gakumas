@@ -481,3 +481,150 @@ def test_choice_fails_closed_on_ambiguous_base_plus_or_mismatched_reordered_row(
         El("button", (0.5185, 0.875, 0.3556, 0.0625), "決定", "dim"),
     ], 1)
     assert targets.choice_button(disabled_v, 1, 2, expected_names=["深呼吸", "シュプレヒコール+"]) is None
+
+
+def _road24_lilja_t7_choice_scene_payload() -> dict:
+    """Saved Road stage 24 (葛城リーリヤ) T7 action 2 `選択` scene after playing `至高のエンタメ+`."""
+    return {
+        "ms": 363,
+        "size": [540, 960],
+        "misses": 6,
+        "elements": [
+            {"kind": "button", "box": [0.3741, 0.626, 0.2519, 0.0385], "text": "星高の", "score": 0.521, "state": "dim"},
+            {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "score": 0.943, "state": "secondary"},
+            {"kind": "button", "box": [0.5185, 0.875, 0.3556, 0.0625], "text": "決定", "score": 0.824, "state": "dim"},
+            {"kind": "text", "box": [0.663, 0.024, 0.3019, 0.0344], "text": "スカド確認", "score": 0.845},
+            {"kind": "text", "box": [0.2296, 0.1719, 0.5444, 0.0292], "text": "スキルカードが選択されていません", "score": 1.0},
+            {"kind": "badge", "box": [0.237, 0.3469, 0.0204, 0.0115], "score": 1.0},
+            {"kind": "tile", "box": [0.3667, 0.4729, 0.2667, 0.1688], "detected": 0.984, "class": "card", "text": "至高のエンタメ", "ref": {"kind": "card", "id": 231}, "score": 0.71},
+            {"kind": "tile", "box": [0.3667, 0.6906, 0.2667, 0.1677], "detected": 0.984, "class": "card", "text": "夏夜に咲く思い出", "ref": {"kind": "card", "id": 416}, "score": 0.819},
+            {"kind": "tile", "box": [0.113, 0.3115, 0.1648, 0.0927], "detected": 0.982, "class": "card", "text": "夏夜に咲く思い出", "ref": {"kind": "card", "id": 416}, "score": 0.68},
+        ],
+        "ts": 1798522060.3875248,
+    }
+
+
+def test_choice_t7_replay_and_transient_settle_retry(monkeypatch):
+    import json
+    from pathlib import Path
+    from gk.exam import sim
+    from tests.exam.test_sim import mk, state
+
+    views = [View.parse(_road24_lilja_t7_choice_scene_payload())]
+    saved = Path("/tmp/road24_lilja_paused3_scene.json")
+    if saved.exists():
+        raw = json.loads(saved.read_text())
+        views.append(View.parse(raw.get("payload", raw)))
+
+    for v in views:
+        hit = targets.choice_button(v, 0, 1, expected_names=["夏夜に咲く思い出+"])
+        assert hit is not None
+        assert hit.text == "夏夜に咲く思い出"
+        assert hit.box == pytest.approx((0.113, 0.3115, 0.1648, 0.0927), abs=1e-4)
+
+    # Simulate transient T7 action 2 fade-in where the choice tile is absent on the first frame,
+    # then appears on a fresh scene read after `pick_choice` advances `r.tapped_at`.
+    settled = views[0]
+    transient = View([e for e in settled.elements if not (e.kind == "tile" and e.w < 0.20)], settled.ts - 1.0)
+    after_select = View([
+        El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+        El("button", (0.5185, 0.875, 0.3556, 0.0625), "決定", "primary"),
+        El("tile", (0.113, 0.3115, 0.1648, 0.0927), "夏夜に咲く思い出", tile_class="card", ref={"kind": "card", "id": 416}),
+    ], settled.ts + 1.0)
+
+    played = mk("至高のエンタメ+", ["パラメータ+1"])
+    memory = mk("夏夜に咲く思い出+", ["パラメータ+2"])
+    pre, _ = state((played, memory))
+    pre.hand = [0, 1]
+    key = sim.option_key(pre, 1)
+
+    tapped: list[tuple[str, tuple[float, ...], str]] = []
+    scene_tapped_at: list[float] = []
+    queued = [settled, after_select]
+
+    async def fake_tap(el, desc):
+        tapped.append((el.text, el.box, desc))
+
+    async def fake_scene():
+        scene_tapped_at.append(r.tapped_at)
+        return queued.pop(0)
+
+    monkeypatch.setattr(road, "nap", lambda *_a, **_kw: asyncio.sleep(0))
+    r = SimpleNamespace(
+        road_choices=[("copy_hand_bottom", 0, key)],
+        road_pre=(pre, 0),
+        tapped_at=100.0,
+        tap=fake_tap,
+        scene=fake_scene,
+    )
+    asyncio.run(road.pick_choice(r, transient))
+    assert scene_tapped_at[0] > 100.0
+    assert len(tapped) == 2
+    assert tapped[0][0] == "夏夜に咲く思い出"
+    assert tapped[0][1] == pytest.approx((0.113, 0.3115, 0.1648, 0.0927), abs=1e-4)
+    assert tapped[1][0] == "決定"
+    assert r.road_choices == []
+    assert r.road_tapped == [0]
+
+
+def test_choice_settle_retry_fails_closed_on_persistent_mismatch_or_closed_overlay(monkeypatch):
+    from gk.exam import sim
+    from tests.exam.test_sim import mk, state
+
+    settled = View.parse(_road24_lilja_t7_choice_scene_payload())
+    transient = View([e for e in settled.elements if not (e.kind == "tile" and e.w < 0.20)], settled.ts)
+    battle = View([El("button", (0.8, 0.85, 0.15, 0.06), "SKIP")], settled.ts + 1.0)
+
+    played = mk("至高のエンタメ+", ["パラメータ+1"])
+    memory = mk("夏夜に咲く思い出+", ["パラメータ+2"])
+    pre, _ = state((played, memory))
+    pre.hand = [0, 1]
+    key = sim.option_key(pre, 1)
+
+    monkeypatch.setattr(road, "nap", lambda *_a, **_kw: asyncio.sleep(0))
+
+    # Persistent unsettled/mismatched overlay exhausts bounded retries and fails closed without popping road_choices.
+    calls = 0
+    tapped: list[str] = []
+
+    async def fake_tap(el, desc):
+        tapped.append(desc)
+
+    async def always_transient():
+        nonlocal calls
+        calls += 1
+        return transient
+
+    r = SimpleNamespace(
+        road_choices=[("copy_hand_bottom", 0, key)],
+        road_pre=(pre, 0),
+        tapped_at=100.0,
+        tap=fake_tap,
+        scene=always_transient,
+    )
+    with pytest.raises(Failed, match="choice row does not match the expected hand"):
+        asyncio.run(road.pick_choice(r, transient))
+    assert calls == road._CHOICE_SETTLE_RETRIES
+    assert tapped == []
+    assert r.road_choices == [("copy_hand_bottom", 0, key)]
+
+    # If the overlay disappears mid-retry, stop retrying immediately and fail closed.
+    disappear_calls = 0
+
+    async def disappears():
+        nonlocal disappear_calls
+        disappear_calls += 1
+        return battle
+
+    r2 = SimpleNamespace(
+        road_choices=[("copy_hand_bottom", 0, key)],
+        road_pre=(pre, 0),
+        tapped_at=100.0,
+        tap=fake_tap,
+        scene=disappears,
+    )
+    with pytest.raises(Failed, match="choice row does not match the expected hand"):
+        asyncio.run(road.pick_choice(r2, transient))
+    assert disappear_calls == 1
+    assert tapped == []
+    assert r2.road_choices == [("copy_hand_bottom", 0, key)]

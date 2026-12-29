@@ -5621,6 +5621,47 @@ async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float,
     return rows[0][0]
 
 
+_CHOICE_SETTLE_RETRIES = 3
+
+
+def _is_choice_overlay(v: View) -> bool:
+    """True when `v` shows the battle card-choice (`選択`) overlay."""
+    return bool(v.find("選択されていません") or (v.find("選択") and v.find("キャンセル") and v.find("決定")))
+
+
+async def _resolve_choice_button(
+    r: Run,
+    v: View,
+    k: int,
+    count: int,
+    expected_names: list[str],
+) -> El | None:
+    """Resolve the target choice tile on `v`, retrying bounded fresh scenes if the overlay is still settling."""
+    button = battle_targets.choice_button(v, k, count, expected_names=expected_names)
+    if button is not None:
+        return button
+    scene_fn = getattr(r, "scene", None)
+    if callable(scene_fn):
+        for _ in range(_CHOICE_SETTLE_RETRIES):
+            if not _is_choice_overlay(v):
+                break
+            r.tapped_at = max(float(getattr(r, "tapped_at", 0.0) or 0.0), time.time())
+            v = await scene_fn()
+            button = battle_targets.choice_button(v, k, count, expected_names=expected_names)
+            if button is not None:
+                return button
+    tiles = [(e.text, tuple(round(x, 3) for x in e.box), e.state) for e in v.all("tile")]
+    log.warning(
+        "choice_button mismatch: k=%s count=%s expected=%s confirm=%s tiles=%s",
+        k,
+        count,
+        expected_names,
+        bool(v.find("決定", ("button",))),
+        tiles,
+    )
+    return None
+
+
 async def pick_choice(r: Run, v: View) -> None:
     """A card-choice popup (選択: 「手札を1枚まで選択し、山札の一番下に複製」): the choices are the small card
     tiles in a row under the popup's message, above the confirm button. Answers it as the mirror did when it played the card (`r.road_choices`,
@@ -5657,7 +5698,7 @@ async def pick_choice(r: Run, v: View) -> None:
         if alt is None or m is None or alt[0] not in [sim.option_key(pre, i) for i in options]:
             raise Failed("choice cancellation failed without a verified alternative")
         k = choice_tile(pre, action, alt[0])
-        button = battle_targets.choice_button(v, k, len(options), expected_names=expected_names)
+        button = await _resolve_choice_button(r, v, k, len(options), expected_names)
         if not button:
             raise Failed("choice row does not match the expected hand")
         m.s = pre.copy()
@@ -5666,7 +5707,7 @@ async def pick_choice(r: Run, v: View) -> None:
         m.s.forced = ()
         r.road_choices, r.road_taken = list(m.s.chosen[1:]), tuple(m.s.chosen)
     else:
-        button = battle_targets.choice_button(v, k, len(options), expected_names=expected_names)
+        button = await _resolve_choice_button(r, v, k, len(options), expected_names)
         if not button:
             raise Failed("choice row does not match the expected hand")
         pending.pop(0)
@@ -6189,7 +6230,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                 await r.tap(close, "close verified battle status overlay")
                 continue
         tapped = True
-        if v.find("選択されていません") or (v.find("選択") and v.find("キャンセル") and v.find("決定")):
+        if _is_choice_overlay(v):
             await pick_choice(r, v)  # a 「手札を1枚まで選択し…」 popup: 決定 does nothing until a card is picked
         elif b := v.find("決定", ("button",)) or (is_turn_end_modal(v) and v.find("はい", ("button",))):
             await r.tap(b, "confirm")
@@ -9723,7 +9764,7 @@ async def open_idol(r: Run, idol: str) -> View:
         elif ((b := v.find("次へ", ("button",))) and not v.find("挑戦する")) or results_ranking(v):
             # a finished battle's results; 次へ is not always read on the ranking page: it sits at (270, 870)
             await (r.tap(b, "next (results)") if b else r.poke(270, 870))
-        elif v.find("選択されていません") or (v.find("選択") and v.find("キャンセル") and v.find("決定")):
+        elif _is_choice_overlay(v):
             if getattr(r, "road_choices", None) and getattr(r, "road_pre", (None, None))[0] is not None:
                 await pick_choice(r, v)  # a card-choice popup mid-battle
             elif b := v.find("キャンセル", ("button",)) or v.find("キャンセル"):
@@ -10142,6 +10183,7 @@ async def road_clear(r: Run) -> str:
             stage = battle_stage(r, stage)
             errors = getattr(r, "road_errors", 0) + 1
             r.road_errors = errors
+            r.tapped_at = max(float(getattr(r, "tapped_at", 0.0) or 0.0), time.time())
             await r.step(f"stage {stage}: {e}; resuming ({errors})", "warn")
             if errors > 6:
                 raise
