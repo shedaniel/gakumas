@@ -76,6 +76,72 @@ def _write_master_supports(data_dir: Path) -> None:
                     }
                 ],
             },
+            {
+                "id": "s_card-3-0069",
+                "name": "いつまでも続けばいいのに",
+                "rarity": "SSR",
+                "type": "da",
+                "plan": "フリー",
+                "max_level": 60,
+                "level_caps": [40, 45, 50, 55, 60],
+                "events": [
+                    {
+                        "number": 1,
+                        "effects": [
+                            {
+                                "type": "ProduceReward",
+                                "rewards": [
+                                    {"kind": "producecard", "id": "p_card-s-0069", "name": "夏夜に咲く思い出"}
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+            {
+                "id": "s_card-3-0007",
+                "name": "まるで王子様みたいな",
+                "rarity": "SSR",
+                "type": "vi",
+                "plan": "フリー",
+                "max_level": 60,
+                "level_caps": [40, 45, 50, 55, 60],
+                "events": [
+                    {
+                        "number": 1,
+                        "effects": [
+                            {
+                                "type": "ProduceReward",
+                                "rewards": [
+                                    {"kind": "produceitem", "id": "pitem_00-3-007-0", "name": "星のリトルプリンス"}
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+            {
+                "id": "s_card-3-0025",
+                "name": "新たな挑戦の成功ですわ！",
+                "rarity": "SSR",
+                "type": "vi",
+                "plan": "フリー",
+                "max_level": 60,
+                "level_caps": [40, 45, 50, 55, 60],
+                "events": [
+                    {
+                        "number": 1,
+                        "effects": [
+                            {
+                                "type": "ProduceReward",
+                                "rewards": [
+                                    {"kind": "produceitem", "id": "pitem_00-3-025-0", "name": "とうちょーのきろく"}
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
         ]
     }
     (master_dir / "supports.json").write_text(json.dumps(supports, ensure_ascii=False), encoding="utf-8")
@@ -961,3 +1027,370 @@ def test_run24_saved_rental_picker_scenes_zero_guard_violations(tmp_path: Path):
     assert rep10["planned_tap"]["label"] == "リスト更新"
     assert guard.check_tap(v10, rep10["planned_tap"]["label"], rep10["planned_tap"]["reason"])["decision"] == "allow"
     assert all(entry["decision"] == "allow" for entry in guard.audit_log)
+
+
+def test_rental_picker_fallbacks_hydrate_and_prefer_primary_when_present(tmp_path: Path):
+    """Wave 65C: Hydrate `rental_support_fallbacks` (deduped, fail-closed on invalid entries),
+    round-trip in ProduceState, and ignore fallbacks when primary target is found."""
+    _write_master_supports(tmp_path)
+    produce_dir = tmp_path / "produce"
+    produce_dir.mkdir(parents=True, exist_ok=True)
+    loadout_payload = {
+        "idol": "葛城リーリヤ【Agitato】",
+        "idol_id": "p_card-kllk-3-004",
+        "plan": "センス",
+        "supports": [],
+        "rental_support": _target_rental(),
+        "rental_support_fallbacks": [
+            "s_card-3-0093",  # duplicate of primary -> skipped
+            "s_card-invalid-9999",  # invalid -> skipped fail-closed
+            "s_card-3-0069",
+            "s_card-3-0007",
+            "s_card-3-0069",  # duplicate fallback -> skipped
+            "s_card-3-0025",
+            12345,  # non-string/mapping -> skipped fail-closed
+        ],
+        "memories": [],
+    }
+    (produce_dir / "loadout_agitato.json").write_text(
+        json.dumps(loadout_payload, ensure_ascii=False), encoding="utf-8"
+    )
+
+    st = produce.ProduceState(
+        run_id="t-rental-fb-primary",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    st.run_data_dir = tmp_path
+    st.terminal_setup = dict(loadout_payload)
+    assert produce._hydrate_state_from_loadout(st, "auto", tmp_path) is True
+    assert [fb["id"] for fb in st.setup_rental_fallbacks] == [
+        "s_card-3-0069",
+        "s_card-3-0007",
+        "s_card-3-0025",
+    ]
+    restored = produce.ProduceState.from_dict(st.to_dict())
+    assert [fb["id"] for fb in restored.setup_rental_fallbacks] == [
+        "s_card-3-0069",
+        "s_card-3-0007",
+        "s_card-3-0025",
+    ]
+
+    # Primary target and fallback #1 both present -> selects primary immediately, ignores fallbacks.
+    guard = ProduceGuard()
+    v1 = _rental_view(
+        header_name="いつまでも続けばいいのに",
+        header_reward="夏夜に咲く思い出",
+        rows=[
+            ("ひびの", "PLV 90", "60.XxXX", "夏夜に咲く思い出"),
+            ("かなで", "PLV 88", "60.XxXX", "夢を叶えるために"),
+        ],
+        ts=1.0,
+    )
+    rep1 = produce.scout_scene(v1, state=st, guard=guard)
+    assert rep1["recommendation"]["action"] == "select_rental_card"
+    assert rep1["recommendation"]["target_rental_id"] == "s_card-3-0093"
+    assert rep1["recommendation"].get("fallback") is not True
+    assert rep1["planned_tap"]["label"] == "かなで"
+
+    v2 = _rental_view(
+        header_name="長旅おつかれさま！",
+        header_reward="夢を叶えるために",
+        rows=[
+            ("ひびの", "PLV 90", "60.XxXX", "夏夜に咲く思い出"),
+            ("かなで", "PLV 88", "60.XxXX", "夢を叶えるために"),
+        ],
+        ts=2.0,
+    )
+    rep2 = produce.scout_scene(v2, state=st, guard=guard)
+    assert rep2["recommendation"]["action"] == "confirm_rental"
+    assert rep2["recommendation"]["rental_id"] == "s_card-3-0093"
+    assert rep2["recommendation"].get("fallback") is not True
+    assert st.terminal_setup["rental_support"]["id"] == "s_card-3-0093"
+
+
+def test_rental_picker_selects_highest_priority_fallback_after_refreshes_and_syncs(tmp_path: Path, caplog):
+    """Wave 65C: When primary is absent after bounded refreshes, select highest-priority
+    fallback present (either directly on current viewport or via bounded upward scroll),
+    verify header, confirm `決定`, and sync `terminal_setup`."""
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+    fallbacks = produce._resolve_rental_support_fallbacks(
+        ["s_card-3-0069", "s_card-3-0007", "s_card-3-0025"],
+        primary_id="s_card-3-0093",
+        data_dir=tmp_path,
+    )
+
+    # --- Case A: Fallback #1 (`s_card-3-0069`) present on final viewport after 2 refreshes ---
+    st_a = _make_state(tmp_path)
+    st_a.setup_rental_fallbacks = list(fallbacks)
+    v_fb1 = _add_lv_toolbar(
+        _rental_view(
+            header_name="もうすぐ本番ですね",
+            header_reward="素敵なお仕事",
+            rows=[
+                ("ひびの", "PLV 90", "60.XxXX", "素敵なお仕事"),
+                ("よッたんP", "PLV 62", "60.XxXX", "夏夜に咲く思い出"),
+            ],
+            ts=1.0,
+        )
+    )
+    # Pass 0 + Pass 1 still refresh first (never settle for fallback before primary refreshes exhaust!).
+    assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "refresh_rental_picker"
+    assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "refresh_rental_picker"
+    # Pass 2 (final): scroll -> exhausted -> immediately selects fallback #1 (`s_card-3-0069`).
+    assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    rep_pick = produce.scout_scene(v_fb1, state=st_a, guard=guard)
+    assert rep_pick["recommendation"]["action"] == "select_rental_card"
+    assert rep_pick["recommendation"]["fallback"] is True
+    assert rep_pick["recommendation"]["target_match"] is True
+    assert rep_pick["recommendation"]["target_rental_id"] == "s_card-3-0069"
+    assert rep_pick["recommendation"]["expected_rental_id"] == "s_card-3-0093"
+    assert rep_pick["planned_tap"]["label"] == "よッたんP"
+
+    v_fb1_hdr = _add_lv_toolbar(
+        _rental_view(
+            header_name="いつまでも続けばいいのに",
+            header_reward="夏夜に咲く思い出",
+            rows=[
+                ("ひびの", "PLV 90", "60.XxXX", "素敵なお仕事"),
+                ("よッたんP", "PLV 62", "60.XxXX", "夏夜に咲く思い出"),
+            ],
+            ts=2.0,
+        )
+    )
+    with caplog.at_level(logging.WARNING, logger="gk.agent.produce"):
+        rep_confirm = produce.scout_scene(v_fb1_hdr, state=st_a, guard=guard)
+    assert rep_confirm["recommendation"]["action"] == "confirm_rental"
+    assert rep_confirm["recommendation"]["fallback"] is True
+    assert rep_confirm["recommendation"]["expected_rental_id"] == "s_card-3-0093"
+    assert rep_confirm["recommendation"]["rental_id"] == "s_card-3-0069"
+    assert rep_confirm["planned_tap"]["label"] == "決定"
+    assert st_a.setup_rental_verified is True
+    assert st_a.setup_rental_actual is not None
+    assert st_a.setup_rental_actual["id"] == "s_card-3-0069"
+    assert st_a.terminal_setup["rental_support"]["id"] == "s_card-3-0069"
+    assert any("s_card-3-0093" in r.message and "s_card-3-0069" in r.message for r in caplog.records)
+
+    # --- Case B: Fallback #1 absent; Fallback #2 (`0007`) seen at top, Fallback #3 (`0025`) at bottom ---
+    # Must prefer higher-priority Fallback #2 (`0007`) via bounded upward scroll.
+    st_b = _make_state(tmp_path)
+    st_b.setup_rental_fallbacks = list(fallbacks)
+    st_b.setup_rental_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
+    v_top = _rental_view(
+        header_name="もうすぐ本番ですね",
+        header_reward="素敵なお仕事",
+        rows=[
+            ("あおい", "PLV 85", "60.XxXX", "星のリトルプリンス"),
+            ("ひびの", "PLV 90", "60.XxXX", "素敵なお仕事"),
+        ],
+        ts=1.0,
+    )
+    v_bot = _rental_view(
+        header_name="もうすぐ本番ですね",
+        header_reward="素敵なお仕事",
+        rows=[
+            ("りう", "PLV 84", "60.XxXX", "とうちょーのきろく"),
+            ("もりぞう", "PLV 66", "60.XxXX", "素敵なお仕事"),
+        ],
+        ts=2.0,
+    )
+    # Primary downward scan: sees `0007` on v_top, then `0025` on v_bot, then exhausts at v_bot.
+    assert produce.scout_scene(v_top, state=st_b, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    assert produce.scout_scene(v_bot, state=st_b, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    rep_up = produce.scout_scene(v_bot, state=st_b, guard=guard)
+    assert rep_up["recommendation"]["action"] == "scroll_rental_picker"
+    assert rep_up["recommendation"]["direction"] == "up"
+    assert rep_up["recommendation"]["fallback"] is True
+    assert rep_up["recommendation"]["target_rental_id"] == "s_card-3-0007"
+    # Upward scroll drags finger downward (start_y < end_y).
+    assert rep_up["planned_tap"]["point"][1] < rep_up["planned_tap"]["drag_to"][1]
+    assert guard.check_tap(v_bot, rep_up["planned_tap"]["label"], rep_up["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Verify `_scout_live_scene` also re-derives upward drag_to cleanly.
+    class _FakeRun:
+        service = None
+
+    st_live = _make_state(tmp_path)
+    st_live.setup_rental_fallbacks = list(fallbacks)
+    st_live.setup_rental_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
+    st_live.setup_rental_fallback_target = fallbacks[1]
+    rep_live = asyncio.run(produce._scout_live_scene(_FakeRun(), v_bot, st_live, 0, guard))
+    assert rep_live["recommendation"]["action"] == "scroll_rental_picker"
+    assert rep_live["recommendation"]["direction"] == "up"
+    assert rep_live["planned_tap"]["point"][1] < rep_live["planned_tap"]["drag_to"][1]
+
+    # Reaching v_top selects `s_card-3-0007` (`あおい`), verifies header, and confirms `決定`.
+    rep_pick2 = produce.scout_scene(v_top, state=st_b, guard=guard)
+    assert rep_pick2["recommendation"]["action"] == "select_rental_card"
+    assert rep_pick2["recommendation"]["fallback"] is True
+    assert rep_pick2["recommendation"]["target_rental_id"] == "s_card-3-0007"
+    assert rep_pick2["planned_tap"]["label"] == "あおい"
+
+    v_top_hdr = _rental_view(
+        header_name="まるで王子様みたいな",
+        header_reward="星のリトルプリンス",
+        rows=[
+            ("あおい", "PLV 85", "60.XxXX", "星のリトルプリンス"),
+            ("ひびの", "PLV 90", "60.XxXX", "素敵なお仕事"),
+        ],
+        ts=3.0,
+    )
+    rep_confirm2 = produce.scout_scene(v_top_hdr, state=st_b, guard=guard)
+    assert rep_confirm2["recommendation"]["action"] == "confirm_rental"
+    assert rep_confirm2["recommendation"]["fallback"] is True
+    assert rep_confirm2["recommendation"]["rental_id"] == "s_card-3-0007"
+    assert st_b.terminal_setup["rental_support"]["id"] == "s_card-3-0007"
+
+
+def test_rental_picker_all_fallbacks_absent_falls_back_cleanly_without_looping(tmp_path: Path):
+    """Wave 65C: When primary AND all configured fallbacks are absent, fall back cleanly
+    to the best eligible card on screen without extra reverse scrolls or infinite loops."""
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+    fallbacks = produce._resolve_rental_support_fallbacks(
+        ["s_card-3-0069", "s_card-3-0007", "s_card-3-0025"],
+        primary_id="s_card-3-0093",
+        data_dir=tmp_path,
+    )
+    st = _make_state(tmp_path)
+    st.setup_rental_fallbacks = list(fallbacks)
+    st.setup_rental_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
+
+    v_only_0099 = _rental_view(
+        header_name="もうすぐ本番ですね",
+        header_reward="素敵なお仕事",
+        rows=[
+            ("ひびの", "PLV 90", "60.XxXX", "素敵なお仕事"),
+            ("りう", "PLV 84", "60.XxXX", "素敵なお仕事"),
+        ],
+        ts=1.0,
+    )
+    # 1 downward scroll -> unchanged viewport -> immediately exhausts (zero reverse scrolls!) -> picks `ひびの` -> confirms `0099`.
+    assert produce.scout_scene(v_only_0099, state=st, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    rep_pick = produce.scout_scene(v_only_0099, state=st, guard=guard)
+    assert rep_pick["recommendation"]["action"] == "select_rental_card"
+    assert rep_pick["recommendation"]["fallback"] is True
+    assert rep_pick["planned_tap"]["label"] == "ひびの"
+    assert st.setup_rental_exhausted is True
+
+    rep_confirm = produce.scout_scene(v_only_0099, state=st, guard=guard)
+    assert rep_confirm["recommendation"]["action"] == "confirm_rental"
+    assert rep_confirm["recommendation"]["fallback"] is True
+    assert rep_confirm["recommendation"]["rental_id"] == "s_card-3-0099"
+    assert st.terminal_setup["rental_support"]["id"] == "s_card-3-0099"
+
+    # Also verify bounded reverse-scroll exhaustion when a previously seen fallback disappears on scroll-up.
+    st_vanish = _make_state(tmp_path)
+    st_vanish.setup_rental_fallbacks = list(fallbacks)
+    st_vanish.setup_rental_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
+    st_vanish.setup_rental_seen_fallback_ids = ["s_card-3-0007"]
+    assert produce.scout_scene(v_only_0099, state=st_vanish, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    # Promotes `0007` and scrolls up once.
+    rep_up = produce.scout_scene(v_only_0099, state=st_vanish, guard=guard)
+    assert rep_up["recommendation"]["action"] == "scroll_rental_picker"
+    assert rep_up["recommendation"]["direction"] == "up"
+    # Next frame unchanged -> reverse-scroll exhausts immediately -> falls back to `ひびの` -> confirms `0099`.
+    rep_fb = produce.scout_scene(v_only_0099, state=st_vanish, guard=guard)
+    assert rep_fb["recommendation"]["action"] == "select_rental_card"
+    assert rep_fb["recommendation"]["fallback"] is True
+    assert rep_fb["planned_tap"]["label"] == "ひびの"
+    assert st_vanish.setup_rental_exhausted is True
+    rep_done = produce.scout_scene(v_only_0099, state=st_vanish, guard=guard)
+    assert rep_done["recommendation"]["action"] == "confirm_rental"
+    assert rep_done["recommendation"]["rental_id"] == "s_card-3-0099"
+
+
+def test_run24_saved_rental_picker_scenes_select_top3_fallback_instead_of_0099(tmp_path: Path):
+    """Wave 65C: Replay Run #24's saved `rental_picker` scenes (`scene-000.jpg`–`scene-009.jpg`)
+    with `rental_support_fallbacks = ["s_card-3-0069", "s_card-3-0007", "s_card-3-0025"]` and
+    verify it selects top-ranked fallback `s_card-3-0069` (`いつまでも続けばいいのに`) instead of `0099`."""
+    evidence_path = Path(
+        "/media/gakumas/data/produce/evidence/20261228-215021-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    )
+    if not evidence_path.is_file():
+        pytest.skip("Run #24 evidence trace not present on this host")
+
+    target_files = [f"scene-{i:03d}.jpg" for i in range(10)]
+    scenes_by_file: dict[str, View] = {}
+    with evidence_path.open(encoding="utf-8") as fh:
+        for line in fh:
+            ev = json.loads(line)
+            if ev.get("event") == "scene":
+                fname = (ev.get("image") or {}).get("file")
+                if fname in target_files:
+                    scenes_by_file[fname] = View.parse(ev["scene"])
+            if len(scenes_by_file) == len(target_files):
+                break
+    assert len(scenes_by_file) == len(target_files)
+
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="t-run24-rental-fb",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    st.setup_rental_target = _target_rental()
+    st.setup_rental_fallbacks = produce._resolve_rental_support_fallbacks(
+        ["s_card-3-0069", "s_card-3-0007", "s_card-3-0025"],
+        primary_id="s_card-3-0093",
+    )
+    assert [fb["id"] for fb in st.setup_rental_fallbacks] == [
+        "s_card-3-0069",
+        "s_card-3-0007",
+        "s_card-3-0025",
+    ]
+    st.terminal_setup = {
+        "idol": "葛城リーリヤ【Agitato】",
+        "supports": [],
+        "rental_support": _target_rental(),
+        "memories": [],
+    }
+    # Simulate final pass after bounded refreshes exhausted.
+    st.setup_rental_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
+
+    # Walk the distinct scrolled viewports of Run #24's friend list (omitting pre-65A static
+    # inspect duplicates like scene-004.jpg which repeated scene-003.jpg's viewport).
+    scroll_files = [
+        "scene-000.jpg",
+        "scene-001.jpg",
+        "scene-003.jpg",
+        "scene-005.jpg",
+        "scene-007.jpg",
+        "scene-009.jpg",
+    ]
+    for fname in scroll_files:
+        v = scenes_by_file[fname]
+        assert guard.classify(v).dangerous is False
+        rep = produce.scout_scene(v, state=st, guard=guard)
+        assert rep["recommendation"]["action"] == "scroll_rental_picker"
+        assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Bottom of list unchanged on next frame (`scene-009.jpg`) -> selects `s_card-3-0069` (`よッたんP`), NOT `0099`!
+    v_end = scenes_by_file["scene-009.jpg"]
+    rep_pick = produce.scout_scene(v_end, state=st, guard=guard)
+    assert rep_pick["recommendation"]["action"] == "select_rental_card"
+    assert rep_pick["recommendation"]["fallback"] is True
+    assert rep_pick["recommendation"]["target_match"] is True
+    assert rep_pick["recommendation"]["target_rental_id"] == "s_card-3-0069"
+    assert rep_pick["planned_tap"]["label"] == "よッたんP"
+    assert guard.check_tap(v_end, rep_pick["planned_tap"]["label"], rep_pick["planned_tap"]["reason"])["decision"] == "allow"
+    assert all(entry["decision"] == "allow" for entry in guard.audit_log)
+
+    # Next frame with updated header for `s_card-3-0069` -> confirms `決定` and syncs `terminal_setup`.
+    v_confirm = _rental_view(
+        header_name="いつまでも続けばいいのに",
+        header_reward="夏夜に咲く思い出",
+        rows=[("よッたんP", "PLV 62", "60.XxXX", "夏夜に咲く思い出")],
+        ts=v_end.ts + 1.0,
+    )
+    rep_confirm = produce.scout_scene(v_confirm, state=st, guard=guard)
+    assert rep_confirm["recommendation"]["action"] == "confirm_rental"
+    assert rep_confirm["recommendation"]["fallback"] is True
+    assert rep_confirm["recommendation"]["rental_id"] == "s_card-3-0069"
+    assert rep_confirm["planned_tap"]["label"] == "決定"
+    assert st.terminal_setup["rental_support"]["id"] == "s_card-3-0069"

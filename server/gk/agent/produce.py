@@ -1111,6 +1111,117 @@ def _build_rental_setup_entry(
     }
 
 
+@dataclass(frozen=True)
+class _RentalTargetInfo:
+    spec: Mapping[str, Any]
+    record: Mapping[str, Any] | None
+    id: str
+    name: str
+    folded_name: str
+    reward_folded: frozenset[str]
+
+
+def _build_rental_target_info(
+    spec: Mapping[str, Any],
+    *,
+    data_dir: Path | None = None,
+) -> _RentalTargetInfo:
+    """Resolve a rental target spec dict into canonical ID/name/reward matchers."""
+    rec = (
+        _resolve_support_record(str(spec.get("id") or ""), data_dir=data_dir)
+        or _resolve_support_record(str(spec.get("name") or ""), data_dir=data_dir)
+    )
+    tid = str((rec or spec).get("id") or "")
+    tname = str((rec or spec).get("name") or "")
+    return _RentalTargetInfo(
+        spec=spec,
+        record=rec,
+        id=tid,
+        name=tname,
+        folded_name=_fold_support_name(tname),
+        reward_folded=frozenset(
+            _fold_support_name(r)
+            for r in ((rec or {}).get("reward_names") or ())
+            if _fold_support_name(r)
+        ),
+    )
+
+
+def _resolve_rental_support_fallbacks(
+    raw_fallbacks: Any,
+    *,
+    primary_id: str = "",
+    data_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Resolve an ordered `rental_support_fallbacks` list via `_resolve_support_record` (fail-closed)."""
+    if not isinstance(raw_fallbacks, (list, tuple)):
+        return []
+    seen_ids: set[str] = {primary_id} if primary_id else set()
+    resolved: list[dict[str, Any]] = []
+    for entry in raw_fallbacks:
+        rec: Mapping[str, Any] | None = None
+        fallback_spec: Mapping[str, Any] | None = None
+        if isinstance(entry, str):
+            rec = _resolve_support_record(entry, data_dir=data_dir)
+        elif isinstance(entry, Mapping):
+            fallback_spec = entry
+            rec = (
+                _resolve_support_record(str(entry.get("id") or ""), data_dir=data_dir)
+                or _resolve_support_record(str(entry.get("name") or ""), data_dir=data_dir)
+            )
+        if rec is None:
+            continue
+        rid = str(rec.get("id") or "")
+        if not rid or rid in seen_ids:
+            continue
+        seen_ids.add(rid)
+        resolved.append(_build_rental_setup_entry(rec, fallback_spec=fallback_spec))
+    return resolved
+
+
+def _rental_header_matches(
+    target: _RentalTargetInfo,
+    header_rec: Mapping[str, Any] | None,
+    header_name: str | None,
+    header_reward: str | None,
+) -> bool:
+    return bool(
+        (target.id and header_rec is not None and str(header_rec.get("id") or "") == target.id)
+        or (target.folded_name and header_name and _fold_support_name(header_name) == target.folded_name)
+        or (
+            target.reward_folded
+            and header_reward
+            and _fold_support_name(header_reward) in target.reward_folded
+            and (header_rec is None or not target.id or str(header_rec.get("id") or "") == target.id)
+        )
+    )
+
+
+def _rental_row_matches(
+    target: _RentalTargetInfo,
+    row: _RentalRow,
+    *,
+    data_dir: Path | None = None,
+) -> bool:
+    if target.reward_folded and any(_fold_support_name(rt) in target.reward_folded for rt in row.reward_tiles):
+        return True
+    for txt in row.texts:
+        ft = _fold_support_name(txt)
+        if target.folded_name and ft and (ft == target.folded_name or target.folded_name in ft):
+            return True
+        if target.id:
+            rec = _resolve_support_record(txt, data_dir=data_dir)
+            if rec is not None and str(rec.get("id") or "") == target.id:
+                return True
+    return False
+
+
+def _rental_row_contradicts(target: _RentalTargetInfo, row: _RentalRow) -> bool:
+    if not target.reward_folded or not row.reward_tiles:
+        return False
+    return not any(_fold_support_name(rt) in target.reward_folded for rt in row.reward_tiles)
+
+
 def _rental_header_info(v: View) -> tuple[str | None, str | None]:
     """Read `(selected_support_name, selected_reward_name)` from the `rental_picker` header."""
     scene = _view_to_scene(v)
@@ -1140,8 +1251,8 @@ def _rental_header_info(v: View) -> tuple[str | None, str | None]:
     return header_name, reward_name
 
 
-def _rental_list_swipe(v: View) -> tuple[tuple[float, float], tuple[float, float]] | None:
-    """Derive a downward-scrolling drag inside the `rental_picker` friend list from detected anchors."""
+def _rental_list_swipe(v: View, *, up: bool = False) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Derive a downward- or upward-scrolling drag inside the `rental_picker` friend list from detected anchors."""
     scene = _view_to_scene(v)
     band = slot20.list_band(scene)
     if band is None:
@@ -1178,8 +1289,8 @@ def _rental_list_swipe(v: View) -> tuple[tuple[float, float], tuple[float, float
         if not in_band:
             return None
         drag_x = (min(e.box[0] for e in in_band) + max(e.box[0] + e.box[2] for e in in_band)) / 2.0
-    start_y = band_top + 0.78 * band_h
-    end_y = band_top + 0.22 * band_h
+    start_y = band_top + (0.22 if up else 0.78) * band_h
+    end_y = band_top + (0.78 if up else 0.22) * band_h
     return (
         (round(drag_x, 4), round(start_y, 4)),
         (round(drag_x, 4), round(end_y, 4)),
@@ -1346,6 +1457,8 @@ def _reset_rental_search_state(st: ProduceState) -> None:
     st.setup_rental_inspected_rows.clear()
     st.setup_rental_last_viewport = ()
     st.setup_rental_exhausted = False
+    st.setup_rental_seen_fallback_ids.clear()
+    st.setup_rental_fallback_target = None
 
 
 def _sync_rental_to_terminal_setup(
@@ -1484,11 +1597,10 @@ def _plan_rental_picker(
     )
     result["parsed"]["candidates"] = [c.text for c in card_candidates[:6]]
 
-    target_rec: Mapping[str, Any] | None = None
-    target_id = ""
-    target_name = ""
-    target_folded_name = ""
-    target_reward_folded: frozenset[str] = frozenset()
+    primary_info: _RentalTargetInfo | None = None
+    active_info: _RentalTargetInfo | None = None
+    fallback_infos: list[_RentalTargetInfo] = []
+    using_fallback = False
     header_name: str | None = None
     header_reward: str | None = None
     header_rec: Mapping[str, Any] | None = None
@@ -1496,34 +1608,34 @@ def _plan_rental_picker(
 
     if target_spec is not None:
         # Target `rental_support` configured in loadout: resolve via masterdata (zero hardcoded names).
-        target_rec = (
-            _resolve_support_record(str(target_spec.get("id") or ""), data_dir=st.run_data_dir)
-            or _resolve_support_record(str(target_spec.get("name") or ""), data_dir=st.run_data_dir)
+        primary_info = _build_rental_target_info(target_spec, data_dir=st.run_data_dir)
+        fallback_infos = [
+            _build_rental_target_info(fb, data_dir=st.run_data_dir)
+            for fb in st.setup_rental_fallbacks
+            if isinstance(fb, Mapping)
+        ]
+        active_fallback = (
+            st.setup_rental_fallback_target
+            if isinstance(st.setup_rental_fallback_target, Mapping)
+            else None
         )
-        target_id = str((target_rec or target_spec).get("id") or "")
-        target_name = str((target_rec or target_spec).get("name") or "")
-        target_folded_name = _fold_support_name(target_name)
-        target_reward_folded = frozenset(
-            _fold_support_name(r) for r in ((target_rec or {}).get("reward_names") or ()) if _fold_support_name(r)
+        using_fallback = active_fallback is not None
+        active_info = (
+            _build_rental_target_info(active_fallback, data_dir=st.run_data_dir)
+            if active_fallback is not None
+            else primary_info
         )
         header_name, header_reward = _rental_header_info(v)
         header_rec = _resolve_support_record(
             header_name, reward_name=header_reward, data_dir=st.run_data_dir
         )
-        header_matches_target = bool(
-            (target_id and header_rec is not None and str(header_rec.get("id") or "") == target_id)
-            or (target_folded_name and header_name and _fold_support_name(header_name) == target_folded_name)
-            or (
-                target_reward_folded
-                and header_reward
-                and _fold_support_name(header_reward) in target_reward_folded
-                and (header_rec is None or not target_id or str(header_rec.get("id") or "") == target_id)
-            )
-        )
-        result["parsed"]["target_rental_id"] = target_id or None
-        result["parsed"]["target_rental_name"] = target_name or None
+        header_matches_target = _rental_header_matches(active_info, header_rec, header_name, header_reward)
+        result["parsed"]["target_rental_id"] = active_info.id or None
+        result["parsed"]["target_rental_name"] = active_info.name or None
         result["parsed"]["header_rental_name"] = header_name
         result["parsed"]["header_matches_target"] = header_matches_target
+        if using_fallback:
+            result["parsed"]["fallback_rental_active"] = True
 
     confirm_active = confirm_btn is not None and confirm_btn.state != "dim"
     confirm_ready = bool(
@@ -1558,26 +1670,37 @@ def _plan_rental_picker(
         }
         return result
 
-    # 1. Confirm immediately when target header matches (or no target is configured and a row was picked).
-    if target_spec is not None and header_matches_target and confirm_active:
+    def _emit_matched_confirm(info: _RentalTargetInfo, *, is_fallback: bool) -> dict[str, Any]:
         actual_entry = (
-            _build_rental_setup_entry(header_rec, fallback_spec=target_spec)
+            _build_rental_setup_entry(header_rec, fallback_spec=info.spec)
             if header_rec is not None
             else (
-                _build_rental_setup_entry(target_rec, fallback_spec=target_spec)
-                if target_rec is not None
-                else dict(target_spec)
+                _build_rental_setup_entry(info.record, fallback_spec=info.spec)
+                if info.record is not None
+                else dict(info.spec)
             )
         )
+        extra_rec: dict[str, Any] = {
+            "rental_id": actual_entry.get("id"),
+            "rental_name": actual_entry.get("name"),
+        }
+        if is_fallback and primary_info is not None:
+            extra_rec["fallback"] = True
+            extra_rec["expected_rental_id"] = primary_info.id or None
         return _emit_confirm(
             actual_entry=actual_entry,
-            fallback=False,
-            reason=f"confirm target friend rental card ({actual_entry.get('name') or target_name})",
-            extra_rec={
-                "rental_id": actual_entry.get("id"),
-                "rental_name": actual_entry.get("name"),
-            },
+            fallback=is_fallback,
+            reason=(
+                f"confirm fallback friend rental card ({actual_entry.get('name') or info.name})"
+                if is_fallback
+                else f"confirm target friend rental card ({actual_entry.get('name') or info.name})"
+            ),
+            extra_rec=extra_rec,
         )
+
+    # 1. Confirm immediately when target header matches (or no target is configured and a row was picked).
+    if target_spec is not None and active_info is not None and header_matches_target and confirm_active:
+        return _emit_matched_confirm(active_info, is_fallback=using_fallback)
     if target_spec is None and confirm_ready:
         return _emit_confirm(reason="confirm selected friend rental card (決定)")
 
@@ -1605,8 +1728,14 @@ def _plan_rental_picker(
         return result
 
     # 3-5. Target search: direct match (Lv/LB tiebreak), inspect uncontradicted row,
-    #      bounded scroll, and bounded friend-list refresh (`リスト更新`) on pass exhaustion.
-    if target_spec is not None:
+    #      bounded scroll, bounded friend-list refresh (`リスト更新`), and prioritized fallback selection.
+    if target_spec is not None and primary_info is not None and active_info is not None:
+        if not using_fallback and not st.setup_rental_exhausted and fallback_infos:
+            for fb in fallback_infos:
+                if fb.id and fb.id not in st.setup_rental_seen_fallback_ids:
+                    if any(_rental_row_matches(fb, r, data_dir=st.run_data_dir) for r in rental_rows):
+                        st.setup_rental_seen_fallback_ids.append(fb.id)
+
         stable_rows = [r for r in rental_rows if r.has_plv or r.y_min >= 0.45]
         viewport_sig = tuple(r.row_id for r in (stable_rows or rental_rows))
         pass_exhausted = bool(
@@ -1616,121 +1745,157 @@ def _plan_rental_picker(
             and viewport_sig == st.setup_rental_last_viewport
         )
 
-        def _row_matches_target(row: _RentalRow) -> bool:
-            if target_reward_folded and any(_fold_support_name(rt) in target_reward_folded for rt in row.reward_tiles):
-                return True
-            for txt in row.texts:
-                ft = _fold_support_name(txt)
-                if target_folded_name and ft and (ft == target_folded_name or target_folded_name in ft):
-                    return True
-                if target_id:
-                    rec = _resolve_support_record(txt, data_dir=st.run_data_dir)
-                    if rec is not None and str(rec.get("id") or "") == target_id:
-                        return True
-            return False
-
-        def _row_contradicts_target(row: _RentalRow) -> bool:
-            if not target_reward_folded or not row.reward_tiles:
-                return False
-            return not any(_fold_support_name(rt) in target_reward_folded for rt in row.reward_tiles)
-
-        if not st.setup_rental_exhausted and not pass_exhausted:
+        def _search_target_pass(
+            info: _RentalTargetInfo,
+            *,
+            scroll_up: bool,
+            is_fallback: bool,
+        ) -> dict[str, Any] | None:
             matching_rows = [
                 r for r in rental_rows
-                if _row_matches_target(r) and r.row_id not in st.setup_rental_inspected_rows
+                if _rental_row_matches(info, r, data_dir=st.run_data_dir)
+                and r.row_id not in st.setup_rental_inspected_rows
             ]
             if matching_rows:
                 matching_rows.sort(key=lambda r: (-r.level, -r.limit_break, round(r.y_min, 3)))
                 best = matching_rows[0]
                 st.setup_rental_picked = True
                 st.setup_rental_inspected_rows.append(best.row_id)
-                result["recommendation"] = {
+                rec_match: dict[str, Any] = {
                     "action": "select_rental_card",
                     "step": step_tag,
                     "pick": best.tap_el.text,
                     "target_match": True,
-                    "target_rental_id": target_id or None,
+                    "target_rental_id": info.id or None,
                 }
+                if is_fallback:
+                    rec_match["fallback"] = True
+                    rec_match["expected_rental_id"] = primary_info.id or None
+                result["recommendation"] = rec_match
                 result["planned_tap"] = {
                     "label": best.tap_el.text,
                     "point": list(best.tap_el.centre),
-                    "reason": f"select matching target friend rental ({target_name or target_id} via {best.tap_el.text})",
+                    "reason": (
+                        f"select matching fallback friend rental ({info.name or info.id} via {best.tap_el.text})"
+                        if is_fallback
+                        else f"select matching target friend rental ({info.name or info.id} via {best.tap_el.text})"
+                    ),
                 }
                 return result
 
-            uninspected = [
-                r for r in rental_rows
-                if r.row_id not in st.setup_rental_inspected_rows
-                and not _row_contradicts_target(r)
-                and not (has_friend_list_layout and not r.has_plv and r.y_min < 0.45)
-            ]
-            if uninspected:
-                probe = uninspected[0]
-                st.setup_rental_picked = True
-                st.setup_rental_inspected_rows.append(probe.row_id)
-                result["recommendation"] = {
-                    "action": "select_rental_card",
-                    "step": step_tag,
-                    "pick": probe.tap_el.text,
-                    "inspecting": True,
-                    "target_rental_id": target_id or None,
-                }
-                result["planned_tap"] = {
-                    "label": probe.tap_el.text,
-                    "point": list(probe.tap_el.centre),
-                    "reason": f"inspect friend rental card ({probe.tap_el.text}) for target {target_name or target_id}",
-                }
-                return result
+            if not is_fallback:
+                uninspected = [
+                    r for r in rental_rows
+                    if r.row_id not in st.setup_rental_inspected_rows
+                    and not _rental_row_contradicts(info, r)
+                    and not (has_friend_list_layout and not r.has_plv and r.y_min < 0.45)
+                ]
+                if uninspected:
+                    probe = uninspected[0]
+                    st.setup_rental_picked = True
+                    st.setup_rental_inspected_rows.append(probe.row_id)
+                    result["recommendation"] = {
+                        "action": "select_rental_card",
+                        "step": step_tag,
+                        "pick": probe.tap_el.text,
+                        "inspecting": True,
+                        "target_rental_id": info.id or None,
+                    }
+                    result["planned_tap"] = {
+                        "label": probe.tap_el.text,
+                        "point": list(probe.tap_el.centre),
+                        "reason": f"inspect friend rental card ({probe.tap_el.text}) for target {info.name or info.id}",
+                    }
+                    return result
 
-            swipe = _rental_list_swipe(v)
+            swipe = _rental_list_swipe(v, up=scroll_up)
             if swipe is not None and st.setup_rental_scrolls < RENTAL_PICKER_MAX_SCROLLS:
                 st.setup_rental_scrolls += 1
                 st.setup_rental_last_viewport = viewport_sig
-                result["recommendation"] = {
+                direction = "up" if scroll_up else "down"
+                rec_scroll: dict[str, Any] = {
                     "action": "scroll_rental_picker",
                     "step": step_tag,
                     "scroll": st.setup_rental_scrolls,
                     "refresh": st.setup_rental_refreshes,
-                    "target_rental_id": target_id or None,
+                    "target_rental_id": info.id or None,
                 }
+                if scroll_up:
+                    rec_scroll["direction"] = "up"
+                if is_fallback:
+                    rec_scroll["fallback"] = True
+                    rec_scroll["expected_rental_id"] = primary_info.id or None
+                result["recommendation"] = rec_scroll
                 result["planned_tap"] = {
                     "label": "フレンドリスト",
                     "point": list(swipe[0]),
                     "drag_to": list(swipe[1]),
-                    "reason": f"scroll rental_picker down ({st.setup_rental_scrolls}/{RENTAL_PICKER_MAX_SCROLLS}) for {target_name or target_id}",
-                }
-                return result
-
-            pass_exhausted = True
-
-        if pass_exhausted and not st.setup_rental_exhausted:
-            refresh_pt = (
-                _rental_refresh_point(v)
-                if st.setup_rental_refreshes < RENTAL_PICKER_MAX_REFRESHES
-                else None
-            )
-            if refresh_pt is not None:
-                st.setup_rental_refreshes += 1
-                st.setup_rental_scrolls = 0
-                st.setup_rental_inspected_rows.clear()
-                st.setup_rental_last_viewport = ()
-                st.setup_rental_exhausted = False
-                result["recommendation"] = {
-                    "action": "refresh_rental_picker",
-                    "step": step_tag,
-                    "refresh": st.setup_rental_refreshes,
-                    "target_rental_id": target_id or None,
-                }
-                result["planned_tap"] = {
-                    "label": "リスト更新",
-                    "point": list(refresh_pt),
                     "reason": (
-                        f"refresh rental_picker friend list "
-                        f"({st.setup_rental_refreshes}/{RENTAL_PICKER_MAX_REFRESHES}) "
-                        f"for {target_name or target_id}"
+                        f"scroll rental_picker {direction} "
+                        f"({st.setup_rental_scrolls}/{RENTAL_PICKER_MAX_SCROLLS}) "
+                        f"for {info.name or info.id}"
                     ),
                 }
                 return result
+            return None
+
+        if not st.setup_rental_exhausted and not pass_exhausted:
+            found_step = _search_target_pass(
+                active_info, scroll_up=using_fallback, is_fallback=using_fallback
+            )
+            if found_step is not None:
+                return found_step
+            pass_exhausted = True
+
+        if pass_exhausted and not st.setup_rental_exhausted:
+            if not using_fallback:
+                refresh_pt = (
+                    _rental_refresh_point(v)
+                    if st.setup_rental_refreshes < RENTAL_PICKER_MAX_REFRESHES
+                    else None
+                )
+                if refresh_pt is not None:
+                    st.setup_rental_refreshes += 1
+                    st.setup_rental_scrolls = 0
+                    st.setup_rental_inspected_rows.clear()
+                    st.setup_rental_last_viewport = ()
+                    st.setup_rental_exhausted = False
+                    st.setup_rental_seen_fallback_ids.clear()
+                    st.setup_rental_fallback_target = None
+                    result["recommendation"] = {
+                        "action": "refresh_rental_picker",
+                        "step": step_tag,
+                        "refresh": st.setup_rental_refreshes,
+                        "target_rental_id": primary_info.id or None,
+                    }
+                    result["planned_tap"] = {
+                        "label": "リスト更新",
+                        "point": list(refresh_pt),
+                        "reason": (
+                            f"refresh rental_picker friend list "
+                            f"({st.setup_rental_refreshes}/{RENTAL_PICKER_MAX_REFRESHES}) "
+                            f"for {primary_info.name or primary_info.id}"
+                        ),
+                    }
+                    return result
+
+                chosen_fb = next(
+                    (fb for fb in fallback_infos if fb.id and fb.id in st.setup_rental_seen_fallback_ids),
+                    None,
+                )
+                if chosen_fb is not None:
+                    st.setup_rental_fallback_target = dict(chosen_fb.spec)
+                    st.setup_rental_scrolls = 0
+                    st.setup_rental_inspected_rows.clear()
+                    st.setup_rental_last_viewport = ()
+                    result["parsed"]["target_rental_id"] = chosen_fb.id or None
+                    result["parsed"]["target_rental_name"] = chosen_fb.name or None
+                    result["parsed"]["fallback_rental_active"] = True
+                    if confirm_active and _rental_header_matches(chosen_fb, header_rec, header_name, header_reward):
+                        return _emit_matched_confirm(chosen_fb, is_fallback=True)
+                    fb_step = _search_target_pass(chosen_fb, scroll_up=True, is_fallback=True)
+                    if fb_step is not None:
+                        return fb_step
             st.setup_rental_exhausted = True
 
         # 6a. Exhausted friend list without finding target: confirm picked fallback and sync `terminal_setup`.
@@ -1742,7 +1907,7 @@ def _plan_rental_picker(
                 reason=f"confirm fallback friend rental card ({(actual_entry or {}).get('name') or header_name or 'selected'})",
                 extra_rec={
                     "fallback": True,
-                    "expected_rental_id": target_id or None,
+                    "expected_rental_id": primary_info.id or None,
                     "rental_id": actual_entry.get("id") if actual_entry else None,
                     "rental_name": actual_entry.get("name") if actual_entry else header_name,
                 },
@@ -1754,8 +1919,20 @@ def _plan_rental_picker(
         if has_friend_list_layout
         else rental_rows
     ) or rental_rows
+
+    def _fallback_sort_key(row: _RentalRow) -> tuple[int, int, int, float]:
+        prio = next(
+            (
+                idx
+                for idx, fb in enumerate(fallback_infos)
+                if _rental_row_matches(fb, row, data_dir=st.run_data_dir)
+            ),
+            len(fallback_infos),
+        )
+        return (prio, -row.level, -row.limit_break, round(row.y_min, 3))
+
     best_row = (
-        sorted(fallback_pool, key=lambda r: (-r.level, -r.limit_break, round(r.y_min, 3)))[0]
+        sorted(fallback_pool, key=_fallback_sort_key)[0]
         if target_spec is not None
         else fallback_pool[0]
     )
@@ -1765,9 +1942,9 @@ def _plan_rental_picker(
         "step": step_tag,
         "pick": best_row.tap_el.text,
     }
-    if target_spec is not None:
+    if target_spec is not None and primary_info is not None:
         rec_pick["fallback"] = True
-        rec_pick["expected_rental_id"] = target_id or None
+        rec_pick["expected_rental_id"] = primary_info.id or None
     result["recommendation"] = rec_pick
     result["planned_tap"] = {
         "label": best_row.tap_el.text,
@@ -4317,6 +4494,7 @@ class ProduceState:
     setup_rental_picked: bool = False
     setup_rental_filter_toggled: bool = False
     setup_rental_target: dict[str, Any] | None = None
+    setup_rental_fallbacks: list[dict[str, Any]] = field(default_factory=list)
     setup_rental_actual: dict[str, Any] | None = None
     setup_rental_verified: bool = False
     setup_rental_scrolls: int = 0
@@ -4324,6 +4502,8 @@ class ProduceState:
     setup_rental_inspected_rows: list[str] = field(default_factory=list, repr=False)
     setup_rental_last_viewport: tuple[str, ...] = field(default=(), repr=False)
     setup_rental_exhausted: bool = False
+    setup_rental_seen_fallback_ids: list[str] = field(default_factory=list, repr=False)
+    setup_rental_fallback_target: dict[str, Any] | None = field(default=None, repr=False)
     setup_challenge_items_done: bool = False
     setup_challenge_slot_idx: int = 0
     setup_challenge_picking_item: str = ""
@@ -4897,6 +5077,7 @@ class ProduceState:
             "setup_rental_picked": self.setup_rental_picked,
             "setup_rental_filter_toggled": self.setup_rental_filter_toggled,
             "setup_rental_target": dict(self.setup_rental_target) if isinstance(self.setup_rental_target, Mapping) else None,
+            "setup_rental_fallbacks": [dict(fb) for fb in self.setup_rental_fallbacks if isinstance(fb, Mapping)],
             "setup_rental_actual": dict(self.setup_rental_actual) if isinstance(self.setup_rental_actual, Mapping) else None,
             "setup_rental_verified": self.setup_rental_verified,
             "setup_challenge_items_done": self.setup_challenge_items_done,
@@ -5002,6 +5183,9 @@ class ProduceState:
                 if isinstance(raw.get("setup_rental_target"), Mapping)
                 else None
             ),
+            setup_rental_fallbacks=[
+                dict(fb) for fb in (raw.get("setup_rental_fallbacks") or ()) if isinstance(fb, Mapping)
+            ],
             setup_rental_actual=(
                 dict(raw["setup_rental_actual"])
                 if isinstance(raw.get("setup_rental_actual"), Mapping)
@@ -9689,7 +9873,7 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                     tap.update(point=list(swipe[0]), drag_to=list(swipe[1]))
                     return report
             if action == "scroll_rental_picker":
-                swipe = _rental_list_swipe(v)
+                swipe = _rental_list_swipe(v, up=rec.get("direction") == "up")
                 if swipe is not None:
                     tap.update(point=list(swipe[0]), drag_to=list(swipe[1]))
                     return report
@@ -15726,6 +15910,19 @@ def _hydrate_state_from_loadout(state: ProduceState, loadout_arg: str, data_dir:
     if isinstance(rental_spec, Mapping) and state.setup_rental_target is None:
         state.setup_rental_target = dict(rental_spec)
         changed = True
+    raw_fallbacks = raw.get("rental_support_fallbacks")
+    if raw_fallbacks and not state.setup_rental_fallbacks:
+        primary_id = str(
+            (state.setup_rental_target or {}).get("id")
+            or (rental_spec.get("id") if isinstance(rental_spec, Mapping) else "")
+            or ""
+        )
+        resolved_fallbacks = _resolve_rental_support_fallbacks(
+            raw_fallbacks, primary_id=primary_id, data_dir=data_dir
+        )
+        if resolved_fallbacks:
+            state.setup_rental_fallbacks = resolved_fallbacks
+            changed = True
     if not state.terminal_version and not state.campaign_origin and state.campaign_sources:
         origin_id = state.campaign_sources[0]
         origin_path = runs_dir(data_dir) / f"{origin_id}.json"
@@ -19171,6 +19368,8 @@ async def produce_play(r: Run) -> str:
                         refresh_num = int(rec.get("refresh") or 0)
                         if refresh_num > 0:
                             scroll_tag = f"r{refresh_num}-{scroll_tag}"
+                        if rec.get("direction") == "up":
+                            scroll_tag = f"up-{scroll_tag}"
                         cues = (*cues, f"scroll:{scroll_tag}")
                         coarse_label = f"{label_clean}@{scroll_tag}"
                     elif screen == "setup_wizard" and rec_action == "refresh_rental_picker":
