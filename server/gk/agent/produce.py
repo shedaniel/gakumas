@@ -858,7 +858,7 @@ def _find_rental_plan_filter_el(v: View) -> El | None:
 
 
 RENTAL_PICKER_MAX_SCROLLS = 10
-RENTAL_PICKER_MAX_REFRESHES = 2
+RENTAL_PICKER_MAX_REFRESHES = 3
 _RENTAL_LV_RE = re.compile(r"(?:^|\b)LV\.?\s*(\d{1,3})\b", re.IGNORECASE)
 _RENTAL_LV_LB_RE = re.compile(r"\b(\d{2})[.\s]*([xX×★☆◆◇凸]{1,4})\b")
 _RENTAL_LB_RE = re.compile(r"(?:LB|凸)\s*([0-4])", re.IGNORECASE)
@@ -1641,7 +1641,10 @@ def _plan_rental_picker(
     confirm_ready = bool(
         confirm_active
         and (
-            (header_matches_target or (st.setup_rental_exhausted and st.setup_rental_picked))
+            (
+                header_matches_target
+                or (st.setup_rental_allow_fallback and st.setup_rental_exhausted and st.setup_rental_picked)
+            )
             if target_spec is not None
             else st.setup_rental_picked
         )
@@ -1839,6 +1842,24 @@ def _plan_rental_picker(
                 return result
             return None
 
+        def _emit_stop_target_not_found() -> dict[str, Any]:
+            assert primary_info is not None
+            exp_id = primary_info.id or "?"
+            exp_name = primary_info.name or "?"
+            result["recommendation"] = {
+                "action": "stop_rental_target_not_found",
+                "step": step_tag,
+                "expected_rental_id": primary_info.id or None,
+                "expected_rental_name": primary_info.name or None,
+                "refreshes": st.setup_rental_refreshes,
+                "max_refreshes": RENTAL_PICKER_MAX_REFRESHES,
+                "reason": (
+                    f"required rental_support {exp_id} ({exp_name}) "
+                    f"not found after {st.setup_rental_refreshes} refreshes"
+                ),
+            }
+            return result
+
         if not st.setup_rental_exhausted and not pass_exhausted:
             found_step = _search_target_pass(
                 active_info, scroll_up=using_fallback, is_fallback=using_fallback
@@ -1879,6 +1900,10 @@ def _plan_rental_picker(
                     }
                     return result
 
+                if not st.setup_rental_allow_fallback:
+                    st.setup_rental_exhausted = True
+                    return _emit_stop_target_not_found()
+
                 chosen_fb = next(
                     (fb for fb in fallback_infos if fb.id and fb.id in st.setup_rental_seen_fallback_ids),
                     None,
@@ -1898,7 +1923,12 @@ def _plan_rental_picker(
                         return fb_step
             st.setup_rental_exhausted = True
 
-        # 6a. Exhausted friend list without finding target: confirm picked fallback and sync `terminal_setup`.
+        # Strict fail-closed default when required `rental_support` cannot be rented.
+        if not st.setup_rental_allow_fallback:
+            return _emit_stop_target_not_found()
+
+        # 6a. Exhausted friend list without finding target (explicit fallback opt-in only):
+        #     confirm picked fallback and sync `terminal_setup`.
         if confirm_active and st.setup_rental_picked:
             actual_entry = _build_rental_setup_entry(header_rec) if header_rec is not None else None
             return _emit_confirm(
@@ -4581,6 +4611,7 @@ class ProduceState:
     setup_rental_filter_toggled: bool = False
     setup_rental_target: dict[str, Any] | None = None
     setup_rental_fallbacks: list[dict[str, Any]] = field(default_factory=list)
+    setup_rental_allow_fallback: bool = False
     setup_rental_actual: dict[str, Any] | None = None
     setup_rental_verified: bool = False
     setup_rental_scrolls: int = 0
@@ -5164,6 +5195,7 @@ class ProduceState:
             "setup_rental_filter_toggled": self.setup_rental_filter_toggled,
             "setup_rental_target": dict(self.setup_rental_target) if isinstance(self.setup_rental_target, Mapping) else None,
             "setup_rental_fallbacks": [dict(fb) for fb in self.setup_rental_fallbacks if isinstance(fb, Mapping)],
+            "setup_rental_allow_fallback": self.setup_rental_allow_fallback,
             "setup_rental_actual": dict(self.setup_rental_actual) if isinstance(self.setup_rental_actual, Mapping) else None,
             "setup_rental_verified": self.setup_rental_verified,
             "setup_challenge_items_done": self.setup_challenge_items_done,
@@ -5272,6 +5304,7 @@ class ProduceState:
             setup_rental_fallbacks=[
                 dict(fb) for fb in (raw.get("setup_rental_fallbacks") or ()) if isinstance(fb, Mapping)
             ],
+            setup_rental_allow_fallback=bool(raw.get("setup_rental_allow_fallback")),
             setup_rental_actual=(
                 dict(raw["setup_rental_actual"])
                 if isinstance(raw.get("setup_rental_actual"), Mapping)
@@ -15567,7 +15600,7 @@ def _post_tap_settle_s(
             return SETTLE_MODERATE_S
         if action == "dismiss_popup":
             return SETTLE_FAST_S
-    if not post_produce and action in ("setup_next", "dismiss_setup_modal"):
+    if not post_produce and action in ("setup_next", "dismiss_setup_modal", "refresh_rental_picker"):
         return max(SETTLE_MODERATE_S, SETTLE_SETUP_TRANSITION_S)
     if action == "confirm_delete":
         return max(SETTLE_MODERATE_S, SETTLE_SETUP_TRANSITION_S)
@@ -16065,6 +16098,9 @@ def _hydrate_state_from_loadout(state: ProduceState, loadout_arg: str, data_dir:
     rental_spec = raw.get("rental_support")
     if isinstance(rental_spec, Mapping) and state.setup_rental_target is None:
         state.setup_rental_target = dict(rental_spec)
+        changed = True
+    if raw.get("allow_rental_fallback") is True and not state.setup_rental_allow_fallback:
+        state.setup_rental_allow_fallback = True
         changed = True
     raw_fallbacks = raw.get("rental_support_fallbacks")
     if raw_fallbacks and not state.setup_rental_fallbacks:
@@ -20008,6 +20044,14 @@ async def produce_play(r: Run) -> str:
                         f"stopped safely: no matching {plan_name} preset on {step_name} "
                         f"({stop_reason}); checked {len(checked) or 1} preset(s): {checked_str}"
                     )
+                    state.status = "stopped"
+                    state.history.append(event)
+                    state.guard_audit = list(guard.audit_log)
+                    save_run(data_dir, state, event)
+                    await r.step(f"step {step_idx}: {msg}", "error")
+                    return msg
+                if rec_action == "stop_rental_target_not_found":
+                    msg = f"stopped safely: {rec.get('reason') or rec_action}"
                     state.status = "stopped"
                     state.history.append(event)
                     state.guard_audit = list(guard.audit_log)

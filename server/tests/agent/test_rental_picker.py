@@ -209,7 +209,12 @@ def _target_rental() -> dict:
     }
 
 
-def _make_state(data_dir: Path, *, with_target: bool = True) -> produce.ProduceState:
+def _make_state(
+    data_dir: Path,
+    *,
+    with_target: bool = True,
+    allow_fallback: bool = False,
+) -> produce.ProduceState:
     st = produce.ProduceState(
         run_id="t-rental-target",
         idol="葛城リーリヤ【Agitato】",
@@ -217,6 +222,7 @@ def _make_state(data_dir: Path, *, with_target: bool = True) -> produce.ProduceS
         dry_run=False,
     )
     st.run_data_dir = data_dir
+    st.setup_rental_allow_fallback = allow_fallback
     if with_target:
         st.setup_rental_target = _target_rental()
         st.terminal_setup = {
@@ -360,7 +366,7 @@ def test_rental_picker_scrolls_below_fold_using_anchor_geometry_then_selects(tmp
 def test_rental_picker_absent_target_falls_back_and_syncs_terminal_setup(tmp_path: Path, caplog):
     _write_master_supports(tmp_path)
     guard = ProduceGuard()
-    st = _make_state(tmp_path)
+    st = _make_state(tmp_path, allow_fallback=True)
 
     # Viewport 1: no target -> scrolls down.
     v_end = _rental_view(
@@ -403,7 +409,7 @@ def test_rental_picker_absent_target_falls_back_and_syncs_terminal_setup(tmp_pat
 def test_rental_picker_absent_unresolved_fallback_clears_stale_terminal_setup(tmp_path: Path, caplog):
     _write_master_supports(tmp_path)
     guard = ProduceGuard()
-    st = _make_state(tmp_path)
+    st = _make_state(tmp_path, allow_fallback=True)
 
     v_unknown = _rental_view(
         header_name="未知のサポートカード",
@@ -436,7 +442,7 @@ def test_rental_picker_absent_unresolved_fallback_clears_stale_terminal_setup(tm
 def test_rental_picker_exhausted_fallback_does_not_confirm_preselected_plan_mismatch(tmp_path: Path, caplog):
     _write_master_supports(tmp_path)
     guard = ProduceGuard()
-    st = _make_state(tmp_path)
+    st = _make_state(tmp_path, allow_fallback=True)
 
     # Row 0 is preselected in the header with `プラン不一致`; row 1 is eligible but not the target.
     v_mismatch_preselected = _rental_view(
@@ -843,19 +849,18 @@ def test_rental_picker_viewport_sig_ignores_plv_case_jitter_and_clipped_top_edge
     assert st.setup_rental_last_viewport == ("もりぞう|plv66", "よッたんP|plv62")
 
     # Next frame: clipped fragment jittered (`45x螺20`) and `PLv66` -> `PLV66`.
-    # Must detect bottom exhaustion immediately (1 no-op scroll, not 5!) and select `もりぞう` (not `45x螺20`).
+    # Must detect bottom exhaustion immediately (1 no-op scroll, not 5!) and fail closed by default.
     v2 = _bottom_view("45x螺20", "PLV66", ts=2.0)
     rep2 = produce.scout_scene(v2, state=st, guard=guard)
-    assert rep2["recommendation"]["action"] == "select_rental_card"
-    assert rep2["recommendation"]["fallback"] is True
-    assert rep2["planned_tap"]["label"] == "もりぞう"
+    assert rep2["recommendation"]["action"] == "stop_rental_target_not_found"
+    assert rep2["planned_tap"] is None
     assert st.setup_rental_exhausted is True
 
 
-def test_rental_picker_bounded_refresh_finds_target_and_caps_at_two_refreshes(tmp_path: Path, caplog):
-    """Wave 65A Bug 3: Exhausting a pass triggers bounded `リスト更新` (anchored from `Lv`,
-    up to 2x), resets scroll/inspect state, finds target on refreshed pass, and falls back
-    cleanly after 2 refreshes if still absent."""
+def test_rental_picker_bounded_refresh_finds_target_and_fails_closed_after_three_refreshes(tmp_path: Path):
+    """Wave 66B: Exhausting a pass triggers bounded `リスト更新` (anchored from `Lv`,
+    up to 3x), resets scroll/inspect state, finds target on refreshed pass, and FAILS
+    CLOSED (`stop_rental_target_not_found`, zero `決定` tap) after 3 refreshes if still absent."""
     _write_master_supports(tmp_path)
     guard = ProduceGuard()
 
@@ -932,35 +937,33 @@ def test_rental_picker_bounded_refresh_finds_target_and_caps_at_two_refreshes(tm
     rep_confirm = produce.scout_scene(v_confirm, state=st_find, guard=guard)
     assert rep_confirm["recommendation"]["action"] == "confirm_rental"
     assert rep_confirm["recommendation"]["rental_id"] == "s_card-3-0093"
+    assert st_find.terminal_setup["rental_support"]["id"] == "s_card-3-0093"
     assert st_find.setup_rental_refreshes == 0
 
-    # --- Case B: Target absent across initial + 2 refreshes -> falls back cleanly ---
+    # --- Case B: Target absent across initial + 3 refreshes -> FAILS CLOSED (zero `決定` tap) ---
     st_cap = _make_state(tmp_path)
-    # Pass 0 -> scroll -> refresh 1
+    for expected_ref in (1, 2, 3):
+        assert produce.scout_scene(v_miss, state=st_cap, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+        ref_rep = produce.scout_scene(v_miss, state=st_cap, guard=guard)
+        assert ref_rep["recommendation"]["action"] == "refresh_rental_picker"
+        assert ref_rep["recommendation"]["refresh"] == expected_ref
+    # Pass 3 -> scroll -> exhausted (no 4th refresh!) -> strict fail-closed stop!
     assert produce.scout_scene(v_miss, state=st_cap, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
-    r1 = produce.scout_scene(v_miss, state=st_cap, guard=guard)
-    assert r1["recommendation"]["action"] == "refresh_rental_picker"
-    assert r1["recommendation"]["refresh"] == 1
-    # Pass 1 -> scroll -> refresh 2
-    assert produce.scout_scene(v_miss, state=st_cap, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
-    r2 = produce.scout_scene(v_miss, state=st_cap, guard=guard)
-    assert r2["recommendation"]["action"] == "refresh_rental_picker"
-    assert r2["recommendation"]["refresh"] == 2
-    # Pass 2 -> scroll -> exhausted (no 3rd refresh!) -> fallback select -> confirm
-    assert produce.scout_scene(v_miss, state=st_cap, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
-    fb_pick = produce.scout_scene(v_miss, state=st_cap, guard=guard)
-    assert fb_pick["recommendation"]["action"] == "select_rental_card"
-    assert fb_pick["recommendation"]["fallback"] is True
-    assert fb_pick["planned_tap"]["label"] == "ひびの"
-    assert st_cap.setup_rental_refreshes == 2
+    stop_rep = produce.scout_scene(v_miss, state=st_cap, guard=guard)
+    assert stop_rep["recommendation"]["action"] == "stop_rental_target_not_found"
+    assert stop_rep["recommendation"]["expected_rental_id"] == "s_card-3-0093"
+    assert stop_rep["recommendation"]["refreshes"] == 3
+    assert "s_card-3-0093" in stop_rep["recommendation"]["reason"]
+    assert "3 refreshes" in stop_rep["recommendation"]["reason"]
+    assert stop_rep["planned_tap"] is None
+    assert st_cap.setup_rental_refreshes == 3
     assert st_cap.setup_rental_exhausted is True
+    assert st_cap.setup_rental_verified is False
 
-    with caplog.at_level(logging.WARNING, logger="gk.agent.produce"):
-        fb_confirm = produce.scout_scene(v_miss, state=st_cap, guard=guard)
-    assert fb_confirm["recommendation"]["action"] == "confirm_rental"
-    assert fb_confirm["recommendation"]["fallback"] is True
-    assert st_cap.terminal_setup["rental_support"]["id"] == "s_card-3-0099"
-    assert st_cap.setup_rental_refreshes == 0
+    # Even if called again after exhaustion, stays strictly fail-closed (never taps `決定`).
+    stop_rep2 = produce.scout_scene(v_miss, state=st_cap, guard=guard)
+    assert stop_rep2["recommendation"]["action"] == "stop_rental_target_not_found"
+    assert stop_rep2["planned_tap"] is None
 
     # --- Case C: Fail closed when dialog is open or `Lv` anchor is absent ---
     v_dialog = View([*v_miss.elements, _el("dialog", "確認", 0.1, 0.3, 0.8, 0.4)], v_miss.ts)
@@ -1065,17 +1068,36 @@ def test_rental_picker_fallbacks_hydrate_and_prefer_primary_when_present(tmp_pat
     st.run_data_dir = tmp_path
     st.terminal_setup = dict(loadout_payload)
     assert produce._hydrate_state_from_loadout(st, "auto", tmp_path) is True
+    # Strict fail-closed default: `allow_rental_fallback` is False unless explicitly opted in.
+    assert st.setup_rental_allow_fallback is False
     assert [fb["id"] for fb in st.setup_rental_fallbacks] == [
         "s_card-3-0069",
         "s_card-3-0007",
         "s_card-3-0025",
     ]
     restored = produce.ProduceState.from_dict(st.to_dict())
+    assert restored.setup_rental_allow_fallback is False
     assert [fb["id"] for fb in restored.setup_rental_fallbacks] == [
         "s_card-3-0069",
         "s_card-3-0007",
         "s_card-3-0025",
     ]
+
+    # Explicit opt-in (`allow_rental_fallback: true`) hydrates and round-trips cleanly.
+    loadout_opt_in = dict(loadout_payload, allow_rental_fallback=True)
+    (produce_dir / "loadout_agitato.json").write_text(
+        json.dumps(loadout_opt_in, ensure_ascii=False), encoding="utf-8"
+    )
+    st_opt = produce.ProduceState(
+        run_id="t-rental-fb-optin",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+    )
+    st_opt.run_data_dir = tmp_path
+    assert produce._hydrate_state_from_loadout(st_opt, "auto", tmp_path) is True
+    assert st_opt.setup_rental_allow_fallback is True
+    assert produce.ProduceState.from_dict(st_opt.to_dict()).setup_rental_allow_fallback is True
 
     # Primary target and fallback #1 both present -> selects primary immediately, ignores fallbacks.
     guard = ProduceGuard()
@@ -1122,8 +1144,8 @@ def test_rental_picker_selects_highest_priority_fallback_after_refreshes_and_syn
         data_dir=tmp_path,
     )
 
-    # --- Case A: Fallback #1 (`s_card-3-0069`) present on final viewport after 2 refreshes ---
-    st_a = _make_state(tmp_path)
+    # --- Case A: Fallback #1 (`s_card-3-0069`) present on final viewport after 3 refreshes (explicit opt-in) ---
+    st_a = _make_state(tmp_path, allow_fallback=True)
     st_a.setup_rental_fallbacks = list(fallbacks)
     v_fb1 = _add_lv_toolbar(
         _rental_view(
@@ -1136,12 +1158,11 @@ def test_rental_picker_selects_highest_priority_fallback_after_refreshes_and_syn
             ts=1.0,
         )
     )
-    # Pass 0 + Pass 1 still refresh first (never settle for fallback before primary refreshes exhaust!).
-    assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
-    assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "refresh_rental_picker"
-    assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
-    assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "refresh_rental_picker"
-    # Pass 2 (final): scroll -> exhausted -> immediately selects fallback #1 (`s_card-3-0069`).
+    # Passes 0..2 still refresh first (never settle for fallback before primary refreshes exhaust!).
+    for _ in range(produce.RENTAL_PICKER_MAX_REFRESHES):
+        assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+        assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "refresh_rental_picker"
+    # Final pass: scroll -> exhausted -> immediately selects fallback #1 (`s_card-3-0069`).
     assert produce.scout_scene(v_fb1, state=st_a, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
     rep_pick = produce.scout_scene(v_fb1, state=st_a, guard=guard)
     assert rep_pick["recommendation"]["action"] == "select_rental_card"
@@ -1177,7 +1198,7 @@ def test_rental_picker_selects_highest_priority_fallback_after_refreshes_and_syn
 
     # --- Case B: Fallback #1 absent; Fallback #2 (`0007`) seen at top, Fallback #3 (`0025`) at bottom ---
     # Must prefer higher-priority Fallback #2 (`0007`) via bounded upward scroll.
-    st_b = _make_state(tmp_path)
+    st_b = _make_state(tmp_path, allow_fallback=True)
     st_b.setup_rental_fallbacks = list(fallbacks)
     st_b.setup_rental_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
     v_top = _rental_view(
@@ -1214,7 +1235,7 @@ def test_rental_picker_selects_highest_priority_fallback_after_refreshes_and_syn
     class _FakeRun:
         service = None
 
-    st_live = _make_state(tmp_path)
+    st_live = _make_state(tmp_path, allow_fallback=True)
     st_live.setup_rental_fallbacks = list(fallbacks)
     st_live.setup_rental_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
     st_live.setup_rental_fallback_target = fallbacks[1]
@@ -1256,7 +1277,7 @@ def test_rental_picker_all_fallbacks_absent_falls_back_cleanly_without_looping(t
         primary_id="s_card-3-0093",
         data_dir=tmp_path,
     )
-    st = _make_state(tmp_path)
+    st = _make_state(tmp_path, allow_fallback=True)
     st.setup_rental_fallbacks = list(fallbacks)
     st.setup_rental_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
 
@@ -1284,7 +1305,7 @@ def test_rental_picker_all_fallbacks_absent_falls_back_cleanly_without_looping(t
     assert st.terminal_setup["rental_support"]["id"] == "s_card-3-0099"
 
     # Also verify bounded reverse-scroll exhaustion when a previously seen fallback disappears on scroll-up.
-    st_vanish = _make_state(tmp_path)
+    st_vanish = _make_state(tmp_path, allow_fallback=True)
     st_vanish.setup_rental_fallbacks = list(fallbacks)
     st_vanish.setup_rental_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
     st_vanish.setup_rental_seen_fallback_ids = ["s_card-3-0007"]
@@ -1334,6 +1355,7 @@ def test_run24_saved_rental_picker_scenes_select_top3_fallback_instead_of_0099(t
         plan="センス",
         dry_run=False,
     )
+    st.setup_rental_allow_fallback = True
     st.setup_rental_target = _target_rental()
     st.setup_rental_fallbacks = produce._resolve_rental_support_fallbacks(
         ["s_card-3-0069", "s_card-3-0007", "s_card-3-0025"],
@@ -1394,3 +1416,39 @@ def test_run24_saved_rental_picker_scenes_select_top3_fallback_instead_of_0099(t
     assert rep_confirm["recommendation"]["rental_id"] == "s_card-3-0069"
     assert rep_confirm["planned_tap"]["label"] == "決定"
     assert st.terminal_setup["rental_support"]["id"] == "s_card-3-0069"
+
+
+def test_run25_saved_rental_picker_refresh_lands_on_real_bottom_button():
+    """Wave 66B: Replay Run #25's saved `rental_picker` scenes (`scene-066.jpg`, `scene-068.jpg`,
+    `scene-085.jpg`, `scene-086.jpg`) and verify `_rental_refresh_point()` lands squarely on
+    the real bottom circular-arrows refresh pill `[↻]` (`x in [0.4963, 0.6056]`, `y in [0.8208, 0.8531]`)
+    — NOT on `[▽ Lv]` or the right-hand sort toggle `[↓≡]` — and passes `ProduceGuard.check_tap == 'allow'`."""
+    evidence_path = Path(
+        "/media/gakumas/data/produce/evidence/20261229-003957-初-legend-葛城リーリヤ_Agitato_/events.jsonl"
+    )
+    if not evidence_path.is_file():
+        pytest.skip("Run #25 evidence trace not present on this host")
+
+    target_files = ("scene-066.jpg", "scene-068.jpg", "scene-085.jpg", "scene-086.jpg")
+    scenes_by_file: dict[str, View] = {}
+    with evidence_path.open(encoding="utf-8") as fh:
+        for line in fh:
+            ev = json.loads(line)
+            if ev.get("event") == "scene":
+                fname = (ev.get("image") or {}).get("file")
+                if fname in target_files:
+                    scenes_by_file[fname] = View.parse(ev["scene"])
+            if len(scenes_by_file) == len(target_files):
+                break
+    assert set(scenes_by_file) == set(target_files)
+
+    guard = ProduceGuard()
+    for fname in target_files:
+        v = scenes_by_file[fname]
+        pt = produce._rental_refresh_point(v)
+        assert pt is not None, f"missing refresh point on {fname}"
+        rx, ry = pt
+        # Measured pixel bounds of `[↻]` refresh pill on Run #25 `scene-066.jpg` (540x960).
+        assert 0.4963 <= rx <= 0.6056, f"{fname}: rx={rx} outside [↻] pill"
+        assert 0.8208 <= ry <= 0.8531, f"{fname}: ry={ry} outside [↻] pill"
+        assert guard.check_tap(v, "リスト更新", "refresh rental_picker friend list")["decision"] == "allow"

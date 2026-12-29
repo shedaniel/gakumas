@@ -9413,9 +9413,146 @@ def test_setup_and_rental_settle_durations():
     assert produce._post_tap_settle_s("setup_modal", {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}, {"label": "プロデュース終了"}, post_produce=True) == produce.SETTLE_MODERATE_S
 
     assert produce._post_tap_settle_s("setup_wizard", {"action": "open_rental_picker"}, {"label": "レンタルのみ"}) == produce.SETTLE_MODERATE_S
+    assert produce._post_tap_settle_s("setup_wizard", {"action": "refresh_rental_picker"}, {"label": "リスト更新"}) >= 0.85
     assert produce._post_tap_settle_s("setup_wizard", {"action": "select_rental_card"}, {"label": "フレンド"}) == produce.SETTLE_MODERATE_S
     assert produce._post_tap_settle_s("setup_wizard", {"action": "confirm_rental"}, {"label": "決定"}) == produce.SETTLE_MODERATE_S
     assert produce._post_tap_settle_s("scenario_select", {"action": "setup_step"}, {"label": "レジェンド"}) == produce.SETTLE_FAST_S
+
+
+def test_produce_play_stops_safely_when_required_rental_support_absent_after_refreshes(tmp_path: Path):
+    """Wave 66B: When required `rental_support` is absent after exhausting bounded bottom
+    refreshes (even if `rental_support_fallbacks` exists without `allow_rental_fallback: true`),
+    `produce_play` stops safely with zero `決定` tap and zero `0099` confirmation."""
+    master_dir = tmp_path / "master"
+    master_dir.mkdir(parents=True, exist_ok=True)
+    (master_dir / "supports.json").write_text(
+        json.dumps(
+            {
+                "supports": [
+                    {
+                        "id": "s_card-3-0093",
+                        "name": "長旅おつかれさま！",
+                        "rarity": "SSR",
+                        "type": "vi",
+                        "plan": "センス",
+                        "max_level": 60,
+                        "level_caps": [40, 45, 50, 55, 60],
+                        "events": [
+                            {
+                                "number": 1,
+                                "effects": [
+                                    {
+                                        "type": "ProduceReward",
+                                        "rewards": [
+                                            {"kind": "produceitem", "id": "pitem_00-3-346-0", "name": "夢を叶えるために"}
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "id": "s_card-3-0099",
+                        "name": "もうすぐ本番ですね",
+                        "rarity": "SSR",
+                        "type": "vi",
+                        "plan": "センス",
+                        "max_level": 60,
+                        "level_caps": [40, 45, 50, 55, 60],
+                        "events": [
+                            {
+                                "number": 1,
+                                "effects": [
+                                    {
+                                        "type": "ProduceReward",
+                                        "rewards": [
+                                            {"kind": "produceitem", "id": "pitem_00-3-352-0", "name": "素敵なお仕事"}
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    produce_dir = tmp_path / "produce"
+    produce_dir.mkdir(parents=True, exist_ok=True)
+    loadout_path = produce_dir / "loadout_agitato.json"
+    loadout_path.write_text(
+        json.dumps(
+            {
+                "idol": "葛城リーリヤ【Agitato】",
+                "idol_id": "p_card-kllk-3-004",
+                "plan": "センス",
+                "supports": [],
+                "rental_support": {
+                    "id": "s_card-3-0093",
+                    "name": "長旅おつかれさま！",
+                    "rarity": "SSR",
+                    "type": "vi",
+                    "plan": "センス",
+                    "level": 60,
+                    "limit_break": 4,
+                },
+                "rental_support_fallbacks": ["s_card-3-0099"],
+                "memories": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    def _miss_rental_view(ts: float) -> View:
+        return _view(
+            _el("text", "ボーカル", 0.1981, 0.0219, 0.1278, 0.024),
+            _el("text", "ダンス", 0.4056, 0.0208, 0.0981, 0.025),
+            _el("text", "ビジュアル", 0.5778, 0.024, 0.1444, 0.0208),
+            _el("text", "体力", 0.8407, 0.0229, 0.0667, 0.0229),
+            _el("text", "もうすぐ本番ですね", 0.0333, 0.1219, 0.3093, 0.026),
+            _el("text", "獲得", 0.0407, 0.1573, 0.0759, 0.024),
+            El("tile", (0.1259, 0.1646, 0.1778, 0.1), "素敵なお仕事", "", False, "item"),
+            _el("button", "素敵なお仕事", 0.0241, 0.2646, 0.3815, 0.0448, state="secondary"),
+            _el("button", "スキルカードサポート：ビジュアルレッスン/確率大", 0.0204, 0.3198, 0.9593, 0.0458, state="secondary"),
+            _el("text", "1/2", 0.4463, 0.4, 0.1074, 0.0302),
+            _el("text", "ひびの", 0.05, 0.460, 0.12, 0.028),
+            _el("button", "フォロー", 0.7778, 0.452, 0.1852, 0.025, state="primary"),
+            _el("text", "PLV 90", 0.5093, 0.486, 0.1111, 0.022),
+            _el("button", "60.XxXX", 0.0574, 0.492, 0.25, 0.045, state="dim"),
+            El("tile", (0.3648, 0.490, 0.1167, 0.062), "素敵なお仕事", "", False, "item"),
+            _el("text", "りう", 0.05, 0.613, 0.12, 0.028),
+            _el("button", "フォロー", 0.7778, 0.605, 0.1852, 0.025, state="primary"),
+            _el("text", "PLV 84", 0.5093, 0.639, 0.1111, 0.022),
+            _el("button", "60.XxXX", 0.0574, 0.645, 0.25, 0.045, state="dim"),
+            El("tile", (0.3648, 0.643, 0.1167, 0.062), "素敵なお仕事", "", False, "item"),
+            _el("text", "√プラン適正", 0.7426, 0.7802, 0.2093, 0.0281),
+            _el("button", "国 編成詳細", 0.0389, 0.8083, 0.2556, 0.0458, state="secondary"),
+            _el("button", "Lv", 0.6333, 0.8229, 0.1926, 0.0292, state="secondary"),
+            _el("button", "キャンセル", 0.1296, 0.875, 0.35, 0.0604, state="secondary"),
+            _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            ts=ts,
+        )
+
+    views = [_miss_rental_view(100.0 + i) for i in range(12)]
+    run = FakeProduceRun(
+        views,
+        args={
+            "dry_run": "0",
+            "max_steps": "15",
+            "idol": "葛城リーリヤ【Agitato】",
+            "plan": "センス",
+            "loadout": str(loadout_path),
+        },
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(run))
+    assert "stopped safely: required rental_support s_card-3-0093 (長旅おつかれさま！) not found after 3 refreshes" in summary
+    tapped_labels = [lbl for lbl, _, _ in run.taps]
+    assert tapped_labels.count("リスト更新") == 3
+    assert "決定" not in tapped_labels
 
 
 def test_rental_modal_cancels_until_step3_memory_done():
