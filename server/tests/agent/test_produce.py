@@ -24405,3 +24405,254 @@ def test_wave70c_battle_inventory_and_effect_text_boundaries(tmp_path):
     )
     out = asyncio.run(produce.produce_play(fake_run))
     assert out.startswith("stopped safely:"), out
+
+
+def test_wave70d_upgrade_pick_reconciles_missing_deck_copy_and_filters_off_plan(monkeypatch):
+    """Wave 70D: `upgrade_pick` reconciles verified un-upgraded cards missing from `st.deck` into
+    a temporary `eval_state` for `terminal.deck_actions`, excludes already-upgraded `+` cards and
+    off-plan icon misreads, and plans an anchored tap allowed by `ProduceGuard`."""
+    from gk.agent import terminal
+    from gk.exam import produce_pick
+
+    st = produce.ProduceState(
+        run_id="wave70d-run28",
+        week=2,
+        plan="センス",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        terminal_version=1,
+        campaign_parent="parent-run",
+        deck=[
+            "パフォーマンスの基本",
+            "パフォーマンスの基本",
+            "落ち着きの基本",
+            "思考の基本",
+            "タイミングの基本",
+            "リアクションの基本",
+            "眠気",
+            "軽い足取り+",
+            "深呼吸",
+            "奥義、受け流し！+",
+            "一発勝負+",
+        ],
+    )
+    deck_before = list(st.deck)
+    v = View(
+        [
+            _el("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+            _el("button", "強化", 0.3222, 0.875, 0.3556, 0.0625, state="dim"),
+            _el("text", "スキルカードが選択されていません", 0.2296, 0.174, 0.5407, 0.025),
+            El("tile", (0.1111, 0.5437, 0.1648, 0.0938), "パフォーマンスの基本", tile_class="card"),
+            El("tile", (0.3167, 0.5437, 0.1648, 0.0938), "リアクションの基本", tile_class="card"),
+            El("tile", (0.5185, 0.5437, 0.1667, 0.0938), "思考の基本", tile_class="card"),
+            El("tile", (0.7241, 0.5437, 0.1648, 0.0938), "落ち着きの基本", tile_class="card"),
+            El("tile", (0.113, 0.6594, 0.1648, 0.0927), "タイミングの基本", tile_class="card"),
+            El("tile", (0.3167, 0.6594, 0.1648, 0.0927), "深呼吸", tile_class="card"),
+            El("tile", (0.5185, 0.6594, 0.1667, 0.0927), "大声援", tile_class="card"),
+            El("tile", (0.7241, 0.6583, 0.1648, 0.0938), "軽い足取り", tile_class="card"),
+            El("tile", (0.3148, 0.774, 0.1667, 0.0917), "奥義、受け流し!", tile_class="card"),
+            El("tile", (0.5185, 0.7729, 0.1667, 0.0927), "発勝負", tile_class="card"),
+            El("tile", (0.7241, 0.7729, 0.1667, 0.0917), "挨拶の基本", tile_class="card"),
+        ],
+        ts=100.0,
+    )
+    seen: dict[str, object] = {}
+
+    def _fake_deck_actions(eval_state, actions, deals, skip):
+        seen["deck"] = list(eval_state.deck)
+        seen["names"] = [name for name, _, _ in actions]
+        for name, _, _ in actions:
+            assert name in eval_state.deck, f"missing deck copy for {name}"
+        ranked = [
+            produce_pick.PickEval(
+                candidate=name,
+                mean_score=15000.0 if name == "大声援" else 14000.0,
+                delta_vs_base=1000.0 if name == "大声援" else 0.0,
+                win_rate_vs_base=0.75 if name == "大声援" else 0.5,
+                se=100.0,
+            )
+            for name, _, _ in actions
+        ]
+        ranked.sort(key=lambda r: r.mean_score, reverse=True)
+        return ranked, {"best_index": 0}
+
+    monkeypatch.setattr(terminal, "deck_actions", _fake_deck_actions)
+    guard = produce.ProduceGuard()
+    rep = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v, st, 4, guard))
+
+    assert rep["screen"] == "upgrade_pick"
+    assert rep["parsed"]["incompatible_tiles"] == ["挨拶の基本"]
+    assert "大声援" in seen["deck"]
+    assert "大声援" in seen["names"]
+    assert "挨拶の基本" not in seen["deck"]
+    assert "挨拶の基本" not in seen["names"]
+    for already_up in ("軽い足取り", "奥義、受け流し！", "一発勝負"):
+        assert already_up not in seen["names"]
+    assert st.deck == deck_before
+    assert rep["recommendation"]["upgrade"] == "大声援"
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] == "大声援"
+    assert produce._anchored_tap(v, tap)
+    assert guard.check_tap(v, tap["label"], tap["reason"])["decision"] == "allow"
+
+
+def test_wave70d_upgrade_pick_fail_closed_on_off_plan_unknown_and_already_upgraded(monkeypatch):
+    """Wave 70D fail-closed: `upgrade_pick` never fabricates cards or taps on off-plan, unknown,
+    or already-upgraded tiles."""
+    from gk.agent import terminal
+
+    st = produce.ProduceState(
+        run_id="wave70d-fail-closed",
+        week=2,
+        plan="センス",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        terminal_version=1,
+        deck=["軽い足取り+", "深呼吸+"],
+    )
+    deck_before = list(st.deck)
+    v = View(
+        [
+            _el("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+            _el("button", "強化", 0.3222, 0.875, 0.3556, 0.0625, state="dim"),
+            _el("text", "スキルカードが選択されていません", 0.2296, 0.174, 0.5407, 0.025),
+            El("tile", (0.3167, 0.6594, 0.1648, 0.0927), "軽い足取り", tile_class="card"),
+            El("tile", (0.5185, 0.6594, 0.1667, 0.0927), "挨拶の基本", tile_class="card"),
+            El("tile", (0.7241, 0.6594, 0.1648, 0.0927), "謎のカード名", tile_class="card"),
+        ],
+        ts=100.0,
+    )
+    called = []
+    monkeypatch.setattr(terminal, "deck_actions", lambda *a, **kw: called.append(a))
+    rep = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v, st, 4, produce.ProduceGuard()))
+
+    assert rep["screen"] == "upgrade_pick"
+    assert called == []
+    assert rep["planned_tap"] is None
+    assert st.deck == deck_before
+    assert "挨拶の基本" in rep["parsed"]["incompatible_tiles"]
+
+
+def test_wave70d_popup_reward_waits_for_change_reveal_when_pending_change_active():
+    """Wave 70D: after `confirm_change`, a mid-flip `card_popup` showing the outgoing card without
+    `にチェンジ` must wait (`wait_change`) instead of appending a duplicate and dismissing the reveal."""
+    from gk.agent import card_change
+
+    st = produce.ProduceState(
+        run_id="wave70d-change-wait",
+        week=2,
+        plan="センス",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        deck=["パフォーマンスの基本", "パフォーマンスの基本", "深呼吸"],
+    )
+    card_change.remember(
+        st,
+        View([], ts=10.0),
+        {"action": "confirm_change", "change": "パフォーマンスの基本"},
+        ts=10.0,
+    )
+    v_mid_flip = View(
+        [
+            _el("button", "授業", 0.044, 0.029, 0.222, 0.092),
+            _el("button", "300 審査基準", 0.735, 0.029, 0.222, 0.092),
+            _el("text", "25/30", 0.446, 0.051, 0.154, 0.028),
+            El("tile", (0.40, 0.42, 0.20, 0.12), "パフォーマンスの基本", tile_class="card"),
+            _el("button", "パフォーマンスの基本", 0.30, 0.60, 0.40, 0.092),
+            _el("text", "パラメータ+6", 0.30, 0.72, 0.40, 0.04),
+        ],
+        ts=12.5,
+    )
+    rep_wait = asyncio.run(
+        produce._scout_live_scene(SimpleNamespace(), v_mid_flip, st, 4, produce.ProduceGuard())
+    )
+    assert rep_wait["screen"] == "popup_reward"
+    assert rep_wait["recommendation"] == {
+        "action": "wait_change",
+        "reason": "waiting for card change reveal",
+    }
+    assert rep_wait["planned_tap"] is None
+    assert st.deck == ["パフォーマンスの基本", "パフォーマンスの基本", "深呼吸"]
+    assert st.pending_change is not None
+
+    v_revealed = View(
+        [
+            El("tile", (0.40, 0.42, 0.20, 0.12), "大声援", tile_class="card"),
+            _el("text", "大声援", 0.30, 0.60, 0.40, 0.04),
+            _el("text", "パフォーマンスの基本が「大声援」にチェンジしました！", 0.15, 0.72, 0.70, 0.04),
+        ],
+        ts=14.0,
+    )
+    rep_done = asyncio.run(
+        produce._scout_live_scene(SimpleNamespace(), v_revealed, st, 4, produce.ProduceGuard())
+    )
+    assert rep_done["screen"] == "popup_reward"
+    assert rep_done["recommendation"]["outgoing"] == "パフォーマンスの基本"
+    assert rep_done["recommendation"]["replacement"] == "大声援"
+    assert rep_done["planned_tap"] is not None
+    assert st.deck == ["大声援", "パフォーマンスの基本", "深呼吸"]
+    assert st.pending_change is None
+
+
+def test_wave70d_confirm_upgrade_reconciles_missing_card_and_scouting_preserves_deck():
+    """Wave 70D Critic regression:
+    1. Read-only `upgrade_pick` scouting with `campaign_parent=None` passes `filtered=True` and
+       never overwrites tracked `+` cards in `st.deck` with base tile names.
+    2. `confirm_upgrade` on a verified plan-legal card missing from `state.deck` adds `base+`
+       and increments `consult_upgrade_count` (never dead-coded by `add_card`'s `None` return),
+       while rejecting off-plan/unknown/duplicate cards fail-closed.
+    """
+    st = produce.ProduceState(
+        run_id="wave70d-confirm-reconcile",
+        week=2,
+        plan="センス",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        campaign_parent=None,
+        deck=["パフォーマンスの基本", "軽い足取り+", "深呼吸+", "奥義、受け流し！+", "一発勝負+", "思考の基本"],
+    )
+    deck_before = list(st.deck)
+
+    # 1. Read-only scouting with campaign_parent=None must NOT overwrite tracked '+' cards in st.deck.
+    v_scout = View(
+        [
+            _el("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+            _el("button", "強化", 0.3222, 0.875, 0.3556, 0.0625, state="dim"),
+            _el("text", "スキルカードが選択されていません", 0.2296, 0.174, 0.5407, 0.025),
+            El("tile", (0.1111, 0.5437, 0.1648, 0.0938), "パフォーマンスの基本", tile_class="card"),
+            El("tile", (0.3167, 0.5437, 0.1648, 0.0938), "軽い足取り", tile_class="card"),
+            El("tile", (0.5185, 0.5437, 0.1667, 0.0938), "深呼吸", tile_class="card"),
+            El("tile", (0.7241, 0.5437, 0.1648, 0.0938), "奥義、受け流し!", tile_class="card"),
+            El("tile", (0.113, 0.6594, 0.1648, 0.0927), "発勝負", tile_class="card"),
+            El("tile", (0.3167, 0.6594, 0.1648, 0.0927), "思考の基本", tile_class="card"),
+            El("tile", (0.5185, 0.6594, 0.1667, 0.0927), "大声援", tile_class="card"),
+        ],
+        ts=200.0,
+    )
+    asyncio.run(produce._scout_live_scene(SimpleNamespace(), v_scout, st, 4, produce.ProduceGuard()))
+    assert st.deck == deck_before
+
+    # 2. confirm_upgrade for a verified missing card (`大声援`) reconciles `大声援+` into `st.deck`
+    #    and increments `st.consult_upgrade_count == 1`.
+    v_confirm = View(
+        [
+            _el("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
+            _el("text", "大声援", 0.25, 0.12, 0.30, 0.03),
+            _el("text", "大声援+", 0.25, 0.35, 0.30, 0.03),
+            El("tile", (0.5185, 0.6594, 0.1667, 0.0927), "大声援", tile_class="card"),
+            _el("button", "強化", 0.3222, 0.875, 0.3556, 0.0625, state="primary"),
+        ],
+        ts=205.0,
+    )
+    rep_confirm = asyncio.run(
+        produce._scout_live_scene(SimpleNamespace(), v_confirm, st, 4, produce.ProduceGuard())
+    )
+    assert rep_confirm["screen"] == "upgrade_pick"
+    assert rep_confirm["recommendation"] == {"action": "confirm_upgrade", "upgrade": "大声援"}
+    assert produce._reconcile_confirmed_upgrade(st, str(rep_confirm["recommendation"]["upgrade"])) is True
+    assert "大声援+" in st.deck
+    assert st.consult_upgrade_count == 1
+
+    # 3. Fail-closed: duplicate, off-plan (`挨拶の基本`), and unknown (`謎のカード名`) never reconcile.
+    deck_after = list(st.deck)
+    assert produce._reconcile_confirmed_upgrade(st, "大声援") is False
+    assert produce._reconcile_confirmed_upgrade(st, "挨拶の基本") is False
+    assert produce._reconcile_confirmed_upgrade(st, "謎のカード名") is False
+    assert st.deck == deck_after
+    assert st.consult_upgrade_count == 1

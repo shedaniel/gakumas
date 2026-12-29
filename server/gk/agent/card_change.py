@@ -174,6 +174,11 @@ def _source(state, view, phase):
     return old
 
 
+def pending_receipt_source(state, view) -> str | None:
+    """Return the verified outgoing card name when an active `confirm_change` receipt is pending."""
+    return _source(state, view, "receipt")
+
+
 def _is_change_confirm_label(text: str) -> bool:
     """Match `チェンジ` / `チェンジする` allowing at most one leading OCR icon glyph via shared Rust `ocr_norm`."""
     cleaned = norm(ocr_norm.strip_icon_glyphs(text, strip_p=False))

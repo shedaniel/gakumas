@@ -6398,6 +6398,49 @@ def choose_event_option(
 _choose_event_option = choose_event_option
 
 
+def _reconcile_confirmed_upgrade(state: ProduceState, up_target: str) -> bool:
+    """Apply a confirmed `upgrade_pick` to `state.deck` and increment `consult_upgrade_count`."""
+    if state.upgrade_card(up_target):
+        state.consult_upgrade_count += 1
+        return True
+    base_key = resolve.card_key(up_target).removesuffix("+")
+    up_key = f"{base_key}+"
+    db = rulelang.card_db()
+    plan = state.resolve_plan()
+    if (
+        up_key in db
+        and (not plan or slot20.plan_allows(plan, db[up_key].get("plan")))
+        and state._deck_index(up_key) is None
+    ):
+        state.add_card(up_key)
+        if state._deck_index(up_key) is not None:
+            state.consult_upgrade_count += 1
+            return True
+    return False
+
+
+def _filter_plan_legal_candidates(
+    candidates: Sequence[OfferCandidate],
+    plan: str | None,
+    db: dict[str, Any],
+    *,
+    require_known: bool = False,
+) -> tuple[list[OfferCandidate], set[str]]:
+    """Drop impossible off-plan (and optionally unknown-catalog) icon misreads while recording them."""
+    rejected: set[str] = set()
+    kept: list[OfferCandidate] = []
+    for c in candidates:
+        entry = db.get(c.name) or db.get(resolve.card_key(c.name))
+        if require_known and entry is None:
+            rejected.add(c.name)
+            continue
+        if plan and not slot20.plan_allows(plan, (entry or {}).get("plan")):
+            rejected.add(c.name)
+            continue
+        kept.append(c)
+    return kept, rejected
+
+
 def _picker_eval_state_cfg(
     st: ProduceState,
     visible_cands: Sequence[OfferCandidate],
@@ -6609,13 +6652,8 @@ def _plan_deck_removal_pick(
     if not is_change:
         # An icon match can yield an impossible off-plan card. Keep it in the raw
         # parse for diagnosis without feeding it to either deck sync or pricing.
-        plan = st.resolve_plan()
-        db = rulelang.card_db()
-        rejected = {c.name for c in visible if plan and not slot20.plan_allows(
-            plan, (db.get(c.name) or db.get(resolve.card_key(c.name)) or {}).get("plan")
-        )}
+        visible, rejected = _filter_plan_legal_candidates(visible, st.resolve_plan(), rulelang.card_db())
         result["parsed"]["incompatible_tiles"] = sorted(rejected)
-        visible = [c for c in visible if c.name not in rejected]
         selectable = [c for c in selectable if c.name not in rejected and c.el.state != "dim"]
     locked_deck = bool(st.pending_change or st.campaign_origin or st.campaign_parent)
     if not is_change and st.consult_delete_request:
@@ -12670,17 +12708,26 @@ def scout_scene(
             if st.consult_last_upgrade_slot not in st.consult_unupgradeable_slots:
                 st.consult_unupgradeable_slots.append(list(st.consult_last_upgrade_slot))
             st.consult_last_upgrade_slot = None
-        eval_cfg = _picker_eval_state_cfg(st, up.candidates)
+        db = rulelang.card_db()
+        legal_cands, rejected_tiles = _filter_plan_legal_candidates(
+            up.candidates, st.resolve_plan(), db, require_known=True,
+        )
+        if rejected_tiles:
+            result["parsed"]["incompatible_tiles"] = sorted(rejected_tiles)
+        eval_cfg = _picker_eval_state_cfg(st, legal_cands, filtered=True)
+        eval_deck = list(eval_cfg.get("deck") or ())
+        eval_deck_set = set(eval_deck)
         just_disproved = _record_picker_disproved_if_mismatched(st, "upgrade_pick", up.selected_name)
         confirm_ready = up.confirm_enabled and "強化できません" not in joined_up
         unup_set = {tuple(s) for s in st.consult_unupgradeable_slots}
-        avail_cands = [c for c in up.candidates if tuple(_slot_key(c.point)) not in unup_set]
+        avail_cands = [c for c in legal_cands if tuple(_slot_key(c.point)) not in unup_set]
         lit_cands = [c for c in avail_cands if c.el.state != "dim"]
         pick_cands = lit_cands if lit_cands else avail_cands
-        db = rulelang.card_db()
         upgradeable = list(dict.fromkeys(
             c.name for c in pick_cands
-            if not c.name.endswith("+") and f"{c.name}+" in db
+            if not c.name.endswith("+")
+            and f"{c.name}+" in db
+            and c.name in eval_deck_set
         ))
         if is_paid_upgrade and (
             confirm_ready
@@ -12701,10 +12748,13 @@ def scout_scene(
             return result
         if upgradeable:
             if st.terminal_version:
+                from copy import copy as _copy
                 from gk.agent import terminal
+                eval_state = _copy(st)
+                eval_state.deck = eval_deck
                 try:
                     ranked, result["parsed"]["terminal"] = terminal.deck_actions(
-                        st, [(n, n, dict(kind="upgrade")) for n in upgradeable], deals, False)
+                        eval_state, [(n, n, dict(kind="upgrade")) for n in upgradeable], deals, False)
                 except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError, OSError) as exc:
                     result["recommendation"] = {"action": "wait_upgrade", "reason": str(exc)}
                     return result
@@ -12946,6 +12996,11 @@ def scout_scene(
                 return result
             if st.pending_change:
                 result["recommendation"] = {"action": "wait_change", "reason": "change receipt incomplete"}
+                return result
+        elif st.pending_change and "card_popup" in info.cues:
+            from gk.agent import card_change
+            if card_change.pending_receipt_source(st, v) is not None:
+                result["recommendation"] = {"action": "wait_change", "reason": "waiting for card change reveal"}
                 return result
         if "メモリー効果" in info.cues and not v.dialog:
             headers = [e for e in v.elements if _clean(e.text) == "メモリー効果"]
@@ -21100,8 +21155,7 @@ async def produce_play(r: Run) -> str:
                             from gk.agent import upgrade_receipt
                             upgrade_receipt.record(state, rec, action_ts)
                         elif rec.get("action") == "confirm_upgrade" and rec.get("upgrade"):
-                            if state.upgrade_card(str(rec["upgrade"])):
-                                state.consult_upgrade_count += 1
+                            _reconcile_confirmed_upgrade(state, str(rec["upgrade"]))
                             state.consult_last_upgrade_slot = None
                         elif rec.get("slot") is not None:
                             state.consult_last_upgrade_slot = list(rec["slot"])
