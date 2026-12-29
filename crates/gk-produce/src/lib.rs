@@ -29,6 +29,7 @@ pub mod loadout;
 pub mod pitem;
 pub mod loadout_search;
 pub mod sim;
+pub mod weight_tune;
 
 pub use box_v1::{
     BOX_V1_SCHEMA, BOX_V1_VERSION, BoxIdol, BoxMemory, BoxMemoryCard, BoxSupport, BoxV1,
