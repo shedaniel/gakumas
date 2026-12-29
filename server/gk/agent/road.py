@@ -1940,6 +1940,13 @@ async def read_hud(r: Run, names: list[str]) -> dict:
     slot_source = "labels" if slots else "strips"
     scene_ms = 0
     full_view = None
+    if dynamic and skip_label and not slots and "hand" in regions:
+        slot_started = time.monotonic()
+        _, slot_labels = await _read_hand_slots(r, f, regions["hand"], names)
+        roi_ms += round(1000 * (time.monotonic() - slot_started))
+        if slot_labels:
+            labels = slots = slot_labels
+            slot_source = "slots"
     if dynamic and labels and skip_label and not slots:
         started = time.monotonic()
         with clock(r).span("ocr"):
@@ -1950,11 +1957,6 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         if slots:
             labels = slots
             slot_source = "scene"
-    if dynamic and skip_label and not slots and "hand" in regions:
-        _, slot_labels = await _read_hand_slots(r, f, regions["hand"], names)
-        if slot_labels:
-            labels = slots = slot_labels
-            slot_source = "slots"
     hud = {
         **({"selection_view": full_view} if full_view is not None and slots else {}),
         "exact_slots": bool(slots), "slot_source": slot_source, "roi_ms": roi_ms, "scene_ms": scene_ms,
@@ -2096,6 +2098,26 @@ def _popup_scroll_texts(els: list[dict]) -> list[str]:
     return mid if mid else [norm(e["text"]) for e in els]
 
 
+def _pages_have_scroll_gap(pages: list[list[dict]]) -> bool:
+    """Whether any consecutive scroll page pair has zero overlapping interior text lines.
+
+    Guards larger DW-Proton wheel notches (12/18) so a scroll that jumps past unseen rows
+    fails closed and triggers a clean 6-notch retry.
+    """
+    if len(pages) < 2:
+        return False
+    prev_lines: set[str] | None = None
+    for page in pages:
+        interior = {norm(e["text"]) for e in page if e.get("text") and 180 <= e["box"][1] <= 700}
+        if not interior:
+            interior = set(_popup_scroll_texts(page))
+        if prev_lines and interior and prev_lines.isdisjoint(interior):
+            return True
+        if interior:
+            prev_lines = interior
+    return False
+
+
 def _needs_selection_scene(hud: dict, refused: dict[str, str]) -> bool:
     """Whether `play_battle` needs a full `_selection_scene` check for a hidden SELECT banner.
 
@@ -2124,7 +2146,8 @@ async def _selection_scene(r, hud):
 
 
 async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: int = 6,
-                           to_end: bool = False, scroll_wait: float | None = None) -> list[list[dict]]:
+                           to_end: bool = False, scroll_wait: float | None = None,
+                           stop_when=None) -> list[list[dict]]:
     """The popup's OCR elements on each of `scrolls` + 1 screens, scrolling with the wheel in between.
     `to_end`: stop early once a scroll no longer changes the text (the list's foot is on screen).
 
@@ -2162,6 +2185,8 @@ async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: i
                 page = elements(await job)
             pages.append(page)
             job, upcoming = upcoming, None
+            if stop_when is not None and stop_when(pages):
+                break
             if unchanged:
                 if not (len(pages) >= 2 and _popup_scroll_texts(pages[-1]) == _popup_scroll_texts(pages[-2])):
                     pages.append(list(page))
@@ -2361,8 +2386,17 @@ def status_overlay_close(v, frame):
 
 async def corroborate_statuses(r, frame, found):
     """Check popup readings against the visible diamond counters on the pre-popup HUD."""
+    if not found:
+        return
+    candidates = [
+        (name, data, traces.duration_line(norm(data.get("line", ""))))
+        for name, data in found.items()
+        if name in ("好調", "絶好調", "集中", "やる気", "好印象")
+    ]
+    if not any(re.fullmatch(r"\d{2,}(?:ターン)?", text) for _, _, text in candidates):
+        return
     dial = battle_targets.dial(frame)
-    if not found or not dial:
+    if not dial:
         return
     x, y, size = dial
     # Read each caption separately. OCR misses the small outlined digits
@@ -2372,10 +2406,8 @@ async def corroborate_statuses(r, frame, found):
     labels = await ocr_regions(r, frame, regions)
     icons = Counter(traces.duration_line("".join(norm(e["text"]) for e in row)) for row in labels.values())
     rows = Counter(traces.duration_line(norm(d["line"])) for d in found.values())
-    for name, data in found.items():
-        text = traces.duration_line(norm(data["line"]))
-        if (name in ("好調", "絶好調", "集中", "やる気", "好印象")
-                and re.fullmatch(r"\d{2,}(?:ターン)?", text) and icons[text] == rows[text] == 1):
+    for name, data, text in candidates:
+        if re.fullmatch(r"\d{2,}(?:ターン)?", text) and icons[text] == rows[text] == 1:
             data["corroborated"] = True
 
 
@@ -2400,16 +2432,23 @@ async def _read_statuses(r: Run) -> dict[str, dict] | None:
     scroll_at = (close[0], round(.62 * close[1]))
     # Tapping a lower status diamond (or catching a recycled ScrollRect before reset)
     # opens the list scrolled past top entries like 好調/集中; reset to top before scanning.
+    is_adb = _is_adb(r)
     if hasattr(r, "wheel"):
-        f_before = await r.frame() if (_is_adb(r) and hasattr(r, "frame")) else None
+        f_before = await r.frame() if (is_adb and hasattr(r, "frame")) else None
         await r.wheel(*scroll_at, -30)
-        if _is_adb(r) and hasattr(r, "frame"):
+        if is_adb and hasattr(r, "frame"):
             await _wait_scroll_frame(r, f_before, notches=-30, scroll_wait=0.85, expect_change=False)
         else:
             await nap(r, 0.25)
     # scroll to the list's foot: on stage 19 (T19–20, ~7 statuses) a fixed 2 scrolls never read 絶好調 or
     # 消費体力減少, which the score shows were on, and the mirror was synced to 0 of each
-    pages = await read_popup_texts(r, 6, scroll_at, to_end=True)
+    notches = 6 if is_adb else 12
+    pages = await read_popup_texts(r, 6, scroll_at, notches=notches, to_end=True)
+    if not is_adb and notches > 6 and _pages_have_scroll_gap(pages):
+        if hasattr(r, "wheel"):
+            await r.wheel(*scroll_at, -30)
+            await nap(r, 0.25)
+        pages = await read_popup_texts(r, 6, scroll_at, notches=6, to_end=True)
     await close_popup(r)
     found = parse_statuses(pages)
     await corroborate_statuses(r, frame, found)
@@ -3229,7 +3268,15 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
     # than 1 scroll per card at 6–8 notches. Give generous headroom so `to_end=True` reaches
     # the repeated footer (`stop="repeat"`, `complete=True`) instead of hitting `stop="limit"`.
     limit = min(72, max(12, int((tab_count or 24) * 1.5) + len(pile_scan.ZONES) + 4))
-    first_notches = 6 if is_adb else 12
+    first_notches = 6 if is_adb else 18
+
+    def _piles_complete_early(so_far: list[list[dict]]) -> bool:
+        if not tab_count:
+            return False
+        cur = parse_piles(so_far, names)
+        rep = pile_scan.evidence(cur, tab_count, len(so_far), False)
+        return _exact_zone_pile_read(rep)
+
     pages: list[list[dict]] = []
     attempts = []
     for retry in (False, True):
@@ -3239,16 +3286,22 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
             down_notches = max(60, max(0, len(pages) - 1) * first_notches)
             for _ in range((down_notches + 59) // 60):
                 await _scroll_piles_top(r, at)
+        pass_notches = 6 if is_adb or retry else first_notches
         pages = await read_popup_texts(
-            r, limit, at, notches=6 if is_adb or retry else 12, to_end=True,
+            r, limit, at, notches=pass_notches, to_end=True,
             scroll_wait=(0.85 if is_adb else 0.45) if retry else None,
+            stop_when=_piles_complete_early if tab_count else None,
         )
         piles = parse_piles(pages, names)
         repeated = bool(len(pages) > 1 and pages[-1] and
                         _popup_scroll_texts(pages[-1]) == _popup_scroll_texts(pages[-2]))
         report = pile_scan.evidence(piles, tab_count, len(pages), repeated)
-        if not report["complete"] and _exact_zone_pile_read(report):
+        exact_zones = _exact_zone_pile_read(report)
+        if not report["complete"] and exact_zones:
             report["complete"] = True
+        if not is_adb and not retry and pass_notches > 12 and _pages_have_scroll_gap(pages) and not exact_zones:
+            report["complete"] = False
+            report["scroll_gap"] = True
         attempts.append((piles, report))
         log.info("read_piles: %s", json.dumps(report, ensure_ascii=False))
         got_len = report["observed_count"]
@@ -3306,12 +3359,21 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
         else:
             piles["items"] = {}
             piles["items_scanned"] = False
-    for _ in range(5):  # closing can be swallowed while a tab is still animating: check it went
-        v = await r.scene(timeout=10)
-        if not (b := v.find("閉じる", ("button",))):
-            break
+    close_btn = v.find("閉じる", ("button",)) if v is not None else None
+    for attempt in range(5):  # closing can be swallowed while a tab is still animating: check it went
+        if attempt == 0 and close_btn is not None:
+            b = close_btn
+        else:
+            v = await r.scene(timeout=10)
+            if not (b := v.find("閉じる", ("button",))):
+                break
         await r.tap(b, "close 所持スキルカード")
         await nap(r, 0.45)
+        if hasattr(r, "frame"):
+            f_after = await r.frame()
+            if (isinstance(f_after, np.ndarray) and f_after.ndim == 3
+                    and _skip_visible(r, f_after) and not find_round_x(f_after)):
+                break
     return piles
 
 
@@ -5775,46 +5837,112 @@ def _hud_complete_for_pixel_confirm(r, hud: dict) -> bool:
             or hud.get("turns_left") is None or hud.get("hp") is None or hud.get("score") is None
             or hud.get("slot_source") == "unlocated"):
         return False
-    if hud.get("lesson_dial") or getattr(r, "road_produce", False):
+    if hud.get("lesson_dial"):
         return corroborated_hud(hud, hud)
+    if getattr(r, "road_produce", False):
+        return exam_observation.exam_pixel_confirmable(hud)
     return bool(hud.get("type") and hud.get("mult") is not None and hud.get("genki") is not None)
 
 
-def _hud_pixels_stable(r, hud: dict, next_frame: np.ndarray,
-                       *, threshold: float = HUD_PIXEL_STABLE_THRESHOLD) -> bool:
-    """True when SKIP holds, no card is lifted, and all dynamic HUD + hand ROIs stayed calm (< threshold).
+def _core_roi_calm(name: str, prev_frame: np.ndarray, next_frame: np.ndarray,
+                   roi: tuple[int, int, int, int], threshold: float) -> bool:
+    """Whether one core decision ROI (`hand`, `turn`, `hp`, `score`/`meter`) stayed calm across frames.
 
-    Uses full-ROI mean diff (< threshold) first; if live 3D idol background motion behind transparent ROI
-    margins pushes full-ROI diff slightly above `threshold` (still capped at `< 4 * threshold`), accepts only
-    when bright UI foreground pixels (`max(B,G,R) >= 200` in either frame, >= 5% of ROI) stayed `< threshold`.
+    Checks full-ROI mean diff `< threshold` first; when live 3D idol stage motion behind transparent
+    margins pushes full-ROI mean diff higher:
+    - `hand`: checks the opaque top-half title strip of every detected `card_slots` card (`< threshold`),
+      falling back to bright foreground pixels when full diff `< 4 * threshold`.
+    - `hp`: checks pure-white outlined digit core (`min(B,G,R) >= 235`, IoU `>= 0.80`, diff `< 2 * threshold`).
+    - `turn`/`score`/`meter`: checks high-contrast white glyph core (`min(B,G,R) >= 220`, IoU `>= 0.85`,
+      diff `< 2 * threshold`) or bright foreground pixels when full diff `< 4 * threshold`.
     """
+    full_diff = _frame_roi_diff(prev_frame, next_frame, roi)
+    if full_diff is None:
+        return False
+    if full_diff < threshold:
+        return True
+    x, y, w, h = roi
+    prev_roi = prev_frame[y:y + h, x:x + w]
+    next_roi = next_frame[y:y + h, x:x + w]
+    abs_diff = np.abs(prev_roi.astype(np.int16) - next_roi.astype(np.int16))
+    if name == "hand":
+        slots = card_slots(prev_frame, roi)
+        if slots:
+            top_h = max(1, h // 2)
+            slot_diffs = [
+                _frame_roi_diff(prev_frame, next_frame, (x0 + 6, y + 2, (x1 - x0) - 12, max(1, top_h - 2)))
+                for x0, x1 in slots
+                if (x1 - x0) > 16
+            ]
+            if len(slot_diffs) == len(slots) and all(sd is not None and sd < threshold for sd in slot_diffs):
+                return True
+        if full_diff < threshold * 4.0:
+            bright = (prev_roi.max(axis=2) >= 200) | (next_roi.max(axis=2) >= 200)
+            if float(bright.mean()) >= 0.05 and float(abs_diff[bright].mean()) < threshold:
+                return True
+        return False
+    if name == "hp":
+        w1 = prev_roi.min(axis=2) >= 235
+        w2 = next_roi.min(axis=2) >= 235
+        union = w1 | w2
+        if float(union.mean()) < 0.03:
+            return False
+        inter = w1 & w2
+        iou = float(inter.sum()) / float(union.sum())
+        return bool(inter.any() and iou >= 0.80 and float(abs_diff[inter].mean()) < threshold * 2.0)
+    if name in ("turn", "score", "meter"):
+        w1 = prev_roi.min(axis=2) >= 220
+        w2 = next_roi.min(axis=2) >= 220
+        union = w1 | w2
+        if float(union.mean()) >= 0.04:
+            inter = w1 & w2
+            iou = float(inter.sum()) / float(union.sum())
+            if inter.any() and iou >= 0.85 and float(abs_diff[inter].mean()) < threshold * 2.0:
+                return True
+        if full_diff < threshold * 4.0:
+            bright = (prev_roi.max(axis=2) >= 200) | (next_roi.max(axis=2) >= 200)
+            if float(bright.mean()) >= 0.05 and float(abs_diff[bright].mean()) < threshold:
+                return True
+    return False
+
+
+def _hud_pixels_reject_reason(r, hud: dict, next_frame: np.ndarray,
+                              *, threshold: float = HUD_PIXEL_STABLE_THRESHOLD) -> str | None:
+    """Return `None` when SKIP holds, no card is lifted, and all core decision ROIs stayed calm,
+    else a short reason tag identifying the rejecting guard or ROI."""
     prev_frame = hud.get("frame")
     if not (isinstance(prev_frame, np.ndarray) and isinstance(next_frame, np.ndarray)
             and prev_frame.ndim == 3 and prev_frame.shape == next_frame.shape):
-        return False
-    if not _skip_visible(r, next_frame) or _has_lifted_ui(prev_frame) or _has_lifted_ui(next_frame):
-        return False
+        return "frame_invalid"
+    if not _skip_visible(r, next_frame):
+        return "skip_gone"
+    if _has_lifted_ui(prev_frame) or _has_lifted_ui(next_frame):
+        return "lifted_ui"
     rois = _hud_roi_boxes(r, hud, prev_frame)
     if not rois:
+        return "no_rois"
+    score_key = "meter" if hud.get("lesson_dial") else "score"
+    req = ("hand", "skip", "turn", "hp", score_key)
+    for k in req:
+        if k not in rois:
+            return f"missing_roi_{k}"
+    # `skip` is verified by `_skip_visible(r, next_frame)` above; check pixel calm on core value ROIs only
+    # (never animated 3D stage-background ROIs like `rival0..3`, `mult`, `leading`, or `genki_alt`).
+    for k in ("hand", "turn", "hp", score_key):
+        if not _core_roi_calm(k, prev_frame, next_frame, rois[k], threshold):
+            return f"roi_{k}_moved"
+    return None
+
+
+def _hud_pixels_stable(r, hud: dict, next_frame: np.ndarray,
+                       *, threshold: float = HUD_PIXEL_STABLE_THRESHOLD,
+                       reason: list[str] | None = None) -> bool:
+    """True when SKIP holds, no card is lifted, and all core decision ROIs stayed calm (< threshold)."""
+    why = _hud_pixels_reject_reason(r, hud, next_frame, threshold=threshold)
+    if why is not None:
+        if reason is not None:
+            reason.append(why)
         return False
-    req = ("hand", "skip", "turn", "hp", "meter" if hud.get("lesson_dial") else "score")
-    if not all(k in rois for k in req):
-        return False
-    for roi in rois.values():
-        full_diff = _frame_roi_diff(prev_frame, next_frame, roi)
-        if full_diff is None:
-            return False
-        if full_diff < threshold:
-            continue
-        if full_diff >= threshold * 4.0:
-            return False
-        x, y, w, h = roi
-        prev_roi = prev_frame[y:y + h, x:x + w]
-        next_roi = next_frame[y:y + h, x:x + w]
-        abs_diff = np.abs(prev_roi.astype(np.int16) - next_roi.astype(np.int16))
-        bright = (prev_roi.max(axis=2) >= 200) | (next_roi.max(axis=2) >= 200)
-        if float(bright.mean()) < 0.05 or float(abs_diff[bright].mean()) >= threshold:
-            return False
     return True
 
 
@@ -5830,15 +5958,30 @@ async def _post_status_hud(r, names, first, raw_left, *, observed_status, uncert
     return await wait_ready(r, names)
 
 
+def _play_expects_battle_end(pre_state, post_state, turns_left: int | None, total: int, *,
+                             has_partial: bool = False) -> bool:
+    """Whether a final-turn play is expected to end the battle (`turns_left == 1`, `plays_left <= 1`,
+    turn over after `sim.apply`, and no added-turn card/item effect or partial stage rule)."""
+    return bool(
+        turns_left == 1
+        and not has_partial
+        and getattr(pre_state, "plays_left", 1) <= 1
+        and getattr(post_state, "turn_over", False)
+        and getattr(post_state, "plays_left", 0) <= 0
+        and getattr(post_state, "max_turns", total) <= total
+    )
+
+
 async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False,
-                     *, prior: dict | None = None, expect_popup: bool | None = None) -> dict | None:
+                     *, prior: dict | None = None, expect_popup: bool | None = None,
+                     expect_end: bool = False) -> dict | None:
     """The HUD once the battle waits for a play (SKIP showing, hand read); None when the battle is over. The
     HUD carries `hand_count` and `hand_partial` (counted)."""
     with clock(r).phase("settle"):
         checks = Counter()
         try:
             return await _wait_ready(r, names, timeout, allow_empty, prior=prior, checks=checks,
-                                     expect_popup=expect_popup)
+                                     expect_popup=expect_popup, expect_end=expect_end)
         finally:
             if getattr(r, "road_produce", False) and not getattr(r, "road_lesson", None):
                 log.info("exam settle: %s", dict(checks))
@@ -5846,7 +5989,7 @@ async def wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty:
 
 async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty: bool = False,
                       *, prior: dict | None = None, checks: Counter | None = None,
-                      expect_popup: bool | None = None) -> dict | None:
+                      expect_popup: bool | None = None, expect_end: bool = False) -> dict | None:
     end = time.time() + timeout
     last, hud = None, None
     previous = None
@@ -5859,7 +6002,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
     )
     if hasattr(r, "_wait_expect_popup"):
         r._wait_expect_popup = False
-    back = SKIP_BACK_CHOICE if fast_popup else SKIP_BACK  # longer after normal plays; fast when a popup is expected
+    back = SKIP_BACK_CHOICE if (fast_popup or expect_end) else SKIP_BACK  # longer after normal plays; fast when popup/end expected
     preview = None
     preview_score = None
     status_recovered = False
@@ -5874,20 +6017,34 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             if getattr(r, "_skip_local_trusted", None) is not False:
                 if not _skip_visible(r, f0):
                     if await skip_changes(r, min(back, max(0.0, end - time.time())), shown=True):
+                        expect_end = False
                         await _wait_hand_still(r)
-                    elif getattr(r, "_skip_local_trusted", None) is True:
+                    elif expect_end or getattr(r, "_skip_local_trusted", None) is True:
                         skip_missing = True
                     else:
                         skip_checked = True
                 else:
+                    expect_end = False
                     await _wait_hand_still(r, initial=f0)
-            else:
+            elif not expect_end:
                 await _wait_hand_still(r, initial=f0)
     while time.time() < end:
+        if expect_end and not skip_missing:
+            if hasattr(r, "frame"):
+                f_end = await r.frame()
+                if isinstance(f_end, np.ndarray) and f_end.ndim == 3 and _skip_visible(r, f_end):
+                    expect_end = False
+                    await _wait_hand_still(r, initial=f_end)
+                else:
+                    skip_missing = True
+            else:
+                skip_missing = True
         if skip_missing:
             skip_missing = False
             last, loose = None, []
             hud = None
+            if expect_end:
+                checks["expect_end_scene"] += 1
         else:
             hud = await read_hud(r, names)
             checks[hud.get("slot_source", "unlocated")] += 1
@@ -5995,15 +6152,19 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                 last, previous = sig, hud
                 ocr_elapsed = (hud.get("roi_ms", 0) + hud.get("scene_ms", 0)) / 1000.0
                 await nap(r, max(0.05, 0.15 - ocr_elapsed))
-                if (not prior_rejected and preview is None and hasattr(r, "frame")
-                        and _hud_complete_for_pixel_confirm(r, hud)):
-                    next_frame = await r.frame()
-                    if _hud_pixels_stable(r, hud, next_frame):
-                        checks["pixel_stable"] += 1
-                        settled = dict(hud, frame=next_frame)
-                        if corroborated_hud(hud, hud) or not produce:
-                            settled["double_checked"] = True
-                        return counted(settled, [settled])
+                if not prior_rejected and preview is None and hasattr(r, "frame"):
+                    if not _hud_complete_for_pixel_confirm(r, hud):
+                        checks["pixel_skip_incomplete"] += 1
+                    else:
+                        next_frame = await r.frame()
+                        rej: list[str] = []
+                        if _hud_pixels_stable(r, hud, next_frame, reason=rej):
+                            checks["pixel_stable"] += 1
+                            settled = dict(hud, frame=next_frame)
+                            if corroborated_hud(hud, hud) or not produce:
+                                settled["double_checked"] = True
+                            return counted(settled, [settled])
+                        checks[f"pixel_rej_{rej[0] if rej else 'unstable'}"] += 1
                 continue
             checks["no_skip" if not hud["skip"] else "no_hand"] += 1
             if not hud["skip"] and not skip_checked and quick < 3 and await skip_changes(r, back, shown=True):
@@ -6036,18 +6197,27 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
             await r.poke(*hud["deselect"])
         else:
             tapped = False
-        back = SKIP_BACK_CHOICE if tapped else SKIP_ANIMATION
+        back = SKIP_BACK_CHOICE if (tapped or expect_end) else SKIP_ANIMATION
         if tapped:
             await nap(r, 0.45)
             if hasattr(r, "frame") and time.time() < end:
                 if getattr(r, "_skip_local_trusted", None) is not False:
                     if await skip_changes(r, min(back, max(0.0, end - time.time())), shown=True):
+                        expect_end = False
                         await _wait_hand_still(r)
                 else:
                     await _wait_hand_still(r)
         elif battle_skip_button(v):
+            expect_end = False
             if hasattr(r, "frame") and time.time() < end:
                 await _wait_hand_still(r)
+        elif expect_end and time.time() < end:
+            if hasattr(r, "frame"):
+                if await skip_changes(r, min(SKIP_BACK_CHOICE, max(0.0, end - time.time())), shown=True):
+                    expect_end = False
+                    await _wait_hand_still(r)
+            else:
+                await nap(r, min(SKIP_BACK_CHOICE, max(0.0, end - time.time())))
             continue  # SKIP is already on screen (or local detector missed it): read HUD now
         elif hasattr(r, "frame") and getattr(r, "_skip_local_trusted", None) is not False and time.time() < end:
             if await skip_changes(r, min(back, max(0.0, end - time.time())), shown=True):
@@ -8387,11 +8557,13 @@ async def play_battle(
         else None
     )
     has_partial = bool((config.get("rules") or {}).get("partial"))
+    next_expect_end = False
     while True:
         if opening_ready_hud is not None:
             hud, opening_ready_hud = opening_ready_hud, None
         else:
-            hud = await wait_ready(r, names, timeout=60, allow_empty=played)
+            hud = await wait_ready(r, names, timeout=60, allow_empty=played, expect_end=next_expect_end)
+            next_expect_end = False
         if hud is None:
             await ahead.drop()
             if fast:
@@ -9103,6 +9275,8 @@ async def play_battle(
         fresh_status = False
         played = a != sim.REST
         play_idx += 1
+        next_expect_end = _play_expects_battle_end(check[0], m.s, hud.get("turns_left"), total,
+                                                   has_partial=has_partial)
         await skip_changes(r, 0.8, shown=True)
     from gk.agent.actions import Failed
 

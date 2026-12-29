@@ -219,8 +219,8 @@ def test_spec_verified_items_resolves_or_fails_closed():
     assert road._spec_verified_items(_verified_exam_spec(items_verified=True, items=["存在しない謎アイテム"])) is None
 
 
-def test_read_piles_skip_items_and_desktop_notches_12(monkeypatch):
-    """Desktop `read_piles` uses `notches=12` on Pass 1, skips the `Pアイテム` tab when `skip_items=True`
+def test_read_piles_skip_items_and_desktop_notches_18(monkeypatch):
+    """Desktop `read_piles` uses `notches=18` on Pass 1, skips the `Pアイテム` tab when `skip_items=True`
     and badge count matches `expected_item_count`, fails closed to scan `Pアイテム` when the on-screen
     `Pアイテム(N)` badge disagrees with `expected_item_count`, and scans `Pアイテム` when `skip_items=False`."""
     card_page = [
@@ -286,7 +286,7 @@ def test_read_piles_skip_items_and_desktop_notches_12(monkeypatch):
         return piles, notches_seen, taps
 
     piles_fast, notches_fast, taps_fast = run_case(skip_items=True, expected_item_count=1)
-    assert notches_fast == [12]
+    assert notches_fast == [18]
     assert piles_fast["items_skipped"] is True
     assert not any("Pアイテム" in t for t in taps_fast)
     assert any("閉じる" in t for t in taps_fast)
@@ -301,7 +301,7 @@ def test_read_piles_skip_items_and_desktop_notches_12(monkeypatch):
     assert any("Pアイテム" in t for t in taps_unbounded)
 
     piles_full, notches_full, taps_full = run_case(skip_items=False)
-    assert notches_full[0] == 12
+    assert notches_full[0] == 18
     assert "items_skipped" not in piles_full
     assert any("Pアイテム" in t for t in taps_full)
 
@@ -611,3 +611,354 @@ def test_status_check_due_periodic_interval_8():
     # Drift and event turns still fire immediately.
     assert road.status_check_due(s, {**hud, "hp": 25}, 2, set(), 1, None).startswith("体力")
     assert road.status_check_due(s, hud, 3, {3}, 1, None) == "stage event"
+
+
+# ─────────────────────────── 5. Wave 66A-1: Battle active-time speedups ───────────────────────────
+
+
+def test_read_hud_tries_hand_slots_before_full_scene_and_falls_back(monkeypatch):
+    """Wave 66A-1 Item 1: when `isolated_labels` fails, `read_hud` tries `_read_hand_slots` first
+    (skipping full-frame `r.service.reader` on hit), and falls back to `r.service.reader` when empty."""
+    from gk.agent import battle_targets
+
+    frame = np.full((960, 540, 3), 80, np.uint8)
+    regions = {
+        "hand": (0, 818, 540, 42),
+        "skip": (468, 584, 64, 50),
+        "score": (169, 93, 94, 31),
+        "mult": (70, 40, 80, 40),
+    }
+    digit_regions = {"turn": (22, 42, 46, 50, 3), "hp": (430, 158, 36, 27, 3), "genki": (480, 130, 30, 24, 3)}
+    monkeypatch.setattr(battle_targets, "exam_regions", lambda _f: (dict(regions), dict(digit_regions)))
+    monkeypatch.setattr(road, "shield_digits", lambda _f, _b: None)
+    monkeypatch.setattr(road, "card_bands", lambda _f, _y0, _y1: [120.0, 270.0])
+
+    async def fake_ocr_regions(_r, _f, regs):
+        out = {k: [] for k in regs}
+        if "hand" in regs:
+            # Merged single box so `isolated_labels` returns [].
+            out["hand"] = [{"text": "無自覚チャーム+眠気", "box": (40, 822, 460, 30)}]
+            out["skip"] = [{"text": "SKIP", "box": (472, 590, 50, 30)}]
+            out["turn"] = [{"text": "6", "box": (26, 48, 30, 30)}]
+            out["hp"] = [{"text": "30", "box": (432, 160, 30, 20)}]
+            out["score"] = [{"text": "1200", "box": (172, 96, 60, 24)}]
+            out["mult"] = [{"text": "ビジュアル1200%", "box": (72, 44, 70, 30)}]
+        return out
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+
+    order: list[str] = []
+
+    def fake_reader(_f):
+        order.append("full_scene")
+        return {"elements": []}
+
+    # Case A: `_read_hand_slots` succeeds -> full-frame `r.service.reader` MUST NOT be called.
+    async def fake_slots_hit(_r, _f, _box, _names):
+        order.append("hand_slots")
+        return [], [("無自覚チャーム+", 120.0), ("眠気", 270.0)]
+
+    monkeypatch.setattr(road, "_read_hand_slots", fake_slots_hit)
+    r = SimpleNamespace(
+        road_produce=True,
+        frame=AsyncMock(return_value=frame),
+        service=SimpleNamespace(reader=fake_reader),
+    )
+    hud_hit = asyncio.run(road.read_hud(r, ["無自覚チャーム+", "眠気"]))
+    assert order == ["hand_slots"]
+    assert hud_hit["exact_slots"] is True
+    assert hud_hit["slot_source"] == "slots"
+    assert hud_hit["scene_ms"] == 0
+
+    # Case B: `_read_hand_slots` returns empty -> MUST fall back to full-frame `r.service.reader`.
+    order.clear()
+
+    async def fake_slots_miss(_r, _f, _box, _names):
+        order.append("hand_slots")
+        return [], []
+
+    monkeypatch.setattr(road, "_read_hand_slots", fake_slots_miss)
+    hud_miss = asyncio.run(road.read_hud(r, ["無自覚チャーム+", "眠気"]))
+    assert order == ["hand_slots", "full_scene"]
+    assert hud_miss["exact_slots"] is False
+    assert hud_miss["slot_source"] == "strips"
+
+
+def test_hud_pixels_stable_ignores_non_core_rois_and_logs_reject_reason(monkeypatch):
+    """Wave 66A-1 Item 2: `_hud_pixels_stable` ignores animated non-core ROIs (`rival0`, `mult`,
+    `leading`, `genki_alt`), allows exact-slot exam pixel-confirm with missing rival scores, rejects
+    moving `hand`/`score`/`hp`/`turn` ROIs, and logs the rejecting ROI/reason in `checks`."""
+    from gk.agent import exam_observation
+
+    core_rois = _sample_rois()
+    all_rois = {
+        **core_rois,
+        "rival0": (200, 30, 50, 40),
+        "mult": (70, 40, 80, 40),
+        "leading": (160, 96, 20, 30),
+        "genki_alt": (480, 130, 30, 24),
+    }
+    f0 = _make_hud_frame(80, rois=all_rois)
+    f_bg_moved = f0.copy()
+    # Huge 3D background motion in every non-core ROI + semi-transparent SKIP corner.
+    for k in ("rival0", "mult", "leading", "genki_alt", "skip"):
+        x, y, w, h = all_rois[k]
+        f_bg_moved[y:y + h, x:x + w] = 250
+
+    monkeypatch.setattr(road, "_skip_visible", lambda _r, _f: True)
+    monkeypatch.setattr(road, "_has_lifted_ui", lambda _f: False)
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(road, "_wait_hand_still", AsyncMock())
+
+    # Exact-slot exam HUD with missing rival score (`None`) is pixel-confirmable, while `repeated_exam`
+    # still requires full rival parity for post-status corroboration.
+    hud_no_rivals = _sample_hud(f0, rivals=[5000, None, 2000], genki=None)
+    assert exam_observation.exam_pixel_confirmable(hud_no_rivals) is True
+    assert exam_observation.exam_pixel_confirmable(_sample_hud(f0, exact_slots=False, slot_source="strips")) is False
+    assert exam_observation.repeated_exam(hud_no_rivals, hud_no_rivals) is False
+
+    r_ok = SimpleNamespace(road_produce=True, _hud_rois=(id(f0), all_rois))
+    rej: list[str] = []
+    assert road._hud_pixels_stable(r_ok, hud_no_rivals, f_bg_moved, reason=rej) is True
+    assert rej == []
+
+    # Moving score ROI MUST reject with `roi_score_moved` and log `pixel_rej_roi_score_moved` in `_wait_ready`.
+    f_score_moved = f0.copy()
+    sx, sy, sw, sh = core_rois["score"]
+    f_score_moved[sy:sy + sh, sx:sx + sw] = 10
+    rej_score: list[str] = []
+    assert road._hud_pixels_stable(r_ok, hud_no_rivals, f_score_moved, reason=rej_score) is False
+    assert rej_score == ["roi_score_moved"]
+
+    frames = iter([f0, f_score_moved, f0])
+    read_calls = 0
+
+    async def fake_read_hud(r, _names):
+        nonlocal read_calls
+        read_calls += 1
+        r._hud_rois = (id(f0), all_rois)
+        return hud_no_rivals
+
+    monkeypatch.setattr(road, "read_hud", fake_read_hud)
+    checks = Counter()
+    r_wait = SimpleNamespace(road_produce=True, frame=lambda: asyncio.sleep(0, result=next(frames, f0)))
+    got = asyncio.run(road._wait_ready(r_wait, [], checks=checks))
+    assert read_calls == 2 and got is not None
+    assert checks["pixel_rej_roi_score_moved"] == 1
+    assert checks["pixel_stable"] == 0
+
+
+def test_read_piles_early_stop_gap_retry_and_local_close(monkeypatch):
+    """Wave 66A-1 Item 3: `read_popup_texts` stops early on exact zone counts (`stop_when`),
+    `read_piles` retries at `notches=6` on a scroll gap without exact counts, and closes locally
+    via `_skip_visible` + `not find_round_x` without redundant `r.scene()` calls."""
+    # 1. `read_popup_texts` early-stop via `stop_when` stops on page 1 without scrolling to repeat footer.
+    page1 = [
+        {"text": "手札(1)", "box": (120, 190, 80, 20)},
+        {"text": "意地+", "box": (120, 220, 80, 20)},
+        {"text": "山札(0)", "box": (120, 250, 80, 20)},
+        {"text": "捨札(0)", "box": (120, 280, 80, 20)},
+        {"text": "除外(0)", "box": (120, 310, 80, 20)},
+    ]
+    wheels: list[int] = []
+    reader_calls = 0
+
+    def fake_reader(_f):
+        nonlocal reader_calls
+        reader_calls += 1
+        return {
+            "elements": [
+                {"text": e["text"], "box": (e["box"][0] / road.W, e["box"][1] / road.H,
+                                            e["box"][2] / road.W, e["box"][3] / road.H)}
+                for e in page1
+            ]
+        }
+
+    async def fake_wheel(_x, _y, n):
+        wheels.append(n)
+
+    monkeypatch.setattr(road, "_wait_scroll_frame", AsyncMock(return_value=np.zeros((960, 540, 3), np.uint8)))
+    monkeypatch.setattr(road, "_is_adb", lambda _r: False)
+    r_pop = SimpleNamespace(
+        frame=AsyncMock(return_value=np.zeros((960, 540, 3), np.uint8)),
+        wheel=fake_wheel,
+        service=SimpleNamespace(reader=fake_reader),
+    )
+    pages = asyncio.run(road.read_popup_texts(r_pop, 10, (270, 500), notches=18, to_end=True,
+                                              stop_when=lambda ps: len(ps) >= 1))
+    assert len(pages) == 1 and reader_calls == 1
+
+    # 2. Scroll gap on Pass 1 (`notches=18`) without exact counts MUST fail closed and retry at `notches=6`,
+    #    and local close check (`_skip_visible=True`, `find_round_x=None`) avoids post-tap `r.scene()`.
+    gap_p1 = [
+        {"text": "手札(1)", "box": (120, 200, 80, 20)},
+        {"text": "意地+", "box": (120, 240, 80, 20)},
+    ]
+    gap_p2 = [
+        {"text": "山札(1)", "box": (120, 200, 80, 20)},
+        {"text": "捨札(0)", "box": (120, 240, 80, 20)},
+        {"text": "除外(0)", "box": (120, 280, 80, 20)},
+    ]
+    clean_p = [
+        {"text": "手札(1)", "box": (120, 190, 80, 20)},
+        {"text": "意地+", "box": (120, 220, 80, 20)},
+        {"text": "山札(1)", "box": (120, 250, 80, 20)},
+        {"text": "眠気", "box": (120, 280, 80, 20)},
+        {"text": "捨札(0)", "box": (120, 310, 80, 20)},
+        {"text": "除外(0)", "box": (120, 340, 80, 20)},
+    ]
+    assert road._pages_have_scroll_gap([gap_p1, gap_p2]) is True
+    assert road._pages_have_scroll_gap([clean_p, clean_p]) is False
+
+    list_view = View(
+        [
+            El("text", (0.1, 0.1, 0.3, 0.04), "所持スキルカード"),
+            El("button", (0.1, 0.85, 0.3, 0.05), "スキルカード(2)"),
+            El("button", (0.5, 0.85, 0.3, 0.05), "Pアイテム(1)"),
+            El("button", (0.3, 0.92, 0.3, 0.05), "閉じる"),
+        ],
+        1.0,
+    )
+    notches_seen: list[int] = []
+    scene_calls = 0
+
+    async def fake_scene(*_a, **_kw):
+        nonlocal scene_calls
+        scene_calls += 1
+        return list_view
+
+    async def fake_read_popup(_r, _scrolls, _at, notches=6, **_kw):
+        notches_seen.append(notches)
+        return [gap_p1, gap_p2] if len(notches_seen) == 1 else [clean_p]
+
+    monkeypatch.setattr(pile_scan, "inventory_button", lambda _f: (500, 900))
+    monkeypatch.setattr(road, "_scroll_piles_top", AsyncMock())
+    monkeypatch.setattr(road, "read_popup_texts", fake_read_popup)
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(road, "_skip_visible", lambda _r, _f: True)
+    monkeypatch.setattr(road, "find_round_x", lambda _f: None)
+
+    r_gap = SimpleNamespace(
+        frame=AsyncMock(return_value=np.zeros((960, 540, 3), np.uint8)),
+        poke=AsyncMock(),
+        tap=AsyncMock(),
+        scene=fake_scene,
+        step=AsyncMock(),
+        road_produce=False,
+    )
+    piles = asyncio.run(road.read_piles(r_gap, ["意地+", "眠気"], [], skip_items=True, expected_item_count=1))
+    assert notches_seen == [18, 6]
+    assert piles["deck_read"]["complete"] is True
+    # Entry scenes only (3 calls for open/tab/top), ZERO extra `r.scene()` calls during close!
+    assert scene_calls == 3
+    assert any(call.args[1] == "close 所持スキルカード" for call in r_gap.tap.await_args_list)
+
+
+def test_wait_ready_expect_end_fast_path_and_unexpected_extra_turn(monkeypatch):
+    """Wave 66A-1 Item 4: `_play_expects_battle_end` gates final-turn fast-path, `_wait_ready(...,
+    expect_end=True)` checks `battle_over(v)` directly without `read_hud`, and safely falls back to
+    `read_hud` when an unexpected extra turn brings SKIP back."""
+    pre = SimpleNamespace(plays_left=1, max_turns=8)
+    post_end = SimpleNamespace(turn_over=True, plays_left=0, max_turns=8)
+    post_extra_play = SimpleNamespace(turn_over=False, plays_left=1, max_turns=8)
+    post_added_turn = SimpleNamespace(turn_over=True, plays_left=0, max_turns=9)
+
+    assert road._play_expects_battle_end(pre, post_end, 1, 8) is True
+    assert road._play_expects_battle_end(pre, post_end, 2, 8) is False
+    assert road._play_expects_battle_end(pre, post_extra_play, 1, 8) is False
+    assert road._play_expects_battle_end(pre, post_added_turn, 1, 8) is False
+    assert road._play_expects_battle_end(pre, post_end, 1, 8, has_partial=True) is False
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(road, "_wait_hand_still", AsyncMock())
+    f = np.zeros((960, 540, 3), np.uint8)
+
+    # Case A: Battle ends -> 0 `read_hud` calls, returns `None` directly from `battle_over(v)`.
+    read_calls = 0
+
+    async def fail_if_called(*_a, **_kw):
+        nonlocal read_calls
+        read_calls += 1
+        return _sample_hud(f)
+
+    monkeypatch.setattr(road, "read_hud", fail_if_called)
+    monkeypatch.setattr(road, "_skip_visible", lambda _r, _f: False)
+    monkeypatch.setattr(road, "skip_changes", AsyncMock(return_value=False))
+    over_view = View([El("text", (0.3, 0.3, 0.4, 0.1), "最終試験終了")], 1.0)
+    monkeypatch.setattr(road, "battle_over", lambda v: v is over_view)
+
+    checks_end = Counter()
+    r_end = SimpleNamespace(road_produce=True, frame=AsyncMock(return_value=f),
+                            scene=AsyncMock(return_value=over_view))
+    assert asyncio.run(road._wait_ready(r_end, [], checks=checks_end, expect_end=True)) is None
+    assert read_calls == 0
+    assert checks_end["expect_end_scene"] == 1
+
+    # Case B: Unexpected extra turn -> `battle_skip_button(v)` appears, flips `expect_end=False`,
+    # and completes normal `read_hud` settle cleanly.
+    skip_view = View([El("button", (0.85, 0.6, 0.12, 0.05), "SKIP")], 2.0)
+    hud_extra = _sample_hud(f, turns_left=1)
+    monkeypatch.setattr(road, "battle_over", lambda _v: False)
+    monkeypatch.setattr(road, "battle_skip_button", lambda v: v.find("SKIP"))
+    monkeypatch.setattr(road, "_hud_pixels_stable", lambda *_a, **_kw: True)
+    skip_states = iter([False, True, True])
+    monkeypatch.setattr(road, "_skip_visible", lambda _r, _f: next(skip_states, True))
+
+    async def ok_read_hud(*_a, **_kw):
+        nonlocal read_calls
+        read_calls += 1
+        return hud_extra
+
+    monkeypatch.setattr(road, "read_hud", ok_read_hud)
+    r_extra = SimpleNamespace(road_produce=True, frame=AsyncMock(return_value=f),
+                              scene=AsyncMock(return_value=skip_view))
+    got = asyncio.run(road._wait_ready(r_extra, [], expect_end=True))
+    assert got is not None and got["turns_left"] == 1 and read_calls == 1
+
+
+def test_read_statuses_notches_12_overlap_retry_and_targeted_corroborate(monkeypatch):
+    """Wave 66A-1 Item 5: `corroborate_statuses` skips `ocr_regions` when no status has a 2+ digit
+    duration, and `_read_statuses` uses `notches=12` on desktop with `notches=6` retry on scroll gap."""
+    frame = np.zeros((960, 540, 3), np.uint8)
+    ocr_mock = AsyncMock(return_value={str(i): [{"text": "12ターン", "box": (10, 10, 20, 10)}] for i in range(8)})
+    monkeypatch.setattr(road, "ocr_regions", ocr_mock)
+    monkeypatch.setattr(road.battle_targets, "dial", lambda _f: (20, 40, 48))
+
+    # 1-digit durations -> MUST skip 8-crop `ocr_regions` completely.
+    found_short = {"好調": {"n": 3, "line": "3ターン"}, "集中": {"n": 5, "line": "5"}}
+    asyncio.run(road.corroborate_statuses(SimpleNamespace(), frame, found_short))
+    assert ocr_mock.await_count == 0
+
+    # 2-digit duration -> MUST run `ocr_regions` and corroborate when unique.
+    ocr_mock.return_value = {"0": [{"text": "12ターン", "box": (10, 10, 20, 10)}], **{str(i): [] for i in range(1, 8)}}
+    found_long = {"好調": {"n": 12, "line": "12ターン"}}
+    asyncio.run(road.corroborate_statuses(SimpleNamespace(), frame, found_long))
+    assert ocr_mock.await_count == 1
+    assert found_long["好調"].get("corroborated") is True
+
+    # `_read_statuses`: desktop uses `notches=12`, and retries at `notches=6` when a scroll gap occurs.
+    notches_seen: list[int] = []
+    gap_pages = [
+        [{"text": "好調", "box": (100, 220, 60, 20)}, {"text": "3ターン", "box": (100, 250, 60, 20)}],
+        [{"text": "集中", "box": (100, 220, 60, 20)}, {"text": "4", "box": (100, 250, 60, 20)}],
+    ]
+    clean_pages = [
+        [{"text": "好調", "box": (100, 220, 60, 20)}, {"text": "3ターン", "box": (100, 250, 60, 20)},
+         {"text": "集中", "box": (100, 300, 60, 20)}, {"text": "4", "box": (100, 330, 60, 20)}],
+    ]
+
+    async def fake_read_popup(_r, _scrolls, _at, notches=6, **_kw):
+        notches_seen.append(notches)
+        return gap_pages if len(notches_seen) == 1 else clean_pages
+
+    monkeypatch.setattr(road.battle_targets, "status", lambda _f: (40, 200))
+    monkeypatch.setattr(road, "_wait_round_x", AsyncMock(return_value=(270, 880)))
+    monkeypatch.setattr(road, "read_popup_texts", fake_read_popup)
+    monkeypatch.setattr(road, "close_popup", AsyncMock())
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(road, "_is_adb", lambda _r: False)
+
+    r_st = SimpleNamespace(frame=AsyncMock(return_value=frame), poke=AsyncMock(), wheel=AsyncMock(), step=AsyncMock())
+    got = asyncio.run(road._read_statuses(r_st))
+    assert notches_seen == [12, 6]
+    assert got is not None and "好調" in got and "集中" in got

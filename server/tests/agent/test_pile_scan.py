@@ -81,7 +81,7 @@ def test_read_piles_advances_past_old_limit_and_preserves_removed(monkeypatch):
     )
     piles = asyncio.run(road.read_piles(r, names, []))
     report = piles["deck_read"]
-    assert report["complete"] and report["pages"] == 14 and len(report["passes"]) == 1
+    assert report["complete"] and report["pages"] == 13 and len(report["passes"]) == 1
     assert report["zones"]["除外"] == names[20:]
     assert report["observed"] == {"手札": 2, "山札": 18, "捨札": 0, "除外": 6}
 

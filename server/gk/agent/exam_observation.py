@@ -146,12 +146,27 @@ def stable_subset(reads):
     return True
 
 
+def exam_pixel_confirmable(hud) -> bool:
+    """Whether a Produce exam HUD has verified exact-slot hand and core decision scalars
+    (`turns_left`, `hp`, `score`) so calm follow-up pixels confirm stability without blocking
+    on missing rival scores or transient non-core fields."""
+    return bool(
+        hud.get("exact_slots")
+        and hud.get("skip")
+        and hud.get("hand")
+        and not hud.get("select")
+        and not hud.get("hand_partial")
+        and not hud.get("lesson_dial")
+        and hud.get("turns_left")
+        and hud.get("hp") is not None
+        and hud.get("score") is not None
+    )
+
+
 def repeated_exam(before, after):
     """Can a fresh post-status HUD corroborate the preceding settled exam read?"""
     for hud in (before, after):
-        if (not hud.get("exact_slots") or not hud.get("skip") or not hud.get("hand")
-                or hud.get("select") or hud.get("hand_partial") or hud.get("lesson_dial")
-                or not hud.get("turns_left") or not hud.get("type") or not hud.get("mult")):
+        if not exam_pixel_confirmable(hud) or not hud.get("type") or not hud.get("mult"):
             return False
     if any(before.get(k) is None or before[k] != after.get(k)
            for k in ("turns_left", "hp", "genki", "score", "type", "mult", "rivals")):
