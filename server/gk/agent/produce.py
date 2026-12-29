@@ -3089,6 +3089,7 @@ def inspect_produce_screen(
         summary = "setup wizard (memory_picker)"
     acquired_item = raw.get("acquired_item")
     acquired_card = raw.get("acquired_card")
+    modal_title = raw.get("modal_title")
     if (
         not danger.dangerous
         and kind == "card_pick"
@@ -3191,12 +3192,18 @@ def inspect_produce_screen(
         cues = ("card_popup",)
         summary = f"reward popup (card_popup: {acquired_card})"
     if not danger.dangerous and kind != "lesson_or_exam":
-        from gk.agent import battle_targets
+        from gk.agent import battle_targets, pile_scan
 
         if battle_targets.is_battle_pile_picker(v):
             kind = "lesson_or_exam"
             cues = ("pile_picker",)
             summary = "battle pile picker modal"
+        elif (inv_overlay := pile_scan.owned_inventory_overlay_close(v)) is not None:
+            inv_title, _ = inv_overlay
+            kind = "setup_modal"
+            cues = (inv_title, "owned_inventory_overlay")
+            summary = f"owned inventory overlay ({inv_title})"
+            modal_title = inv_title
     return ScreenInfo(
         kind=kind,
         danger=danger,
@@ -3207,7 +3214,7 @@ def inspect_produce_screen(
             if kind == "setup_wizard" and len(cues) > 1 and cues[1] in ("another_ver_modal", "memory_picker")
             else raw.get("setup_step")
         ),
-        modal_title=raw.get("modal_title"),
+        modal_title=modal_title,
         acquired_item=acquired_item,
         acquired_card=acquired_card,
         supply_gift_target=_el_from_target(v, raw.get("supply_gift_target")),
@@ -13446,6 +13453,19 @@ def scout_scene(
 
     if info.kind == "setup_modal":
         modal_title = info.cues[0] if info.cues else ""
+        if "owned_inventory_overlay" in info.cues:
+            from gk.agent import pile_scan
+
+            inv_overlay = pile_scan.owned_inventory_overlay_close(v)
+            if inv_overlay is not None:
+                inv_title, close_el = inv_overlay
+                result["recommendation"] = {"action": "dismiss_setup_modal", "modal": inv_title}
+                result["planned_tap"] = {
+                    "label": close_el.text,
+                    "point": list(close_el.centre),
+                    "reason": f"close owned inventory overlay ({inv_title})",
+                }
+            return result
         if st.activity_selection:
             if modal_title == "休み確認" and (st.activity_selection["kind"] != "rest"
                                               or v.ts <= st.activity_selection["ts"]):
@@ -17943,7 +17963,9 @@ def _interrupted_inventory_close(v: View) -> El | None:
     has_card_title = bool(pile_scan.card_inventory_titles(v))
     has_item_title = bool(pile_scan.item_inventory_titles(v))
     has_zone = any(z in t for t in labels for z in pile_scan.ZONES)
-    has_battle_detail = any(_clean(e.text) == "枚数詳細" for e in v.all("button"))
+    has_battle_detail = any(
+        ocr_norm.strip_icon_glyphs(e.text, strip_p=False) == "枚数詳細" for e in v.all("button")
+    )
     if (v.dialog or not (has_card_title or has_item_title)
             or not any(pile_scan.card_tab_count(t) is not None for t in labels)
             or "Pアイテム" not in labels
@@ -17951,6 +17973,23 @@ def _interrupted_inventory_close(v: View) -> El | None:
         return None
     found = [e for e in v.all("button") if _clean(e.text) == "閉じる" and e.state != "dim"]
     return found[0] if len(found) == 1 else None
+
+
+def _is_interrupted_exam_checkpoint(data_dir: Path, campaign_id: str) -> bool:
+    """True only when `campaign_id` points to a stopped/failed midterm or final exam checkpoint."""
+    if not campaign_id or Path(campaign_id).name != campaign_id:
+        return False
+    try:
+        saved = json.loads((runs_dir(data_dir) / (campaign_id + ".json")).read_text())
+    except (OSError, ValueError, TypeError):
+        return False
+    history = saved.get("history") or []
+    spec = saved.get("last_battle_spec") or {}
+    return bool(
+        history
+        and history[-1].get("screen") == "lesson_or_exam"
+        and spec.get("kind") in ("midterm", "final")
+    )
 
 
 def _is_post_produce_memory_screen(v: View, report: Mapping[str, Any]) -> bool:
@@ -19099,7 +19138,11 @@ async def produce_play(r: Run) -> str:
                 opening="recovered_shop"
             except (KeyError,ValueError,TypeError,OSError) as exc:
                 return f"stopped safely: unverified retry continuation ({exc})"
-        elif campaign_id and _interrupted_inventory_close(first_view) is not None:
+        elif (
+            campaign_id
+            and _interrupted_inventory_close(first_view) is not None
+            and _is_interrupted_exam_checkpoint(data_dir, campaign_id)
+        ):
             from gk.agent import exam_resume
             try:
                 first_view = await exam_resume.verify(
@@ -19517,6 +19560,15 @@ async def produce_play(r: Run) -> str:
                     campaign_restored = True
                     if legend_reward.verify_pending_confirm(first_view, state):
                         opening = "verified_legend_confirm_modal"
+                elif "owned_inventory_overlay" in opening_info.cues:
+                    try:
+                        campaign_state.restore(data_dir, state, expected_id=campaign_id)
+                    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                        return f"stopped safely: campaign verification failed ({exc})"
+                    campaign_restored = True
+                    last_prior = (state.prior_history or [{}])[-1]
+                    if last_prior.get("screen") != "lesson_or_exam":
+                        opening = "verified_owned_inventory_overlay"
                 elif (
                     opening_info.modal_title == "スキルカード削除確認"
                     and any("スキルカードを削除しますか" in _clean(e.text) for e in first_view.elements)
@@ -19539,6 +19591,7 @@ async def produce_play(r: Run) -> str:
                 "verified_battle_entry",
                 "verified_full_hp_modal",
                 "verified_legend_confirm_modal",
+                "verified_owned_inventory_overlay",
             )
             if not restored and (opening not in campaign_state.DIRECT_SCREENS or opening == "lesson_or_exam"):
                 return "stopped safely: expected an in-Produce map or reward"

@@ -24128,3 +24128,280 @@ def test_wave67t_landscape_mv_skip_fail_closed_negatives(tmp_path: Path, monkeyp
     with pytest.raises(produce.GuardBlocked):
         asyncio.run(produce.produce_play(run_jewel))
     assert [lbl for lbl, _, _ in run_jewel.taps] == ["次へ"]
+
+
+def _wave70c_owned_cards_overlay_payload(
+    *,
+    title: str = "二 所持スキルカード",
+    detail_label: str = "£ 枚数詳細",
+    extra_elements: list[dict[str, Any]] | None = None,
+    close_state: str = "secondary",
+    include_pitem_tab: bool = True,
+) -> dict[str, Any]:
+    """Synthetic fixture mirroring Live Run #28 W1 Step 35 (`所持スキルカード` overlay)."""
+    elements: list[dict[str, Any]] = [
+        {"kind": "button", "box": [0.0, 0.0219, 0.3944, 0.0437], "text": title, "state": "secondary"},
+        {"kind": "button", "box": [0.7926, 0.0344, 0.1741, 0.0312], "text": "獲得ガイド", "state": "dim"},
+        {"kind": "button", "box": [0.037, 0.7885, 0.4852, 0.0583], "text": "スキルカード(7)", "state": "secondary"},
+        {"kind": "button", "box": [0.037, 0.8844, 0.2593, 0.0448], "text": detail_label, "state": "secondary"},
+        {"kind": "button", "box": [0.3222, 0.875, 0.3556, 0.0625], "text": "閉じる", "state": close_state},
+        {"kind": "text", "box": [0.5426, 0.0323, 0.2204, 0.0312], "text": "レジェンド情報"},
+        {"kind": "text", "box": [0.2648, 0.0865, 0.3611, 0.0271], "text": "柔らかな光の中で+"},
+        {"kind": "icon", "box": [0.8463, 0.7396, 0.1074, 0.0312], "text": "view-grid"},
+        {"kind": "tile", "box": [0.0648, 0.3156, 0.1981, 0.1125], "class": "card", "text": "柔らかな光の中で"},
+        {"kind": "tile", "box": [0.287, 0.3156, 0.2019, 0.1125], "class": "card", "text": "パフォーマンスの基本"},
+        {"kind": "tile", "box": [0.5111, 0.3156, 0.2019, 0.1125], "class": "card", "text": "パフォーマンスの基本"},
+        {"kind": "tile", "box": [0.7333, 0.3156, 0.2, 0.1125], "class": "card", "text": "リアクションの基本"},
+    ]
+    if include_pitem_tab:
+        elements.append(
+            {"kind": "button", "box": [0.5222, 0.7885, 0.4407, 0.0583], "text": "Pアイテム", "state": "secondary"}
+        )
+    if extra_elements:
+        elements.extend(extra_elements)
+    return {"size": [540, 960], "elements": elements, "ts": 1798568851.3}
+
+
+def test_wave70c_owned_cards_overlay_classified_and_dismissed_safely(tmp_path):
+    """Wave 70C: `所持スキルカード` / `所持Pアイテム` overlays (even with leading OCR icon glyphs
+    like `二 所持スキルカード` / `一 所持スキルカード` and dimmed `獲得ガイド`) are never
+    classified as `card_pick`, plan the anchored `閉じる` tap with `ProduceGuard == allow`,
+    and resume cleanly under `resume_campaign`."""
+    from gk.agent import pile_scan
+
+    guard = ProduceGuard()
+
+    for title, expected_modal in (
+        ("二 所持スキルカード", "所持スキルカード"),
+        ("一 所持スキルカード", "所持スキルカード"),
+        ("ニ 所持スキルカード", "所持スキルカード"),
+        ("所持スキルカード", "所持スキルカード"),
+        ("二 所持Pアイテム", "所持Pアイテム"),
+        ("一 所持Pアイテム", "所持Pアイテム"),
+    ):
+        v = View.parse(_wave70c_owned_cards_overlay_payload(title=title))
+        info = produce.inspect_produce_screen(v, guard=guard)
+        assert info.kind == "setup_modal", title
+        assert info.modal_title == expected_modal, title
+        assert "owned_inventory_overlay" in info.cues, title
+
+        rep = produce.scout_scene(v, guard=guard)
+        assert rep["screen"] == "setup_modal", title
+        assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": expected_modal}, title
+        assert rep["planned_tap"] is not None, title
+        assert rep["planned_tap"]["label"] == "閉じる", title
+        close_el = produce._el_for_planned_tap(v, rep["planned_tap"])
+        assert close_el is not None
+        assert guard.check_tap(v, close_el, rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Saved Run #28 W1 Step 35 frame replay (when present on the box).
+    saved_path = Path("/tmp/run28_meta_paused3_scene.json")
+    if saved_path.exists():
+        saved_raw = json.loads(saved_path.read_text())
+        saved_view = View.parse(saved_raw.get("payload", saved_raw))
+        saved_info = produce.inspect_produce_screen(saved_view, guard=guard)
+        assert saved_info.kind == "setup_modal"
+        assert saved_info.modal_title == "所持スキルカード"
+        assert "owned_inventory_overlay" in saved_info.cues
+        saved_rep = produce.scout_scene(saved_view, guard=guard)
+        assert saved_rep["screen"] == "setup_modal"
+        assert saved_rep["planned_tap"] is not None
+        assert saved_rep["planned_tap"]["label"] == "閉じる"
+        saved_close = produce._el_for_planned_tap(saved_view, saved_rep["planned_tap"])
+        assert saved_close is not None
+        assert guard.check_tap(saved_view, saved_close, saved_rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Campaign resume on a non-exam checkpoint paused on `所持スキルカード` does not route
+    # through `exam_resume.verify` and succeeds cleanly in dry_run.
+    run_id = "20261229-182232-wave70c-syn"
+    st = produce.ProduceState(
+        run_id=run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        week=1,
+        dry_run=False,
+        status="stopped",
+        last_battle_spec=None,
+        history=[{"week": 1, "screen": "card_pick", "dry_run": False, "planned_tap": {"label": "柔らかな光の中で"}}],
+    )
+    produce.save_run(tmp_path, st)
+    overlay_v = View.parse(_wave70c_owned_cards_overlay_payload())
+    assert pile_scan.owned_inventory_overlay_close(overlay_v) is not None
+    fake_run = FakeProduceRun(
+        [overlay_v],
+        args={"dry_run": "1", "resume_campaign": run_id, "idol": st.idol},
+        data_dir=tmp_path,
+    )
+    assert asyncio.run(produce.produce_play(fake_run)) == "dry_run: matching campaign checkpoint"
+
+
+def test_wave70c_owned_cards_overlay_fail_closed_negatives():
+    """Wave 70C fail-closed negatives: genuine card/upgrade/delete/change pickers, danger modals,
+    and malformed overlays (active confirm buttons, dialog, missing tab, dim/duplicate close)
+    are never hijacked as `owned_inventory_overlay`."""
+    from gk.agent import pile_scan
+
+    guard = ProduceGuard()
+
+    # 1. Genuine card_pick with `獲得ガイド` stays `card_pick`.
+    real_card_pick = View.parse({
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.79, 0.03, 0.17, 0.03], "text": "獲得ガイド", "state": "secondary"},
+            {"kind": "text", "box": [0.20, 0.08, 0.60, 0.03], "text": "獲得するスキルカードを選択"},
+            {"kind": "tile", "box": [0.10, 0.35, 0.22, 0.12], "class": "card", "text": "深呼吸"},
+            {"kind": "tile", "box": [0.39, 0.35, 0.22, 0.12], "class": "card", "text": "国民的アイドル"},
+            {"kind": "button", "box": [0.35, 0.86, 0.30, 0.06], "text": "受け取る", "state": "primary"},
+        ],
+        "ts": 100.0,
+    })
+    assert pile_scan.owned_inventory_overlay_close(real_card_pick) is None
+    assert produce.inspect_produce_screen(real_card_pick, guard=guard).kind == "card_pick"
+
+    # 2. Genuine upgrade_pick / delete_pick / change_pick stay untouched.
+    for header, btn_text, expected_kind in (
+        ("強化するスキルカードを選択", "強化する", "upgrade_pick"),
+        ("削除するスキルカードを選択", "削除する", "delete_pick"),
+        ("チェンジするスキルカードを選択", "チェンジ", "change_pick"),
+    ):
+        picker = View.parse({
+            "size": [540, 960],
+            "elements": [
+                {"kind": "text", "box": [0.15, 0.08, 0.70, 0.03], "text": header},
+                {"kind": "tile", "box": [0.10, 0.35, 0.22, 0.12], "class": "card", "text": "深呼吸"},
+                {"kind": "button", "box": [0.15, 0.88, 0.30, 0.06], "text": "キャンセル", "state": "secondary"},
+                {"kind": "button", "box": [0.55, 0.88, 0.30, 0.06], "text": btn_text, "state": "primary"},
+            ],
+            "ts": 101.0,
+        })
+        assert pile_scan.owned_inventory_overlay_close(picker) is None
+        assert produce.inspect_produce_screen(picker, guard=guard).kind == expected_kind
+
+    # 3. Active picker/confirm button present -> fail-closed.
+    for active_btn in ("受け取る", "決定", "強化", "削除", "チェンジ"):
+        v_active = View.parse(
+            _wave70c_owned_cards_overlay_payload(
+                extra_elements=[
+                    {"kind": "button", "box": [0.68, 0.875, 0.25, 0.06], "text": active_btn, "state": "primary"},
+                ]
+            )
+        )
+        assert pile_scan.owned_inventory_overlay_close(v_active) is None, active_btn
+
+    # 4. Blocking dialog, missing Pアイテム tab, dim 閉じる, or duplicate 閉じる -> fail-closed.
+    v_dialog = View.parse(
+        _wave70c_owned_cards_overlay_payload(
+            extra_elements=[{"kind": "dialog", "box": [0.1, 0.25, 0.8, 0.5], "text": "確認"}]
+        )
+    )
+    assert pile_scan.owned_inventory_overlay_close(v_dialog) is None
+
+    v_no_tab = View.parse(_wave70c_owned_cards_overlay_payload(include_pitem_tab=False))
+    assert pile_scan.owned_inventory_overlay_close(v_no_tab) is None
+
+    v_dim_close = View.parse(_wave70c_owned_cards_overlay_payload(close_state="dim"))
+    assert pile_scan.owned_inventory_overlay_close(v_dim_close) is None
+
+    v_dup_close = View.parse(
+        _wave70c_owned_cards_overlay_payload(
+            extra_elements=[
+                {"kind": "button", "box": [0.70, 0.875, 0.25, 0.0625], "text": "閉じる", "state": "secondary"}
+            ]
+        )
+    )
+    assert pile_scan.owned_inventory_overlay_close(v_dup_close) is None
+
+    # 5. Danger cues always win over owned_inventory_overlay.
+    v_danger = View.parse(
+        _wave70c_owned_cards_overlay_payload(
+            extra_elements=[
+                {"kind": "text", "box": [0.20, 0.45, 0.60, 0.04], "text": "ジュエルを購入しますか？"}
+            ]
+        )
+    )
+    assert produce.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
+
+
+def test_wave70c_battle_inventory_and_effect_text_boundaries(tmp_path):
+    """Wave 70C Critic regressions:
+    1. Battle deck-inspect overlays (`+手札(3)` / `+山札 (14)` and saved `20261212-reopen-w10stop.json`)
+       must return `None` from `owned_inventory_overlay_close` and NOT classify as `owned_inventory_overlay`.
+    2. Non-battle `所持スキルカード` overlays whose card effect text mentions `山札`/`手札`
+       still classify as `owned_inventory_overlay`.
+    3. `resume_campaign` with a `lesson_or_exam` checkpoint paused on `所持Pアイテム`
+       must fail closed instead of restoring as `verified_owned_inventory_overlay`."""
+    from gk.agent import pile_scan
+
+    guard = ProduceGuard()
+
+    # 1a. Synthetic battle deck-inspect overlay with zone count headers.
+    v_battle = View.parse(
+        _wave70c_owned_cards_overlay_payload(
+            title="所持スキルカード",
+            detail_label="枚数詳細",
+            extra_elements=[
+                {"kind": "text", "box": [0.0389, 0.3208, 0.1907, 0.0344], "text": "+手札(3)"},
+                {"kind": "text", "box": [0.0426, 0.4917, 0.2111, 0.0312], "text": "+山札 (14)"},
+            ],
+        )
+    )
+    assert pile_scan.owned_inventory_overlay_close(v_battle) is None
+    info_battle = produce.inspect_produce_screen(v_battle, guard=guard)
+    assert "owned_inventory_overlay" not in info_battle.cues
+
+    # 1b. Saved battle deck-inspect overlay fixture when present on the box.
+    saved_battle = Path("/media/gakumas/data/produce/reviews/20261212-reopen-w10stop.json")
+    if saved_battle.exists():
+        raw_battle = json.loads(saved_battle.read_text())
+        v_saved_battle = View.parse(raw_battle.get("payload", raw_battle))
+        assert pile_scan.owned_inventory_overlay_close(v_saved_battle) is None
+        info_saved_battle = produce.inspect_produce_screen(v_saved_battle, guard=guard)
+        assert "owned_inventory_overlay" not in info_saved_battle.cues
+
+    # 2. Non-battle `所持スキルカード` overlay whose card effect mentions `山札`/`手札` (no count header).
+    v_effect_zones = View.parse(
+        _wave70c_owned_cards_overlay_payload(
+            extra_elements=[
+                {"kind": "text", "box": [0.28, 0.15, 0.55, 0.022], "text": "手札をすべて入れ替える"},
+                {"kind": "text", "box": [0.28, 0.18, 0.55, 0.022], "text": "山札からスキルカードを1枚引く"},
+            ],
+        )
+    )
+    assert pile_scan.owned_inventory_overlay_close(v_effect_zones) is not None
+    info_effect = produce.inspect_produce_screen(v_effect_zones, guard=guard)
+    assert info_effect.kind == "setup_modal"
+    assert "owned_inventory_overlay" in info_effect.cues
+
+    # 3. `resume_campaign` with a `lesson_or_exam` checkpoint paused on `所持Pアイテム` fails closed.
+    run_id = "20261229-182232-wave70c-lesson-pitem"
+    st_lesson = produce.ProduceState(
+        run_id=run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        week=4,
+        dry_run=False,
+        status="stopped",
+        last_battle_spec={"kind": "lesson", "week": 4, "turns": 8},
+        history=[
+            {
+                "week": 4,
+                "screen": "lesson_or_exam",
+                "dry_run": False,
+                "recommendation": {"action": "handoff_battle"},
+                "planned_tap": None,
+            }
+        ],
+    )
+    produce.save_run(tmp_path, st_lesson)
+    v_pitem = View.parse(_wave70c_owned_cards_overlay_payload(title="所持Pアイテム"))
+    fake_run = FakeProduceRun(
+        [v_pitem],
+        args={"dry_run": "1", "resume_campaign": run_id, "idol": st_lesson.idol},
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(produce.produce_play(fake_run))
+    assert out.startswith("stopped safely:"), out

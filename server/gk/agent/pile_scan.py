@@ -22,7 +22,7 @@ def _clean_inventory_title(text: str) -> str:
     """Strip leading icon glyphs/confusables and fold JP OCR variants for inventory headers."""
     cleaned = ocr_norm.strip_icon_glyphs(text, strip_p=False)
     cleaned = ocr_norm.fold_jp_ocr(cleaned)
-    return cleaned.lstrip("口ロ+＋").strip()
+    return cleaned.lstrip("口ロ+＋一二ニー").strip()
 
 
 def is_card_inventory_title(text: str) -> bool:
@@ -90,14 +90,79 @@ def _inventory_tabs(view: View) -> tuple[El | None, El | None]:
     return left, right
 
 
-def _has_inventory_close_below_tabs(view: View, left: El, right: El) -> bool:
-    """Whether a unique non-dim `閉じる` button sits below the corroborated tab row."""
+def _inventory_close_button(view: View, left: El, right: El) -> El | None:
+    """Return the unique non-dim `閉じる` button below the corroborated tab row, if any."""
     tab_bottom = max(left.box[1] + left.box[3], right.box[1] + right.box[3])
     closes = [
         e for e in view.all("button")
         if norm(e.text) == "閉じる" and e.state != "dim" and e.centre[1] > tab_bottom
     ]
-    return len(closes) == 1
+    return closes[0] if len(closes) == 1 else None
+
+
+def _has_inventory_close_below_tabs(view: View, left: El, right: El) -> bool:
+    """Whether a unique non-dim `閉じる` button sits below the corroborated tab row."""
+    return _inventory_close_button(view, left, right) is not None
+
+
+_OWNED_INVENTORY_DISALLOWED_BUTTONS = frozenset((
+    "受け取る",
+    "決定",
+    "決定する",
+    "強化",
+    "強化する",
+    "削除",
+    "削除する",
+    "チェンジ",
+    "チェンジする",
+    "カスタマイズ",
+    "再抽選",
+    "スキップ",
+    "獲得",
+    "獲得する",
+))
+
+
+_BATTLE_ZONE_HEADER_RE = re.compile(rf"(?:{'|'.join(ZONES)})\s*\(\d+\)")
+
+
+def owned_inventory_overlay_close(view: View) -> tuple[str, El] | None:
+    """Detect an open non-battle `所持スキルカード` / `所持Pアイテム` inventory overlay and return `(title, 閉じる)`.
+
+    Strictly fail-closed: requires no dialog, paired `(スキルカード(N), Pアイテム)` tabs on one row,
+    a top-band inventory heading, a unique active `閉じる` button below the tabs, zero battle zone
+    count headers (`手札(N)`/`山札(N)`/`捨札(N)`/`除外(N)`), and zero active picker/confirm buttons
+    so battle deck-inspect modals and genuine card/drink/deck pickers are never misclassified.
+    """
+    if view.dialog:
+        return None
+    left, right = _inventory_tabs(view)
+    if not left or not right:
+        return None
+    close = _inventory_close_button(view, left, right)
+    if close is None:
+        return None
+    if any(_BATTLE_ZONE_HEADER_RE.search(norm(e.text)) for e in view.elements):
+        return None
+    tab_top = min(left.box[1], right.box[1])
+    card_titles = [
+        e for e in card_inventory_titles(view)
+        if e.centre[1] < tab_top and e.box[1] < 0.25 * tab_top
+    ]
+    item_titles = [
+        e for e in item_inventory_titles(view)
+        if e.centre[1] < tab_top and e.box[1] < 0.25 * tab_top
+    ]
+    if not (card_titles or item_titles):
+        return None
+    for btn in view.all("button"):
+        if btn.state == "dim":
+            continue
+        cleaned = ocr_norm.strip_icon_glyphs(btn.text, strip_p=False)
+        if cleaned in _OWNED_INVENTORY_DISALLOWED_BUTTONS:
+            return None
+    title = "所持スキルカード" if card_titles else "所持Pアイテム"
+    return title, close
 
 
 def _is_corroborated_truncated_card_title(text: str) -> bool:
