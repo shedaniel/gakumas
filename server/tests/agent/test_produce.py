@@ -25142,3 +25142,168 @@ def test_wave70j_single_card_receipt_over_dim_confirm_after_wait_offer_changed(t
         assert resumed.deck.count("ひと呼吸+") == 1
         assert len(resumed.deck) == 30
         assert resumed.challenge_triggers.get("cards_acquired") == 23
+
+
+def test_wave70k_fragmented_download_progress_loading(tmp_path: Path, monkeypatch):
+    """Wave 70K (Run #28 `20261229-204707` W18 steps 164–167):
+    buttonless, dialogless, non-danger decimal-percentage asset-download progress screens
+    (e.g., fragmented `データダウンロード中` -> `タダ | 91.32% | ウンロ`) must classify as
+    `loading/transition` (never tripping the 4-frame `Unknown screen limit reached (4/4)` stop),
+    while failing closed on any button, tile, dialog, danger/interrupt cue, gameplay HUD cue,
+    out-of-range/non-decimal percentage, or non-download screen (including `/tmp/run28_meta_paused11_scene.json`).
+    """
+    positives = [
+        _view(
+            _el("text", "タダ", 0.36, 0.50, 0.08, 0.03),
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "ウンロ", 0.52, 0.50, 0.10, 0.03),
+            ts=164.0,
+        ),
+        _view(_el("text", "0.0%", 0.44, 0.54, 0.12, 0.03), ts=165.0),
+        _view(_el("text", "0.00%", 0.44, 0.54, 0.12, 0.03), ts=165.5),
+        _view(_el("text", "100.0%", 0.44, 0.54, 0.12, 0.03), ts=166.0),
+        _view(_el("text", "100.00%", 0.44, 0.54, 0.12, 0.03), ts=166.5),
+        _view(
+            _el("text", "M", 0.48, 0.48, 0.04, 0.03),
+            _el("text", "タダ", 0.36, 0.50, 0.08, 0.03),
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "ウンロ", 0.52, 0.50, 0.10, 0.03),
+            ts=167.0,
+        ),
+        _view(
+            _el("text", "96%", 0.85, 0.02, 0.08, 0.02),
+            _el("text", "タダ", 0.36, 0.50, 0.08, 0.03),
+            _el("text", "48.75%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "ウンロ", 0.52, 0.50, 0.10, 0.03),
+            ts=167.5,
+        ),
+    ]
+    for pv in positives:
+        assert produce._is_fragmented_download_progress(pv) is True
+        assert produce._is_loading_or_transition_scene(pv) is True
+
+    negatives = [
+        # Interactive controls / modals must fail closed.
+        _view(
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("button", "決定", 0.35, 0.85, 0.30, 0.05, state="primary"),
+        ),
+        _view(
+            _el("text", "タダ", 0.36, 0.50, 0.08, 0.03),
+            _el("button", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "ウンロ", 0.52, 0.50, 0.10, 0.03),
+        ),
+        _view(
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("dialog", "確認", 0.15, 0.30, 0.70, 0.06),
+        ),
+        _view(
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("tile", "深呼吸", 0.20, 0.50, 0.20, 0.12),
+        ),
+        # Danger and system-interrupt cues must fail closed.
+        _view(
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "無償ジュエルを50消費", 0.20, 0.45, 0.60, 0.04),
+        ),
+        _view(
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "通信エラー", 0.25, 0.45, 0.50, 0.05),
+        ),
+        _view(
+            _el("text", "1.50%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "提供割合", 0.35, 0.40, 0.20, 0.04),
+        ),
+        # Gameplay HUD, schedule, battle, and action cues must fail closed.
+        _view(
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "審査基準", 0.25, 0.30, 0.20, 0.04),
+        ),
+        _view(
+            _el("text", "21.1%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "24/30", 0.10, 0.08, 0.12, 0.03),
+        ),
+        _view(
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "残りターン", 0.15, 0.12, 0.20, 0.03),
+        ),
+        _view(
+            _el("text", "Vo", 0.35, 0.50, 0.06, 0.03),
+            _el("text", "21.1%", 0.44, 0.50, 0.12, 0.03),
+        ),
+        _view(
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "OK", 0.45, 0.70, 0.10, 0.04),
+        ),
+        _view(
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "TAP TO START", 0.42, 0.88, 0.15, 0.04),
+        ),
+        # Multiple percentages, out-of-range, non-decimal, or verbose text must fail closed.
+        _view(
+            _el("text", "21.1%", 0.25, 0.50, 0.10, 0.03),
+            _el("text", "17.6%", 0.45, 0.50, 0.10, 0.03),
+            _el("text", "33.5%", 0.65, 0.50, 0.10, 0.03),
+        ),
+        _view(_el("text", "100.01%", 0.44, 0.54, 0.12, 0.03)),
+        _view(_el("text", "125.00%", 0.44, 0.54, 0.12, 0.03)),
+        _view(_el("text", "96%", 0.44, 0.54, 0.12, 0.03)),
+        _view(_el("text", "+15.0%", 0.44, 0.54, 0.12, 0.03)),
+        _view(_el("text", "91.325%", 0.44, 0.54, 0.12, 0.03)),
+        _view(
+            _el("text", "91.32%", 0.44, 0.54, 0.12, 0.03),
+            _el("text", "これは非常に長い説明テキストなので対象外です", 0.10, 0.40, 0.80, 0.04),
+        ),
+    ]
+    for nv in negatives:
+        assert produce._is_fragmented_download_progress(nv) is False
+        assert produce._is_loading_or_transition_scene(nv) is False
+
+    # End-to-end `produce_play` replay: 5 consecutive fragmented download frames
+    # (> UNKNOWN_STRICT_MAX_RETRIES=4) wait cleanly as `loading/transition` with zero taps,
+    # then finish when the next screen arrives.
+    sleeps: list[float] = []
+
+    async def fake_sleep(secs: float) -> None:
+        sleeps.append(secs)
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    dl_frames = [
+        _view(
+            _el("text", "タダ", 0.36, 0.50, 0.08, 0.03),
+            _el("text", pct, 0.44, 0.54, 0.12, 0.03),
+            _el("text", "ウンロ", 0.52, 0.50, 0.10, 0.03),
+            ts=200.0 + i,
+        )
+        for i, pct in enumerate(("88.10%", "89.45%", "91.32%", "95.80%", "99.90%"))
+    ]
+    done_frame = _view(
+        _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+        _el("text", "評価 SS+", 0.35, 0.28, 0.30, 0.06),
+        _el("text", "最終評価 19000", 0.25, 0.38, 0.50, 0.05),
+        ts=210.0,
+    )
+    run = FakeProduceRun(
+        [*dl_frames, done_frame],
+        args={"dry_run": "0", "max_steps": "6"},
+        data_dir=tmp_path / "dl_replay",
+    )
+    summary = asyncio.run(produce.produce_play(run))
+    assert "unknown screen" not in summary
+    assert run.taps == []
+    assert sleeps == [produce.UNKNOWN_LOADING_RETRY_SLEEP_S] * 5
+    logs = produce.runs_dir(tmp_path / "dl_replay")
+    events = [json.loads(line) for line in next(logs.glob("*.jsonl")).read_text().splitlines()]
+    assert [ev.get("wait_kind") for ev in events[:5]] == ["loading/transition"] * 5
+
+    # Saved Run #28 `/tmp/run28_meta_paused11_scene.json` (captured 18s after step 167 once
+    # the 91.32% download finished -> landscape `TAP TO START` MV intro screen):
+    # must fail closed as NOT a download progress / loading screen, while remaining recognized
+    # as a landscape MV scene when post-final MV handling applies.
+    saved_scene = Path("/tmp/run28_meta_paused11_scene.json")
+    if saved_scene.is_file():
+        raw = json.loads(saved_scene.read_text())
+        paused11_view = produce._as_view(dict(raw["payload"], ts=raw["ts"]))
+        assert produce._is_fragmented_download_progress(paused11_view) is False
+        assert produce._is_loading_or_transition_scene(paused11_view) is False
+        assert produce._is_landscape_mv_scene(paused11_view) is True

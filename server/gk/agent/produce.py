@@ -16295,6 +16295,118 @@ def _is_loading_emblem_text(t: str) -> bool:
     return bool(compact) and compact.isascii() and compact.isalpha() and compact.upper() in _LOADING_ASCII_FRAGMENTS
 
 
+_LANDSCAPE_MV_FORBIDDEN_CUES: tuple[str, ...] = (
+    "ジュエル",
+    "ショップ",
+    "課金",
+    "購入",
+    "消費",
+    "リタイア",
+    "諦め",
+    "あきらめ",
+    "中止",
+    "破棄",
+    "削除",
+    "変換",
+    "上書き",
+    "メモリー",
+    "ガシャ",
+    "AP",
+    "円",
+    "¥",
+    "￥",
+    "$",
+    "＄",
+)
+_LANDSCAPE_MV_NON_WATERMARK_CUES: tuple[str, ...] = (
+    "TAPTOSTART",
+    "TAPで次へ",
+    "キャンセル",
+    "確認",
+    "決定",
+    "完了",
+    "次へ",
+    *_LANDSCAPE_MV_FORBIDDEN_CUES,
+)
+_DOWNLOAD_DECIMAL_PCT_RE = re.compile(r"^\d{1,3}\.\d{1,2}%$")
+_DOWNLOAD_PROGRESS_FORBIDDEN_CUES: tuple[str, ...] = (
+    *_BATTLE_ENTRY_TRANSITION_MARKERS,
+    *_LANDSCAPE_MV_NON_WATERMARK_CUES,
+    "閉じる",
+    "戻る",
+    "スキップ",
+    "SKIP",
+    "TAP",
+    "START",
+    "受け取る",
+    "獲得",
+    "交換",
+    "開始",
+    "再開",
+    "終了",
+    "リトライ",
+    "再試行",
+    "はい",
+    "いいえ",
+    "レッスン",
+    "授業",
+    "おでかけ",
+    "相談",
+    "特別指導",
+    "活動支給",
+    "試験",
+    "オーディション",
+    "追い込み",
+    "スキルカード",
+    "Pドリンク",
+    "Pアイテム",
+    "スコア",
+    "ターン",
+    "体力",
+    "元気",
+    "好調",
+    "集中",
+    "好印象",
+    "やる気",
+    "温存",
+    "強気",
+    "全力",
+    "プロデュース",
+    "ガチャ",
+    "提供割合",
+    "SSR",
+    "SR",
+    "ボーカル",
+    "ダンス",
+    "ビジュアル",
+    "残り",
+    "週目",
+    "ポイント",
+    "エラー",
+    "更新",
+    "メンテナンス",
+)
+_DOWNLOAD_PROGRESS_FORBIDDEN_WORD_RE = re.compile(
+    r"(?:^|[^A-Z0-9])(?:VO|DA|VI|PT|OK|YES)(?:$|[^A-Z0-9])",
+    re.IGNORECASE,
+)
+_DOWNLOAD_FRAGMENT_MAX_OTHER_TEXTS = 4
+_DOWNLOAD_FRAGMENT_MAX_OTHER_CHARS = 24
+_DOWNLOAD_FRAGMENT_MAX_ITEM_CHARS = 16
+
+
+def _is_decimal_download_pct(text: str) -> bool:
+    """Return True for a standalone decimal percentage in `[0.0, 100.0]` (`\\d{1,3}\\.\\d{1,2}%`)."""
+    compact = re.sub(r"\s+", "", text)
+    if not _DOWNLOAD_DECIMAL_PCT_RE.fullmatch(compact):
+        return False
+    try:
+        val = float(compact[:-1])
+    except ValueError:
+        return False
+    return 0.0 <= val <= 100.0
+
+
 def _is_download_progress(v: View) -> bool:
     """X11 can present download text as buttons. Never accept other controls or a modal."""
     if any(e.kind in ("tile", "dialog") for e in v.elements):
@@ -16306,6 +16418,52 @@ def _is_download_progress(v: View) -> bool:
         or _is_loading_emblem_text(t)
         for t in labels
     )
+
+
+def _is_fragmented_download_progress(
+    v: View,
+    *,
+    remaining: Sequence[El] | None = None,
+) -> bool:
+    """Return True for a buttonless, dialogless, non-danger asset-download progress screen
+    whose OCR contains a single standalone decimal percentage (`0.0%`–`100.00%`) with minimal
+    non-action text (e.g., fragmented `データダウンロード中` -> `タダ | 91.32% | ウンロ`).
+    Strictly fail-closed on any button, tile, dialog, danger/interrupt cue, or gameplay HUD cue."""
+    if v.dialog is not None or _has_system_interrupt_text(v):
+        return False
+    els = (
+        list(remaining)
+        if remaining is not None
+        else [e for e in v.elements if not _is_android_status_bar_element(e)]
+    )
+    if not els or any(e.kind in ("button", "tile", "dialog") for e in els):
+        return False
+    danger = classify_danger(v)
+    if danger.dangerous or danger.matches:
+        return False
+    if _is_produce_hud_transition(v):
+        return False
+    non_empty = [_clean(e.text) for e in els if _clean(e.text)]
+    pct_labels = [t for t in non_empty if _is_decimal_download_pct(t)]
+    if len(pct_labels) != 1:
+        return False
+    others = [t for t in non_empty if not _is_decimal_download_pct(t)]
+    if (
+        len(others) > _DOWNLOAD_FRAGMENT_MAX_OTHER_TEXTS
+        or sum(len(t) for t in others) > _DOWNLOAD_FRAGMENT_MAX_OTHER_CHARS
+        or any(len(t) > _DOWNLOAD_FRAGMENT_MAX_ITEM_CHARS for t in others)
+    ):
+        return False
+    joined_other = " ".join(others)
+    joined_other_upper = joined_other.upper()
+    if any(
+        cue in joined_other or cue in joined_other_upper
+        for cue in _DOWNLOAD_PROGRESS_FORBIDDEN_CUES
+    ):
+        return False
+    if _DOWNLOAD_PROGRESS_FORBIDDEN_WORD_RE.search(joined_other):
+        return False
+    return True
 
 
 def _is_produce_loading_stepper(v: View) -> bool:
@@ -16348,7 +16506,11 @@ def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = Tru
     remaining = [e for e in v.elements if not _is_android_status_bar_element(e)]
     if not remaining:
         return True
-    if _is_download_progress(v) or _is_produce_loading_stepper(v):
+    if (
+        _is_download_progress(v)
+        or _is_fragmented_download_progress(v, remaining=remaining)
+        or _is_produce_loading_stepper(v)
+    ):
         return True
     if any(e.kind in ("dialog", "tile") for e in remaining):
         return False
@@ -16382,39 +16544,6 @@ def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = Tru
     return all(not _clean(e.text) or _is_transition_art_element(e) for e in remaining)
 
 
-_LANDSCAPE_MV_FORBIDDEN_CUES: tuple[str, ...] = (
-    "ジュエル",
-    "ショップ",
-    "課金",
-    "購入",
-    "消費",
-    "リタイア",
-    "諦め",
-    "あきらめ",
-    "中止",
-    "破棄",
-    "削除",
-    "変換",
-    "上書き",
-    "メモリー",
-    "ガシャ",
-    "AP",
-    "円",
-    "¥",
-    "￥",
-    "$",
-    "＄",
-)
-_LANDSCAPE_MV_NON_WATERMARK_CUES: tuple[str, ...] = (
-    "TAPTOSTART",
-    "TAPで次へ",
-    "キャンセル",
-    "確認",
-    "決定",
-    "完了",
-    "次へ",
-    *_LANDSCAPE_MV_FORBIDDEN_CUES,
-)
 _LANDSCAPE_MV_SKIP_CONFIRM_PROMPTS: tuple[str, ...] = (
     "ライブをスキップ",
     "スキップしますか",
