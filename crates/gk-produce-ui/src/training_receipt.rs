@@ -750,7 +750,7 @@ pub(crate) fn verified(
             aligned(fee, p)
                 && p.centre()[0] < fee.centre()[0]
                 && (0.0..=0.10).contains(&gap)
-                && (f64::from(opt_x0)..=f64::from(opt_x1)).contains(&p.centre()[0])
+                && (f64::from(opt_x0) - 0.10..=f64::from(opt_x1)).contains(&p.centre()[0])
                 && pw < 0.10
                 && ph < 0.08
         })
@@ -2131,5 +2131,73 @@ mod parser_tests {
             tokubetsu_match_option_label("好調追加", &short_opts).as_deref(),
             Some("好調追加")
         );
+    }
+
+    #[test]
+    fn short_option_fee_currency_p_glyph_and_fail_closed() {
+        let Some(data_dir) = std::env::var_os("GK_DATA").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let catalog_path = data_dir.join("master/customs.json");
+        let Ok(catalog) = CustomCatalog::from_file(&catalog_path) else {
+            return;
+        };
+        let entry = catalog.get("静かな意志+").unwrap();
+        let quote = TrainingDebit {
+            name: "静かな意志+".into(),
+            card_id: entry.id.clone(),
+            previous: vec![1, 0, 0],
+            option: "好調+".into(),
+            next: vec![1, 1, 0],
+            cost: 40,
+            balance: 310,
+            automatic_preview: false,
+            zero_tile: None,
+        };
+        let reason = "confirm verified training at 40P 静かな意志+ 好調+ 1,1,0";
+        let make_items = |fee_p: Option<[f32; 4]>, fee: &str, opt: &str, after: &str| {
+            let mut items = vec![
+                SceneItem::with_box("button", "-40", [0.0556, 0.025, 0.3259, 0.099]).with_state("secondary"),
+                SceneItem::with_box("button", "P", [0.3815, 0.025, 0.0704, 0.099]).with_state("secondary"),
+                SceneItem::with_box("button", "カスタマイズ実行確認", [0.037, 0.1417, 0.7667, 0.049]).with_state("secondary"),
+                SceneItem::with_box("text", opt, [0.4444, 0.2771, 0.1093, 0.0302]),
+                SceneItem::with_box("text", fee, [0.4889, 0.3167, 0.0593, 0.025]),
+                SceneItem::with_box("button", "310", [0.0741, 0.6604, 0.4185, 0.075]).with_state("secondary"),
+                SceneItem::with_box("button", "→", [0.4926, 0.6604, 0.1389, 0.075]).with_state("secondary"),
+                SceneItem::with_box("button", after, [0.6315, 0.6604, 0.2944, 0.075]).with_state("secondary"),
+                SceneItem::with_box("button", "×キャンセル", [0.1259, 0.875, 0.3556, 0.0625]).with_state("secondary"),
+                SceneItem::with_box("button", "実行する", [0.5222, 0.8771, 0.35, 0.0583]).with_state("primary"),
+                SceneItem::with_box("text", "11/36", [0.4481, 0.0531, 0.15, 0.0281]),
+                SceneItem::with_box("text", "310", [0.5037, 0.0844, 0.1037, 0.0302]),
+                SceneItem::with_box("text", "Pポイントを消費して以下のカスタマイズを実行します", [0.0852, 0.2188, 0.8222, 0.0208]),
+                SceneItem::with_box("text", "実行後", [0.0759, 0.3573, 0.1204, 0.0302]),
+                SceneItem::with_box("text", "静かな意志+", [0.287, 0.401, 0.237, 0.0312]),
+                SceneItem::with_box("text", "レッスン開始時手札に入る", [0.2926, 0.4281, 0.4093, 0.0271]),
+                SceneItem::with_box("text", "集中+4", [0.4204, 0.4562, 0.1278, 0.026]),
+                SceneItem::with_box("text", "好調4ターン", [0.4167, 0.4833, 0.2037, 0.0281]),
+                SceneItem::with_box("text", "元気+9", [0.3667, 0.5094, 0.1796, 0.0312]),
+                SceneItem::with_box("text", "レッスン中1回", [0.2981, 0.5417, 0.2259, 0.024]),
+                SceneItem::with_box("text", "次回以降表示しない", [0.3574, 0.7708, 0.3148, 0.024]),
+                SceneItem::with_box("text", "「メニュー>設定」からいつでも変更できます。", [0.187, 0.8094, 0.6278, 0.025]),
+                SceneItem::with_box("tile", "静かな意志", [0.0778, 0.4031, 0.2, 0.1125]).with_tile_class("card"),
+            ];
+            if let Some(pbox) = fee_p {
+                items.push(SceneItem::with_box("text", "P", pbox));
+            }
+            items
+        };
+
+        // Live Run #25 W9 raw modal: short option `好調+` (`opt_x0=0.4444`) with in-pill `P` coin (`x=0.413`).
+        assert!(verified(&make_items(Some([0.413, 0.3219, 0.0259, 0.0156]), "40", "好調+", "270"), reason, &catalog, &quote));
+
+        // Fail-closed negatives: far-left stray P, right-of-fee P, duplicate pill P, wrong fee/option/balance.
+        assert!(!verified(&make_items(Some([0.20, 0.3219, 0.0259, 0.0156]), "40", "好調+", "270"), reason, &catalog, &quote));
+        assert!(!verified(&make_items(Some([0.56, 0.3219, 0.0259, 0.0156]), "40", "好調+", "270"), reason, &catalog, &quote));
+        let mut dup_p = make_items(Some([0.413, 0.3219, 0.0259, 0.0156]), "40", "好調+", "270");
+        dup_p.push(SceneItem::with_box("text", "P", [0.445, 0.3219, 0.0259, 0.0156]));
+        assert!(!verified(&dup_p, reason, &catalog, &quote));
+        assert!(!verified(&make_items(Some([0.413, 0.3219, 0.0259, 0.0156]), "70", "好調+", "270"), reason, &catalog, &quote));
+        assert!(!verified(&make_items(Some([0.413, 0.3219, 0.0259, 0.0156]), "40", "集中+", "270"), reason, &catalog, &quote));
+        assert!(!verified(&make_items(Some([0.413, 0.3219, 0.0259, 0.0156]), "40", "好調+", "280"), reason, &catalog, &quote));
     }
 }

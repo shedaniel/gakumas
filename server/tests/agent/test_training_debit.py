@@ -4156,3 +4156,201 @@ def test_training_debit_run24_single_kanji_ocr_misread_and_fail_closed(monkeypat
         st.training_execution = (bad_view.ts, exec_el.centre, reason)
         with pytest.raises(produce_guard.GuardBlocked):
             guard.check_training(bad_view, "実行する", reason, exec_el.centre, st, CONFIG.data)
+
+
+def test_w9_shizukana_ishi_kouchou_modal_and_continue_review_settle_retry(monkeypatch):
+    """Live Run #25 W9 `静かな意志+` `好調+` (40P, 310->270, [1,0,0]->[1,1,0]):
+    - Raw modal with in-pill `P` left of short option `好調+` passes Rust `guard_check_training`.
+    - `continue_review` retries once when `first` is mid-animation / transiently unverified while `later` verifies.
+    - Negative fail-closed cases (wrong debit/balance/option, stale third frame) consume proof without authorizing.
+    """
+    import numpy as np
+    from gk.agent import produce_guard, training
+    from gk.exam import customs, _rust
+
+    st = p.ProduceState(run_id="sample-run25-kouchou", idol="葛城リーリヤ【Agitato】", plan="センス")
+    st.campaign_origin = "sample-run25-kouchou"
+    st.week = st.midterm_week - 1
+    st.p_points = 310
+    st.deck = ["静かな意志+", "アピールの基本"]
+    prior_variant = {
+        "effects": [{"kind": "add", "to": "元気+9", "after": "好調3ターン"}],
+        "source": "master",
+        "picks": ["元気追加"],
+        "pick_counts": [1, 0, 0],
+    }
+    st.custom_cards["静かな意志+"] = dict(prior_variant)
+    st.custom_card_slots["静かな意志+"] = [4, 6]
+    st.custom_receipts["静かな意志+"] = {"variant": dict(prior_variant), "slot": [4, 6], "copies": 1}
+    st.tokubetsu_target_card = "静かな意志+"
+    st.tokubetsu_target_option = "好調+"
+    st.tokubetsu_selected_slot = [4, 6]
+    step, = (s for s in p._training_steps("静かな意志+", st) if s["option_label"] == "好調+")
+    st.tokubetsu_pending_cost = step["cost"]
+    st.tokubetsu_pending_variant = step["record"]
+    st.history = [
+        {
+            "week": st.week,
+            "screen": "week_schedule",
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特別指導", "point": [0.5, 0.84]},
+        },
+        {
+            "week": st.week,
+            "screen": "week_schedule",
+            "recommendation": {"kind": "confirm_selected"},
+            "planned_tap": {"label": "SELECT", "point": [0.5, 0.84]},
+        },
+    ]
+
+    def _run25_modal(
+        ts: float,
+        *,
+        opt: str = "好調+",
+        fee: str = "40",
+        after_p: str = "270",
+        above_debit: str = "-40",
+        confirm_box: tuple[float, float, float, float] = (0.5222, 0.8771, 0.35, 0.0583),
+        include_confirm: bool = True,
+        include_opt: bool = True,
+    ) -> p.View:
+        els = [
+            p.El("button", (0.0556, 0.025, 0.3259, 0.099), above_debit, state="secondary"),
+            p.El("button", (0.3815, 0.025, 0.0704, 0.099), "P", state="secondary"),
+            p.El("button", (0.037, 0.1417, 0.7667, 0.049), "カスタマイズ実行確認", state="secondary"),
+            p.El("text", (0.413, 0.3219, 0.0259, 0.0156), "P"),
+            p.El("text", (0.4889, 0.3167, 0.0593, 0.025), fee),
+            p.El("button", (0.0741, 0.6604, 0.4185, 0.075), "310", state="secondary"),
+            p.El("button", (0.4926, 0.6604, 0.1389, 0.075), "→", state="secondary"),
+            p.El("button", (0.6315, 0.6604, 0.2944, 0.075), after_p, state="secondary"),
+            p.El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", state="secondary"),
+            p.El("text", (0.4481, 0.0531, 0.15, 0.0281), "11/36"),
+            p.El("text", (0.5037, 0.0844, 0.1037, 0.0302), "310"),
+            p.El("text", (0.0852, 0.2188, 0.8222, 0.0208), "Pポイントを消費して以下のカスタマイズを実行します"),
+            p.El("text", (0.0759, 0.3573, 0.1204, 0.0302), "実行後"),
+            p.El("text", (0.287, 0.401, 0.237, 0.0312), "静かな意志+"),
+            p.El("text", (0.2926, 0.4281, 0.4093, 0.0271), "レッスン開始時手札に入る", badge=True),
+            p.El("text", (0.4204, 0.4562, 0.1278, 0.026), "集中+4"),
+            p.El("text", (0.4167, 0.4833, 0.2037, 0.0281), "好調4ターン"),
+            p.El("text", (0.3667, 0.5094, 0.1796, 0.0312), "元気+9"),
+            p.El("text", (0.2981, 0.5417, 0.2259, 0.024), "レッスン中1回"),
+            p.El("text", (0.3574, 0.7708, 0.3148, 0.024), "次回以降表示しない"),
+            p.El("text", (0.187, 0.8094, 0.6278, 0.025), "「メニュー>設定」からいつでも変更できます。"),
+            p.El("badge", (0.237, 0.45, 0.0204, 0.0115), ""),
+            p.El("tile", (0.0778, 0.4031, 0.2, 0.1125), "静かな意志", tile_class="card", ref={"kind": "card", "id": 159}),
+            p.El("tile", (0.0519, 0.9062, 0.087, 0.0552), "ブーストエキス", tile_class="drink", ref={"kind": "drink", "id": 11}),
+        ]
+        if include_opt:
+            els.append(p.El("text", (0.4444, 0.2771, 0.1093, 0.0302), opt))
+        if include_confirm:
+            els.append(p.El("button", confirm_box, "実行する", state="primary"))
+        return p.View(els, ts)
+
+    frame_good = np.zeros((960, 540, 3), dtype=np.uint8)
+    frame_fading = np.ones((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(
+        training,
+        "tile_evidence",
+        lambda f, _t: None if f is frame_fading else (True, False),
+    )
+    monkeypatch.setattr(p, "_rank_training", lambda *_a, **_kw: (step, 2261.25))
+
+    # 1. Raw modal passes Rust `guard_check_training` directly (with in-pill `P` left of `好調+`).
+    settled = _run25_modal(1798506412.0)
+    reason = "confirm verified training at 40P 静かな意志+ 好調+ 1,1,0"
+    master = customs.master_customs()[customs.fold("静かな意志+")]
+    quote = dict(
+        name="静かな意志+",
+        card_id=master["id"],
+        previous=[1, 0, 0],
+        option="好調+",
+        next=[1, 1, 0],
+        cost=40,
+        balance=310,
+        automatic_preview=False,
+    )
+    raw_rust = _rust.load().guard_check_training(
+        settled, "実行する", reason, str(CONFIG.data / "master" / "customs.json"),
+        json.dumps(quote, ensure_ascii=False),
+    )
+    assert raw_rust["decision"] == "allow"
+
+    # 2. Missing `実行する` on frame 1 is treated as incomplete debit so `proof` is preserved.
+    assert debit._incomplete_debit(_run25_modal(1798506410.0, include_confirm=False), st) is True
+
+    # 3. Transiently unverified `first` (fade-in, dropped option, or shifted confirm box) + settled `later` + `third`
+    #    recovers via one bounded settle retry inside `continue_review` and passes `plan` + `check_training`.
+    guard = produce_guard.ProduceGuard()
+    for label, first_v, first_f in (
+        ("fading_first", _run25_modal(1798506410.0), frame_fading),
+        ("dropped_opt_first", _run25_modal(1798506410.0, include_opt=False), frame_good),
+        ("shifted_btn_first", _run25_modal(1798506410.0, confirm_box=(0.5222, 0.8500, 0.35, 0.0583)), frame_good),
+    ):
+        later_v = _run25_modal(1798506411.0)
+        third_v = _run25_modal(1798506412.0)
+        scenes = iter([later_v, third_v])
+        frames = iter([first_f, frame_good, frame_good])
+        run = SimpleNamespace(
+            frame=lambda: asyncio.sleep(0, result=next(frames)),
+            scene=lambda *_: asyncio.sleep(0, result=next(scenes)),
+        )
+        st.tokubetsu_pending_confirm = ("tap_customize_confirm", 1798506409.0, 310)
+        st.training_authorization = None
+        reviewed = asyncio.run(debit.continue_review(run, st, first_v, 16))
+        assert reviewed is third_v, label
+        assert st.training_authorization is not None, label
+        assert st.tokubetsu_pending_confirm is None, label
+        run_plan = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frame_good))
+        rep = asyncio.run(debit.plan(run_plan, reviewed, st, {"parsed": {}}))
+        assert rep["recommendation"]["best"]["kind"] == "confirm_customize", label
+        assert rep["planned_tap"]["label"] == "実行する", label
+        dec = guard.check_training(
+            reviewed,
+            rep["planned_tap"]["label"],
+            rep["planned_tap"]["reason"],
+            tuple(rep["planned_tap"]["point"]),
+            st,
+            CONFIG.data,
+        )
+        assert dec["decision"] == "allow", label
+
+    # 4. Negative fail-closed: if `later` is invalid (wrong balance/debit/option), do NOT retry a third scene.
+    for bad_later in (
+        _run25_modal(1798506411.0, after_p="280"),
+        _run25_modal(1798506411.0, above_debit="-80"),
+        _run25_modal(1798506411.0, opt="集中+"),
+    ):
+        scene_calls = 0
+
+        async def _scene(*_):
+            nonlocal scene_calls
+            scene_calls += 1
+            return bad_later
+
+        run = SimpleNamespace(
+            frame=lambda: asyncio.sleep(0, result=frame_good),
+            scene=_scene,
+        )
+        st.tokubetsu_pending_confirm = ("tap_customize_confirm", 1798506409.0, 310)
+        st.training_authorization = None
+        asyncio.run(debit.continue_review(run, st, _run25_modal(1798506410.0, include_opt=False), 16))
+        assert scene_calls == 1
+        assert st.tokubetsu_pending_confirm is None
+        assert st.training_authorization is None
+
+    # 5. Negative fail-closed: if `third` fails verify or exceeds the 30s window, consume proof without authorizing.
+    for bad_third in (
+        _run25_modal(1798506412.0, after_p="280"),
+        _run25_modal(1798506445.0),
+    ):
+        scenes = iter([_run25_modal(1798506411.0), bad_third])
+        frames = iter([frame_fading, frame_good, frame_good])
+        run = SimpleNamespace(
+            frame=lambda: asyncio.sleep(0, result=next(frames)),
+            scene=lambda *_: asyncio.sleep(0, result=next(scenes)),
+        )
+        st.tokubetsu_pending_confirm = ("tap_customize_confirm", 1798506409.0, 310)
+        st.training_authorization = None
+        asyncio.run(debit.continue_review(run, st, _run25_modal(1798506410.0), 16))
+        assert st.tokubetsu_pending_confirm is None
+        assert st.training_authorization is None

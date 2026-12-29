@@ -944,7 +944,7 @@ def _incomplete_debit(view, state=None):
     labels = {norm(e.text) for e in view.elements}
     if view.dialog or header_el is None:
         return False
-    if not {PROMPT, "実行後"} <= labels:
+    if not {PROMPT, "実行後", "実行する"} <= labels:
         return True
     if "→" not in labels:
         title_el = _only(view, "実行後")
@@ -1162,7 +1162,29 @@ async def continue_review(run, state, first, deals):
             if verify(first, state, quoted_step(state), first_frame):
                 state.tokubetsu_pending_confirm = proof
             return later
-        await authorize_async(run, state, first, later, later_frame, deals, first_frame=first_frame)
+        try:
+            await authorize_async(run, state, first, later, later_frame, deals, first_frame=first_frame)
+            return later
+        except SupersededTrainingChoiceError:
+            raise
+        except ValueError:
+            # If `first` was captured mid-animation or with a transient OCR drop while
+            # `later` is already a verified modal, settle once with a fresh third capture
+            # rather than permanently burning `proof` on the animating first frame.
+            step = quoted_step(state)
+            if verify(later, state, step, later_frame) is None:
+                return first
+            third = await run.scene(lambda v: v.ts > later.ts, "verify settled training debit")
+            if not later.ts < third.ts <= proof[1] + 30:
+                return first
+            third_frame = await run.frame()
+            third = await enrich_view(run, third, third_frame, state=state)
+            if _incomplete_debit(third, state):
+                state.tokubetsu_pending_confirm = proof
+                return third
+            first, first_frame, later, later_frame = later, later_frame, third, third_frame
+            await authorize_async(run, state, first, later, later_frame, deals, first_frame=first_frame)
+            return later
     except SupersededTrainingChoiceError:
         step = quoted_step(state)
         cancel_first = cancel_control(first, state, step, first_frame)
@@ -1180,7 +1202,6 @@ async def continue_review(run, state, first, deals):
         return later
     except (KeyError, ValueError, TypeError):
         return first
-    return later
 
 
 async def plan(run, view, state, report):
