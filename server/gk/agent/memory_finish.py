@@ -20,7 +20,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -299,15 +299,175 @@ def is_memory_generate_screen(v: View) -> bool:
     return gen is not None and ("メモリー生成" in comp or "MEMORY" in comp.upper() or "メモリー" in comp)
 
 
+_PASSIVE_MEMORY_CONVERT_SUBSTR_DISQUALIFIERS: tuple[str, ...] = (
+    "変換確認",
+    "メモリー変換確認",
+    "変換しますか",
+    "変換する",
+    "変換して",
+    "確認",
+    "ますか",
+    "一括変換",
+    "一括削除",
+    "削除",
+    "売却",
+    "破棄",
+    "初期化",
+    "キャンセル",
+    "いいえ",
+    "閉じる",
+    "戻る",
+    "決定",
+    "購入",
+    "ジュエル",
+    "ガシャ",
+    "ガチャ",
+    "AP回復",
+    "課金",
+    "有償",
+    "決済",
+    "ショップ",
+    "交換所",
+    "リタイア",
+    "あきらめる",
+    "諦める",
+    *_SPEND_VERB_TOKENS,
+)
+_PASSIVE_MEMORY_CONVERT_EXACT_DISQUALIFIERS: frozenset[str] = frozenset({
+    "OK",
+    "はい",
+    "実行",
+})
+
+
+def _is_pixel_box(box: tuple[float, float, float, float]) -> bool:
+    return max(abs(c) for c in box) > 1.5
+
+
+def _is_passive_memory_convert_item(
+    text: str,
+    kind: str,
+    state: str,
+    box: tuple[float, float, float, float] | None,
+) -> bool:
+    """True only for the passive non-primary `メモリー変換` pill below the top bar."""
+    if _clean(text) != "メモリー変換":
+        return False
+    if kind not in ("button", "text") or state == "primary":
+        return False
+    if box is None:
+        return False
+    return box[1] >= (115.0 if _is_pixel_box(box) else 0.12)
+
+
+def _is_verified_memory_result_items(
+    items: Sequence[tuple[str, str, str, tuple[float, float, float, float] | None]],
+) -> bool:
+    """True only on a verified, dialogless generated-memory result screen with safe anchors.
+
+    Requires:
+    - Zero dialog items and zero modal/confirm/cancel/danger/destructive disqualifiers.
+    - Every `メモリー変換` / `変換` item on screen is strictly passive (non-primary `button`/`text`
+      below the top bar and strictly above the `プロデュース`/`ステージ` tab row).
+    - Both `プロデュース` and `ステージ` tabs on the same horizontal row.
+    - At least one bottom footer anchor (`次へ`/`次`/`次ヘ` or `再生成` below the tab row, or
+      `メモリー一覧` normalized from `メモリーー覧`).
+    """
+    prod_ys: list[tuple[float, bool]] = []
+    stage_ys: list[tuple[float, bool]] = []
+    convert_ys: list[tuple[float, bool]] = []
+    footer_candidates: list[tuple[str, tuple[float, float, float, float] | None]] = []
+    has_memory_list = False
+
+    for text, kind, state, box in items:
+        if kind == "dialog":
+            return False
+        ct = _clean(text)
+        if not ct:
+            continue
+        ct_upper = ct.upper()
+        if ct_upper in _PASSIVE_MEMORY_CONVERT_EXACT_DISQUALIFIERS:
+            return False
+        if any(bad in ct_upper for bad in _PASSIVE_MEMORY_CONVERT_SUBSTR_DISQUALIFIERS):
+            return False
+        if "変換" in ct:
+            if not _is_passive_memory_convert_item(text, kind, state, box):
+                return False
+            assert box is not None
+            convert_ys.append((box[1], _is_pixel_box(box)))
+            continue
+        if kind in ("button", "text") and box is not None:
+            if ct == "プロデュース":
+                prod_ys.append((box[1], _is_pixel_box(box)))
+            elif ct == "ステージ":
+                stage_ys.append((box[1], _is_pixel_box(box)))
+        if "メモリー一覧" in ct:
+            has_memory_list = True
+        if ct in ("次へ", "次", "次ヘ", "再生成"):
+            footer_candidates.append((ct, box))
+
+    if not prod_ys or not stage_ys:
+        return False
+
+    tab_pair: tuple[float, bool] | None = None
+    for py, p_px in prod_ys:
+        for sy, s_px in stage_ys:
+            if p_px != s_px:
+                continue
+            tol = 60.0 if p_px else 0.06
+            if abs(py - sy) <= tol:
+                tab_pair = (min(py, sy), p_px)
+                break
+        if tab_pair is not None:
+            break
+    if tab_pair is None:
+        return False
+
+    tab_y, tab_is_px = tab_pair
+    for cy, c_px in convert_ys:
+        if c_px != tab_is_px or cy >= tab_y:
+            return False
+
+    return has_memory_list or any(
+        box is not None and _is_pixel_box(box) == tab_is_px and box[1] > tab_y
+        for _ct, box in footer_candidates
+    )
+
+
+def is_memory_result_screen(v: View) -> bool:
+    """True on a verified, dialogless generated-memory result screen."""
+    if v.dialog:
+        return False
+    items = [(e.text or "", e.kind, e.state or "", e.box) for e in v.elements]
+    return _is_verified_memory_result_items(items)
+
+
+def sanitize_passive_memory_convert_items(
+    items: list[tuple[str, str, str, tuple[float, float, float, float] | None]],
+) -> list[tuple[str, str, str, tuple[float, float, float, float] | None]]:
+    """Omit passive `メモリー変換` items on a verified generated-memory result screen before Rust guard checks.
+
+    Strictly fail-closed: returns `items` unchanged if any dialog, confirm/cancel control,
+    active/primary/top-bar `メモリー変換`, or missing generated-memory structural anchor is present.
+    Never called on `label_raw` in `produce_guard.check_tap`.
+    """
+    if not any("メモリー変換" in _clean(text) for text, _kind, _state, _box in items):
+        return items
+    if not _is_verified_memory_result_items(items):
+        return items
+    return [
+        item
+        for item in items
+        if not _is_passive_memory_convert_item(item[0], item[1], item[2], item[3])
+    ]
+
+
 def _has_active_memory_convert_prompt(v: View) -> bool:
     """True when `メモリー変換` appears as a primary action, dialog, or top-bar screen title."""
     for e in v.elements:
-        ct = _clean(e.text)
-        if "メモリー変換" not in ct:
-            continue
-        if ct != "メモリー変換" or e.state == "primary" or e.kind == "dialog":
-            return True
-        if e.box[1] < 0.12:
+        if "メモリー変換" in _clean(e.text) and not _is_passive_memory_convert_item(
+            e.text, e.kind, e.state or "", e.box
+        ):
             return True
     return False
 

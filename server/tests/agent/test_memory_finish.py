@@ -2305,3 +2305,168 @@ def test_wave67o_memory_generate_vivid_green_dim_button_and_fail_closed_guards(m
     assert memory_finish.is_memory_generate_screen(dup_gen) is False
 
 
+def test_wave70m_passive_memory_convert_guard_and_replay(tmp_path, monkeypatch):
+    """Wave 70M: passive `メモリー変換` on generated Memory A result screen is safe even when
+    `次へ` is dropped or OCR-variant (`次`/`次ヘ`), while tapping `メモリー変換`, confirm dialogs,
+    active/top-bar `メモリー変換`, or screens lacking anchors remain strictly blocked."""
+    from gk.agent import produce_guard
+
+    monkeypatch.setattr(memory_finish, "ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    inline_payload = {
+        "ms": 441,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.0, 0.3156, 1.0, 0.0583], "text": "メモリー変換", "state": "secondary"},
+            {"kind": "button", "box": [0.1315, 0.4667, 0.3667, 0.0396], "text": "プロデュース", "state": "secondary"},
+            {"kind": "button", "box": [0.5037, 0.4667, 0.3667, 0.0396], "text": "ステージ", "state": "secondary"},
+            {"kind": "button", "box": [0.4204, 0.526, 0.5167, 0.025], "text": "中間試験/1次オーディション後に獲得", "state": "primary"},
+            {"kind": "button", "box": [0.3278, 0.5969, 0.2315, 0.026], "text": "センスのみ", "state": "secondary"},
+            {"kind": "button", "box": [0.3352, 0.8771, 0.3315, 0.0583], "text": "次へ", "state": "primary"},
+            {"kind": "button", "box": [0.6019, 0.8719, 0.3204, 0.0677], "text": "ツ .日日hム メモリーー覧", "state": "primary"},
+            {"kind": "text", "box": [0.7222, 0.3906, 0.2333, 0.024], "text": "プロデース履歴"},
+            {"kind": "text", "box": [0.0611, 0.524, 0.3352, 0.0208], "text": "獲得可能スキルカード"},
+            {"kind": "text", "box": [0.0574, 0.7635, 0.1741, 0.0281], "text": "アビリティ"},
+            {"kind": "text", "box": [0.0278, 0.8583, 0.1815, 0.025], "text": "あと2回可能"},
+            {"kind": "text", "box": [0.1241, 0.8927, 0.1148, 0.026], "text": "再生成"},
+        ],
+        "ts": 1798579810.1856394,
+    }
+    saved_path = Path("/tmp/run28_meta_paused13_scene.json")
+    payload = json.loads(saved_path.read_text())["payload"] if saved_path.is_file() else inline_payload
+
+    variants = {
+        "saved_full": payload["elements"],
+        "dropped_next": [e for e in payload["elements"] if e.get("text") != "次へ"],
+        "ocr_next_tsugi": [
+            {**e, "text": "次"} if e.get("text") == "次へ" else e
+            for e in payload["elements"]
+        ],
+        "ocr_next_katakana_he": [
+            {**e, "text": "次ヘ"} if e.get("text") == "次へ" else e
+            for e in payload["elements"]
+        ],
+        "simplified_kanji_convert": [
+            {**e, "text": "メモリー変换"} if e.get("text") == "メモリー変換" else e
+            for e in payload["elements"]
+        ],
+    }
+
+    for name, els in variants.items():
+        v = View.parse({**payload, "elements": els})
+        assert memory_finish.is_memory_result_screen(v) is True, name
+        assert memory_finish.is_generated_memory_detail(v) is True, name
+        rep = produce_guard.classify_danger(v)
+        assert rep.dangerous is False, f"{name}: {rep}"
+        assert produce_guard.check_tap(v, "次へ", "advance memory result")["decision"] == "allow"
+        assert produce_guard.check_tap(v, "ステージ", "inspect stage tab")["decision"] == "allow"
+        for bad_label in ("メモリー変換", "変換", "変換する", "削除", "売却"):
+            with pytest.raises(produce_guard.GuardBlocked) as ei:
+                produce_guard.check_tap(v, bad_label, "must never tap destructive label")
+            assert ei.value.category == "destructive_action", (name, bad_label)
+
+    # End-to-end replay: memory_finish.produce_memory cleanly captures Memory A and advances
+    # without aborting on passive `メモリー変換` (even starting on the `次へ`-dropped frame).
+    start_no_next = View.parse({**payload, "elements": variants["dropped_next"], "ts": 100.0})
+    stage_view = View.parse({**payload, "elements": payload["elements"], "ts": 101.0})
+    restored_view = View.parse({**payload, "elements": payload["elements"], "ts": 102.0})
+    complete_view = _view(
+        _el("text", "獲得アイテム", 0.30, 0.14, 0.40, 0.04),
+        _el("button", "次へ", 0.3352, 0.8771, 0.3315, 0.0583, state="primary"),
+        ts=103.0,
+    )
+    home_view = _view(
+        _el("button", "プロデュース", 0.62, 0.82, 0.34, 0.08, state="primary"),
+        _el("text", "ホーム", 0.08, 0.94, 0.12, 0.03),
+        ts=104.0,
+    )
+
+    class _MemReplayRun:
+        def __init__(self, views: list[View]) -> None:
+            self._views = views
+            self._idx = 0
+            self.args = {"mode": "choose", "pick": "current"}
+            self.tapped_at = 0.0
+            self.taps: list[tuple[str, str]] = []
+            self.steps: list[str] = []
+
+        async def scene(self, pred=None, what: str = "", timeout: float = 0.0) -> View:
+            v = self._views[min(self._idx, len(self._views) - 1)]
+            if self._idx < len(self._views) - 1:
+                self._idx += 1
+            return v
+
+        async def tap(self, target, why: str = "", **kw) -> None:
+            label = target.text if isinstance(target, El) else str(target)
+            self.taps.append((label, why))
+
+        async def step(self, msg: str) -> None:
+            self.steps.append(msg)
+
+        async def home(self) -> View:
+            self._idx = len(self._views) - 1
+            return home_view
+
+    run = _MemReplayRun([start_no_next, stage_view, restored_view, complete_view, home_view])
+    res = asyncio.run(memory_finish.run_auto_memory(run, mode="finish"))
+    assert "finished produce-memory" in res["summary"]
+    assert [lbl for lbl, _ in run.taps] == ["ステージ", "プロデュース", "次へ", "次へ"]
+    assert all("メモリー変換" not in lbl for lbl, _ in run.taps)
+
+    # Strictly fail-closed negative cases:
+    negatives = {
+        "confirm_dialog": [
+            *payload["elements"],
+            {"kind": "dialog", "box": [0.04, 0.45, 0.92, 0.45], "text": "メモリー変換確認"},
+            {"kind": "button", "box": [0.13, 0.87, 0.35, 0.06], "text": "キャンセル", "state": "secondary"},
+            {"kind": "button", "box": [0.52, 0.87, 0.35, 0.06], "text": "変換する", "state": "primary"},
+        ],
+        "dialogless_convert_confirm_text": [
+            *payload["elements"],
+            {"kind": "text", "box": [0.10, 0.50, 0.80, 0.04], "text": "メモリー変換しますか？"},
+            {"kind": "button", "box": [0.52, 0.87, 0.35, 0.06], "text": "変換する", "state": "primary"},
+        ],
+        "dialogless_kakunin": [
+            *payload["elements"],
+            {"kind": "text", "box": [0.30, 0.42, 0.40, 0.04], "text": "確認"},
+        ],
+        "primary_memory_convert": [
+            {**e, "state": "primary"} if e.get("text") == "メモリー変換" else e
+            for e in payload["elements"]
+        ],
+        "top_bar_memory_convert_title": [
+            {**e, "box": [0.05, 0.02, 0.25, 0.04]} if e.get("text") == "メモリー変換" else e
+            for e in payload["elements"]
+        ],
+        "convert_below_tabs": [
+            {**e, "box": [0.70, 0.80, 0.25, 0.05]} if e.get("text") == "メモリー変換" else e
+            for e in variants["dropped_next"]
+        ],
+        "missing_stage_tab": [
+            e for e in variants["dropped_next"] if e.get("text") != "ステージ"
+        ],
+        "missing_produce_tab": [
+            e for e in variants["dropped_next"] if e.get("text") != "プロデュース"
+        ],
+        "missing_all_footer_anchors": [
+            e for e in payload["elements"]
+            if e.get("text") not in ("次へ", "再生成") and "メモリーー覧" not in (e.get("text") or "")
+        ],
+        "jewel_cue_present": [
+            *payload["elements"],
+            {"kind": "text", "box": [0.20, 0.50, 0.60, 0.04], "text": "ジュエル50消費"},
+        ],
+    }
+
+    for name, bad_els in negatives.items():
+        bad_v = View.parse({**payload, "elements": bad_els})
+        assert memory_finish.is_memory_result_screen(bad_v) is False, name
+        bad_rep = produce_guard.classify_danger(bad_v)
+        assert bad_rep.dangerous is True, f"{name} must remain dangerous!"
+        if name != "jewel_cue_present":
+            assert "destructive_action" in bad_rep.categories, (name, bad_rep.categories)
+        with pytest.raises(produce_guard.GuardBlocked):
+            produce_guard.check_tap(bad_v, "次へ", f"must block {name}")
+
+

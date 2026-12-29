@@ -195,11 +195,14 @@ def _report_from_rust(raw: Mapping[str, Any]) -> DangerReport:
 
 
 def _guard_items(scene: Any) -> list[_SceneTuple]:
-    """Prepare scene items for Rust guard checks, applying fail-closed Wednesday ticket-reward normalization."""
+    """Prepare scene items for Rust guard checks, applying fail-closed passive-label normalizations."""
     items = _scene_to_items(scene)
     if any(kind in ("text", "icon") and "チケット" in text for text, kind, _state, _box in items):
         from gk.agent.day_reset import sanitize_wednesday_ticket_items
-        return sanitize_wednesday_ticket_items(items)
+        items = sanitize_wednesday_ticket_items(items)
+    if any("メモリー変" in text for text, _kind, _state, _box in items):
+        from gk.agent.memory_finish import sanitize_passive_memory_convert_items
+        items = sanitize_passive_memory_convert_items(items)
     return items
 
 
