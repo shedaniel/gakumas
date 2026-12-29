@@ -188,6 +188,89 @@ def _choice_tile_matches_expected(
     return True
 
 
+def _has_perfect_matching(
+    compat: Sequence[Sequence[bool]],
+    skip_tile: int = -1,
+    skip_exp: int = -1,
+) -> bool:
+    """True when every non-skipped expected index pairs 1-to-1 with a distinct non-skipped tile."""
+    n = len(compat)
+    match_tile = [-1] * n
+
+    def augment(exp_idx: int, seen: list[bool]) -> bool:
+        for tile_idx in range(n):
+            if tile_idx == skip_tile or seen[tile_idx] or not compat[tile_idx][exp_idx]:
+                continue
+            seen[tile_idx] = True
+            prev = match_tile[tile_idx]
+            if prev == -1 or augment(prev, seen):
+                match_tile[tile_idx] = exp_idx
+                return True
+        return False
+
+    for exp_idx in range(n):
+        if exp_idx == skip_exp:
+            continue
+        if not augment(exp_idx, [False] * n):
+            return False
+    return True
+
+
+def _resolve_expected_choice_tile(
+    view: View,
+    choices: list[El],
+    index: int,
+    expected_names: Sequence[str],
+    bottom_y: float,
+) -> El | None:
+    """Match `choices` 1-to-1 against `expected_names` (order-independent) and return the target tile.
+
+    The game's `選択` overlay can display remaining hand cards in a different order than
+    `pre.hand`. Require a valid full-row bijection between visible tiles and `expected_names`,
+    and fail closed if `expected_names[index]` could ambiguously map to tiles shared with a
+    different canonical card (for example, unlabelled base vs `+` copies of the same card).
+    """
+    from gk.exam import resolve
+
+    n = len(choices)
+    if len(expected_names) != n or not 0 <= index < n:
+        return None
+    exp_keys = [resolve.card_key(name) for name in expected_names]
+    if any(not key for key in exp_keys):
+        return None
+    known = _known_card_keys()
+    compat = [
+        [
+            _choice_tile_matches_expected(view, tile, name, bottom_y, known)
+            for name in expected_names
+        ]
+        for tile in choices
+    ]
+    candidates = [
+        tile_idx
+        for tile_idx in range(n)
+        if compat[tile_idx][index]
+        and _has_perfect_matching(compat, skip_tile=tile_idx, skip_exp=index)
+    ]
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return choices[candidates[0]]
+    target_key = exp_keys[index]
+    for exp_idx, key in enumerate(exp_keys):
+        if key == target_key:
+            continue
+        for tile_idx in candidates:
+            if compat[tile_idx][exp_idx] and _has_perfect_matching(
+                compat, skip_tile=tile_idx, skip_exp=exp_idx
+            ):
+                return None
+    if index in candidates and all(compat[i][i] for i in range(n)):
+        return choices[index]
+    occ = sum(1 for key in exp_keys[:index] if key == target_key)
+    return choices[candidates[min(occ, len(candidates) - 1)]]
+
+
 def choice_button(
     view: View,
     index: int,
@@ -198,7 +281,9 @@ def choice_button(
 
     Excludes blurred background battle cards (oversized full battle cards and trailing
     background hand rows much larger than the choice row). When `expected_names` is provided,
-    every tile in the row must match the corresponding expected card name (fail-closed).
+    the visible row must form a valid 1-to-1 match with `expected_names` (even when the overlay
+    sorts tiles differently from battle-hand order) and resolve `expected_names[index]`
+    unambiguously (fail-closed).
     """
     confirm = view.find("決定", ("button",))
     if not confirm or not 0 <= index < count:
@@ -219,14 +304,10 @@ def choice_button(
     if len(choices) != count or any(abs(e.centre[1] - choices[0].centre[1]) > e.box[3] / 3 for e in choices):
         return None
     if expected_names is not None:
-        if len(expected_names) != count:
+        chosen = _resolve_expected_choice_tile(view, choices, index, expected_names, confirm.box[1])
+        if chosen is None:
             return None
-        known = _known_card_keys()
-        if any(
-            not _choice_tile_matches_expected(view, tile, name, confirm.box[1], known)
-            for tile, name in zip(choices, expected_names)
-        ):
-            return None
+        return chosen if chosen.state not in ("disabled", "dim") else None
     return choices[index] if choices[index].state not in ("disabled", "dim") else None
 
 

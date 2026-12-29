@@ -341,3 +341,143 @@ def test_open_idol_dismisses_orphaned_choice_overlay_or_fails_closed(monkeypatch
     )
     with pytest.raises(Failed, match="missing choice context or unverified choice layout"):
         asyncio.run(road.open_idol(r_stuck, "葛城リーリヤ"))
+
+
+def _road24_lilja_t6_choice_scene_payload() -> dict:
+    """Exact saved scene payload from Idol Road Stage 24 (葛城リーリヤ) T6 選択 copy overlay.
+
+    Battle hand at the bottom is [深呼吸, シュプレヒコール+] while the choice overlay
+    displays [シュプレヒコール, 深呼吸] left-to-right.
+    """
+    return {
+        "ms": 340,
+        "size": [540, 960],
+        "misses": 9,
+        "ts": 1798521200.0,
+        "elements": [
+            {"kind": "button", "box": [0.0, 0.0219, 0.3944, 0.0437], "text": "選択", "score": 0.99, "state": "secondary"},
+            {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "score": 0.95, "state": "secondary"},
+            {"kind": "button", "box": [0.5185, 0.875, 0.3556, 0.0625], "text": "決定", "score": 0.95, "state": "dim"},
+            {"kind": "text", "box": [0.6648, 0.026, 0.3019, 0.0312], "text": "スルド確認", "score": 0.8},
+            {"kind": "text", "box": [0.2296, 0.1729, 0.5444, 0.0271], "text": "スキルカードが選択されていません", "score": 1.0},
+            {"kind": "text", "box": [0.3667, 0.4698, 0.1704, 0.0406], "text": "1211", "score": 0.99},
+            {"kind": "text", "box": [0.5296, 0.6896, 0.1556, 0.0354], "text": "4931", "score": 0.99},
+            {"kind": "tile", "box": [0.3167, 0.3104, 0.1667, 0.0938], "detected": 0.98, "class": "card", "text": "深呼吸", "ref": {"kind": "card", "id": 73}, "score": 0.7},
+            {"kind": "tile", "box": [0.2167, 0.6906, 0.2667, 0.1698], "detected": 0.98, "class": "card", "text": "深呼吸", "ref": {"kind": "card", "id": 73}, "score": 0.7},
+            {"kind": "tile", "box": [0.3667, 0.4729, 0.2704, 0.1792], "detected": 0.98, "class": "card", "text": "エキサイト", "ref": {"kind": "card", "id": 50}, "score": 0.85},
+            {"kind": "tile", "box": [0.113, 0.3104, 0.1648, 0.0938], "detected": 0.98, "class": "card", "text": "シュプレヒコール", "ref": {"kind": "card", "id": 126}, "score": 0.67},
+            {"kind": "tile", "box": [0.5185, 0.6917, 0.2667, 0.1688], "detected": 0.98, "class": "card", "text": "シュプレヒコール", "ref": {"kind": "card", "id": 126}, "score": 0.7},
+        ],
+    }
+
+
+def test_choice_replays_road24_t6_reordered_overlay_and_hand_order(monkeypatch):
+    import json
+    from pathlib import Path
+    from gk.exam import sim
+    from tests.exam.test_sim import mk, state
+
+    payload = _road24_lilja_t6_choice_scene_payload()
+    saved = Path("/tmp/road24_lilja_paused2_scene.json")
+    views = [View.parse(payload)]
+    if saved.is_file():
+        raw = json.loads(saved.read_text())
+        views.append(View.parse(raw.get("payload", raw)))
+
+    for v in views:
+        # Battle-hand order [深呼吸, シュプレヒコール+] vs overlay order [シュプレヒコール, 深呼吸].
+        hit_call = targets.choice_button(v, 1, 2, expected_names=["深呼吸", "シュプレヒコール+"])
+        assert hit_call is not None
+        assert hit_call.text == "シュプレヒコール"
+        assert hit_call.box == pytest.approx((0.113, 0.3104, 0.1648, 0.0938), abs=1e-4)
+
+        hit_breath = targets.choice_button(v, 0, 2, expected_names=["深呼吸", "シュプレヒコール+"])
+        assert hit_breath is not None
+        assert hit_breath.text == "深呼吸"
+        assert hit_breath.box == pytest.approx((0.3167, 0.3104, 0.1667, 0.0938), abs=1e-4)
+
+        # Already-aligned overlay order [シュプレヒコール+, 深呼吸].
+        hit_aligned = targets.choice_button(v, 0, 2, expected_names=["シュプレヒコール+", "深呼吸"])
+        assert hit_aligned is not None
+        assert hit_aligned.text == "シュプレヒコール"
+        assert hit_aligned.box == pytest.approx((0.113, 0.3104, 0.1648, 0.0938), abs=1e-4)
+
+    # End-to-end pick_choice replay with pre.hand in battle-hand order [深呼吸, エキサイト+, シュプレヒコール+].
+    breath = mk("深呼吸", ["パラメータ+1"])
+    played = mk("エキサイト+", ["パラメータ+1"])
+    call = mk("シュプレヒコール+", ["パラメータ+2"])
+    pre, _ = state((breath, played, call))
+    pre.hand = [0, 1, 2]
+    key = sim.option_key(pre, 2)
+    tapped: list[tuple[str, tuple[float, ...], str]] = []
+    after_select = View([
+        El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+        El("button", (0.5185, 0.875, 0.3556, 0.0625), "決定", "primary"),
+        El("tile", (0.113, 0.3104, 0.1648, 0.0938), "シュプレヒコール", tile_class="card", ref={"kind": "card", "id": 126}),
+    ], 11430)
+
+    async def fake_tap(el, desc):
+        tapped.append((el.text, el.box, desc))
+
+    monkeypatch.setattr(road, "nap", lambda *_a, **_kw: asyncio.sleep(0))
+    r = SimpleNamespace(
+        road_choices=[("copy_hand_bottom", 0, key)],
+        road_pre=(pre, 1),
+        tap=fake_tap,
+        scene=lambda: asyncio.sleep(0, result=after_select),
+    )
+    asyncio.run(road.pick_choice(r, views[0]))
+    assert len(tapped) == 2
+    assert tapped[0][0] == "シュプレヒコール"
+    assert tapped[0][1] == pytest.approx((0.113, 0.3104, 0.1648, 0.0938), abs=1e-4)
+    assert tapped[1][0] == "決定"
+    assert r.road_choices == []
+
+
+def test_choice_fails_closed_on_ambiguous_base_plus_or_mismatched_reordered_row():
+    v = View.parse(_road24_lilja_t6_choice_scene_payload())
+
+    # Mismatched multiset fails closed even with order-independent matching.
+    assert targets.choice_button(v, 0, 2, expected_names=["祝福+", "深呼吸"]) is None
+    assert targets.choice_button(v, 1, 2, expected_names=["深呼吸", "祝福+"]) is None
+
+    # Unlabelled base vs `+` of the same card is ambiguous and MUST fail closed.
+    ambig_plus = View([
+        El("text", (0.23, 0.17, 0.54, 0.03), "スキルカードが選択されていません"),
+        El("tile", (0.113, 0.3104, 0.1648, 0.0938), "シュプレヒコール", tile_class="card", ref={"kind": "card", "id": 126}),
+        El("tile", (0.3167, 0.3104, 0.1667, 0.0938), "シュプレヒコール", tile_class="card", ref={"kind": "card", "id": 126}),
+        El("button", (0.5185, 0.875, 0.3556, 0.0625), "決定", "dim"),
+    ], 1)
+    assert targets.choice_button(ambig_plus, 0, 2, expected_names=["シュプレヒコール", "シュプレヒコール+"]) is None
+    assert targets.choice_button(ambig_plus, 1, 2, expected_names=["シュプレヒコール", "シュプレヒコール+"]) is None
+
+    # Disambiguated base vs `+` (explicit `+` on left tile) resolves uniquely even when reordered.
+    disambig_plus = View([
+        El("text", (0.23, 0.17, 0.54, 0.03), "スキルカードが選択されていません"),
+        El("tile", (0.113, 0.3104, 0.1648, 0.0938), "シュプレヒコール+", tile_class="card", ref={"kind": "card", "id": 126}),
+        El("tile", (0.3167, 0.3104, 0.1667, 0.0938), "シュプレヒコール", tile_class="card", ref={"kind": "card", "id": 126}),
+        El("button", (0.5185, 0.875, 0.3556, 0.0625), "決定", "dim"),
+    ], 1)
+    assert targets.choice_button(disambig_plus, 1, 2, expected_names=["シュプレヒコール", "シュプレヒコール+"]) is disambig_plus.elements[1]
+    assert targets.choice_button(disambig_plus, 0, 2, expected_names=["シュプレヒコール", "シュプレヒコール+"]) is disambig_plus.elements[2]
+
+    # Identical duplicate cards reordered with a distinct card resolve cleanly.
+    dup_reordered = View([
+        El("text", (0.23, 0.17, 0.54, 0.03), "スキルカードが選択されていません"),
+        El("tile", (0.113, 0.3104, 0.1648, 0.0938), "シュプレヒコール", tile_class="card", ref={"kind": "card", "id": 126}),
+        El("tile", (0.3167, 0.3104, 0.1667, 0.0938), "深呼吸", tile_class="card", ref={"kind": "card", "id": 73}),
+        El("tile", (0.5204, 0.3104, 0.1667, 0.0938), "深呼吸", tile_class="card", ref={"kind": "card", "id": 73}),
+        El("button", (0.5185, 0.875, 0.3556, 0.0625), "決定", "dim"),
+    ], 1)
+    assert targets.choice_button(dup_reordered, 1, 3, expected_names=["深呼吸", "シュプレヒコール+", "深呼吸"]) is dup_reordered.elements[1]
+    assert targets.choice_button(dup_reordered, 0, 3, expected_names=["深呼吸", "シュプレヒコール+", "深呼吸"]) is dup_reordered.elements[2]
+    assert targets.choice_button(dup_reordered, 2, 3, expected_names=["深呼吸", "シュプレヒコール+", "深呼吸"]) is dup_reordered.elements[3]
+
+    # Disabled matched target fails closed.
+    disabled_v = View([
+        El("text", (0.23, 0.17, 0.54, 0.03), "スキルカードが選択されていません"),
+        El("tile", (0.113, 0.3104, 0.1648, 0.0938), "シュプレヒコール", state="disabled", tile_class="card", ref={"kind": "card", "id": 126}),
+        El("tile", (0.3167, 0.3104, 0.1667, 0.0938), "深呼吸", tile_class="card", ref={"kind": "card", "id": 73}),
+        El("button", (0.5185, 0.875, 0.3556, 0.0625), "決定", "dim"),
+    ], 1)
+    assert targets.choice_button(disabled_v, 1, 2, expected_names=["深呼吸", "シュプレヒコール+"]) is None
