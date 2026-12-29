@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  STRICTLY READ-ONLY NON-INTERACTIVE COMPANION SCANNER MANIFEST.
+
+  Security & Privacy Invariants:
+  - ZERO AccessibilityService (no BIND_ACCESSIBILITY_SERVICE)
+  - ZERO input-injection permissions (no INJECT_EVENTS, no WRITE_SECURE_SETTINGS)
+  - ZERO network permissions (no INTERNET — exports locally via Intent.ACTION_VIEW #box=v1.<payload>)
+  - ONLY read-only MediaProjection foreground service + notification permission
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.GakumasScanner">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+    </application>
+</manifest>

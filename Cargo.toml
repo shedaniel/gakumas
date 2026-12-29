@@ -7,6 +7,7 @@ members = [
     "crates/gk-produce-ui",
     "crates/gk-py",
     "crates/gk-wasm",
+    "crates/gk-ffi",
 ]
 
 [workspace.package]

@@ -271,3 +271,18 @@ bash site/scripts/build_wasm.sh
 cd site && npm run dev
 cd site && npm run build
 ```
+
+### 5.3 Companion Scanner Core (`crates/gk-ffi`) & Read-Only Android Scaffold (`android/`)
+
+Wave 68C adds the PR4 foundation:
+
+- **`crates/gk-ffi`** (`crate-type = ["cdylib", "staticlib", "rlib"]`): pure-Rust companion scanner core (`#![deny(unsafe_code)]` across core logic, with an isolated panic-safe C-ABI boundary in `crates/gk-ffi/src/c_abi.rs`). Exposes stateful `ScannerSession`:
+  - `ScannerSession::new(catalogs_json)` — reuses `gk_produce::MasterResolver::from_json_bundle` directly.
+  - `ScannerSession::ingest_scene(ocr_scene_json)` — classifies scenes via `gk_produce_ui::inspect_produce_screen` + inventory-screen detection, snaps observed supports / memories / P-idols against masterdata, deduplicates into canonical `BoxV1` state (retaining highest `(limit_break, level)` for supports and `(limit_break, training_level)` for idols, plus canonical `memory_dedupe_key` for memories), and returns live `ScanProgress` JSON.
+  - `ScannerSession::export_box_v1_json()` — validates fail-closed via `BoxV1::validate()` and returns canonical minified `box_v1` JSON.
+- **`android/`**: strictly read-only Kotlin + Jetpack Compose companion app scaffold (`android/README.md`):
+  - `AndroidManifest.xml` declares **only** `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`, and `POST_NOTIFICATIONS` — **zero** `BIND_ACCESSIBILITY_SERVICE`, **zero** input-injection permissions, and **zero** `INTERNET` permission.
+  - `ScreenCaptureService.kt`: read-only `MediaProjection` + `VirtualDisplay` + `ImageReader` frame grabber throttled to ~1.5 FPS (`650 ms`) with a coarse luma-diff stillness gate.
+  - `NativeScannerBridge.kt`: thin JNI/C-ABI bridge to `libgk_ffi.so`.
+  - `BoxV1Exporter.kt`: pure Kotlin `Deflater(BEST_COMPRESSION, nowrap=true)` + `Base64.URL_SAFE | NO_PADDING | NO_WRAP` encoder producing `#box=v1.<payload>` matching `tools/box_v1.py` & `site/src/lib/boxV1.ts` byte-for-byte, launching the static optimizer directly via `Intent.ACTION_VIEW`.
+  - `MainActivity.kt`: minimal Start/Stop Scan UI with live Supports / Memories / Idols counters and **Open in Optimizer** / **Copy `#box=v1` Link** / **Export `.json`** actions (zero manual card/ability ticking UI).

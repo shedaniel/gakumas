@@ -57,6 +57,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gk-ffi"
+version = "0.1.0"
+dependencies = [
+ "gk-produce",
+ "gk-produce-ui",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "gk-produce"
 version = "0.1.0"
 dependencies = [
