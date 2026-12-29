@@ -46,11 +46,15 @@ Under **Advanced**, **Sound** shows the incoming rate and queued time including 
 
 ## Following the weekly Produce forecast
 
-In **Live → Produce** or a saved **Produce** run, **予測評価値** appears as soon as one week has an estimate. The headline follows the latest prediction for the final evaluation. Each week uses the stats known at entry and assumptions about the remaining schedule. The model does not price individual cards or choices.
+In **Live → Produce** or a saved **Produce** run, **予測評価値** appears as soon as one week has a live-ops estimate. Since Wave 69A, the weekly forecast is derived **directly from the controller's live decisions** with zero separate web-only background predictor:
 
-The dashed line tracks the average. The shaded band covers the middle 80% of simulated outcomes. Horizontal lines mark grade cutoffs. A filled dot means **Live**, an open dot means **Replay** from recorded observations, and a blue diamond marks the recorded **Final** evaluation. Missing weeks break the line. A lone forecast shows its range as a vertical bar.
+- **Weeks 1–17 (`Terminal`):** Taken directly from the winning choice's `produce_terminal` evaluation (and its already-simulated `grades` distribution, requiring zero extra simulations).
+- **Week 18 (`Final Retry`):** Taken directly from `produce_final_retry`'s evaluation before deciding whether to keep or retry the final exam.
+- **Legacy fallback:** Older pre-Wave-69A runs without live-ops records still display their saved legacy weekly series.
 
-Hover or tap a week to see its numbers below the plot. With the chart focused, use the arrow keys to move by week, Home and End for W1 and W18, or Escape to follow the latest forecast again.
+The dashed line tracks the average. The shaded band covers the middle 80% of simulated outcomes (`p10`–`p90`). Horizontal lines mark grade cutoffs. A filled dot means a live-ops **Terminal** / **Final Retry** point (or legacy **Live**), an open dot means a **Replay** from recorded observations, and a blue diamond marks the recorded **Final** evaluation. Missing weeks break the line. A lone forecast shows its range as a vertical bar.
+
+Hover or tap a week to see its numbers, source (`Terminal` or `Final Retry`), and winning decision label below the plot. With the chart focused, use the arrow keys to move by week, Home and End for W1 and W18, or Escape to follow the latest forecast again.
 
 ## Reading a Produce decision
 

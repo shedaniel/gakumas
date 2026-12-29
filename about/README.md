@@ -16,17 +16,21 @@
 
 Read the [third Agitato campaign review](agitato-third-review.md) for the SS+ result, the near miss at SSS and the next scoring tests.
 
-## Recent Produce milestones (Waves 14C–37, Live Runs #4–#11)
+## Recent Produce, Road & Public Release milestones (Waves 14C–69, Live Runs #1–#27)
 
-- **All-Time Record (`葛城リーリヤ【Agitato】`, `初` Legend `センス`, Run #10):** **`SSS` — `評価値 21,744`** (Midterm 1st **`76,761 Pt`**, Final 1st **`467,530 Pt`**, **`5/5` PERFECT**, **`0 Pt` mirror error across all 7 battles**, `35/35` lifted cards verified, 48-deal MC `507k–523k` / `81.25% SSS`). Promoted CRN-verified loadout: Arm C (`#115 シュプレヒコール+`, `#9`, `#10`, `#21`) in `/media/gakumas/data/produce/loadout_agitato.json` (**`19,261`** mean, **`70% >=SS+`**, **`44% >=SSS`**).
-- **All-Time `白線` Record (`葛城リーリヤ【白線】`, `初` Legend `ロジック 好印象`, Run #11):** **`SS+` — `評価値 18,289`** (Midterm 1st **`28,997 Pt`**, Final 2nd **`278,100 Pt`** via guarded free `再挑戦`, `5,113` post-Final stats, `21 R+`). Promoted CRN-verified loadout: Wave 33A Arm H2 (`#35`, `#38`, `#113 オトメゴコロ+`, `#121`) in `/media/gakumas/data/produce/loadout_hakusen.json` (**`+559.0 ± 236.9`**, `t=+2.36`, `p=0.0223`, `33W–17L`, `98%` Final pass).
-- **Waves 30–37 engine, search & controller milestones:**
-  - Live production runs use `GK_TERMINAL_EFFORT=balanced` with adaptive paired-SE deal refinement (`16 → 32 → 48` retaining `base_rep`, Wave 33B).
-  - `gk-exam` parity fixes: `RepeatEntry::turns`/`fresh` expiration, `王者の風格` delayed seal + dimmed-hand guard, and Wave 36D Logic `好印象` parity (`好調`/`絶好調`/`集中`/`熱意` excluded from `好印象` scoring, no T4 gimmick on SP lessons, top-level card `Effect::If` pre-effect bitmask — bringing Run #11 Midterm to **`0 Pt` error** and lifting `白線` 50-run CRN `p90 +1,057`, `>=SSS 10% → 16%`).
-  - Wave 34A (`contest.py` `0/5` exhausted-lobby exit + W17 exam-excluded `基本` pruning under active `remove_basic`), Wave 36A (multi-copy trained card fallback, Turn-1 opening `X → X+` upgrade promotion, calibrated `POLICY[RETRY-03]` free daily retry for `18,000 <= eval < 20,000`), and Wave 37A (optional `q_v2.npz` with Heuristic fallback + unified Logic `好印象` Heuristic bypass, backed by Wave 37 ablations showing pure Heuristic matches or beats `q_v2.npz` on Sense and Logic `好印象` while running **`8.8%–20.1%` faster** per live Final Exam decision).
-- **Earlier baseline milestones (Waves 14C–21C):** Wave 14C Agitato **`SS 16,031`** (`3.11×` Battle OCR speedup), Wave 15 first Logic `白線` **`SS 16,543`**, and Waves 21A–C `produce_sim` live-parity calibration (`max_stamina = 45`, `base_sp_rate = 0.10`; see [docs/architecture.md](../docs/architecture.md#waves-3037-benchmarks-parity--live-run-records-runs-411)).
-- **Full wave progress log:** See [docs/waves/README.md](../docs/waves/README.md) for the reverse-chronological wave index, CRN results, and per-wave step reports.
-- **Live Produce run index:** See [docs/runs/README.md](../docs/runs/README.md) for the reverse-chronological table of live `初` Legend runs, personal bests, and key highlights.
+- **All-Time Overall PB (`葛城リーリヤ【Agitato】`, `初` Legend `センス 好調`, Run #22):** **`SSS+` — `評価値 23,070`** (first `SSS+` ever; Midterm 1st **`99,312 Pt`**, Final 1st **`617,667 Pt`** on Attempt 1 with `0` retries, post-Final stats **`5,469`**, `0017 + 0093` LB4 `loadout_agitato.json`).
+- **All-Time `メタモルフォーゼ` PB (`氷渡香名江【メタモルフォーゼ】`, `初` Legend `センス 集中`, Run #27):** **`SS+` — `評価値 18,984`** (Midterm 1st **`39,845 Pt`**, Final 2nd **`377,028 Pt`**, `0` retries, verified `s_card-3-0093` LB4 rental via Wave 67G), plus **`SS+` / `18,960`** on `葛城リーリヤ【白線】` (`ロジック 好印象`, Run #12) and **`SS` / `16,977`** on `花海佑芽【The Rolling Riceball】` (`ロジック やる気`, Run #15).
+- **Speed & Idol Road milestones:**
+  - New `初` レジェンド speed records: **`70.7m` active** and **`Think 16.8m`** in Run #27, and **`Battle 26.1m`** in Run #26 (down from `100m+` active / `43.9m` Think earlier in the series).
+  - **Idol Road Stage 24 cleared at `1,326,124 Pt`**, alongside Waves 66C–67C hardening of Road `選択` copy overlays and post-stage ranking/clear exits.
+- **Waves 64–69 engine, console & live-ops highlights:**
+  - **Live-ops web `予測評価値` (Wave 69A):** The web console's weekly forecast now derives directly from live ops (`produce_terminal` W1–W17 and `produce_final_retry` W18) with zero separate web-only background predictor.
+  - **Lossless terminal option deduplication (Wave 69B):** `terminal.py` deduplicates provably identical post-action states (matching drink multisets, duplicate card offers, and label-only event duplicates while failing closed on active `DrinkGet` triggers), cutting deduplicated states by `-36.7%` options (`1.17×` faster) with `+0.0000` Eval delta.
+  - **Battle & HUD hardening (Waves 64–67):** Core-ROI `pixel_stable` battle settle (`89.1%` accept rate, `0%` false accepts), slots-first hand reads, merged-HUD & clipped-stamina recovery, `rental_picker` refresh/verify gates, `特別指導` receipt hardening, and guarded post-final landscape MV skip.
+- **Public Release two-piece stack (Waves 68A–69C):**
+  - **100% static Computed Wiki & client-side WASM Optimizer (`site/`):** Compiles the shared Rust core to `wasm32-unknown-unknown` (`crates/gk-wasm`, **`1.62 MiB` gzipped** + **`0.36 MiB` (`375 KB`) gzipped** masterdata bundle), pairs it with the compact `#box=v1.<payload>` codec (`box_v1`) and offline CRN Computed Wiki generator (`tools/build_computed_wiki.py`), and runs completely in the browser with zero backend compute and zero manual card/ability ticking UI.
+  - **Strictly read-only Android Companion Scanner (`crates/gk-ffi` + `android/`):** Passive `MediaProjection` scanner over the shared Rust parser/resolver with **zero** `AccessibilityService`, **zero** game input injection, and **zero** `INTERNET` permission.
+- **Full progress & run logs:** See [docs/waves/README.md](../docs/waves/README.md) for the reverse-chronological wave index and [docs/runs/README.md](../docs/runs/README.md) for all 27 live `初` Legend runs and personal bests.
 
 ## Which decisions still rely on estimates?
 
@@ -58,10 +62,11 @@ The [decision checklist](../docs/decision-policy.md#replacement-checklist) shows
                                                      │ • gk-exam (sim,    │
                                                      │   race, beam, MLP) │
                                                      │ • gk-produce (sim, │
-                                                     │   pick, master)    │
+                                                     │   pick, box_v1)    │
                                                      │ • gk-produce-ui    │
                                                      │   (guard, screen)  │
-                                                     │ • gk-py (bindings) │
+                                                     │ • gk-py / gk-wasm  │
+                                                     │   / gk-ffi         │
                                                      └────────────────────┘
 ```
 
@@ -97,5 +102,5 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Second Agitato run](agitato-second-review.md) | Why five basics remained, the weekly decisions and what the exam evidence establishes. |
 | [Inventory Scrape](inventory-scrape.md) | Read-only scrape of every owned support card and memory (`inventory-supports`, `inventory-memories`) into masterdata-snapped JSON for loadout choice, with guarded taps and drift-free list sweeping. |
 | [Gateway & Console](gateway-and-console.md) | Starlette hub (`gk-gateway`), FIFO action queue (`gk-actions`), per-viewer adaptive streaming, and the `:7000` web console (`#/road`, `#/produce`, `#/lab`, `#/host`, and more). |
-| [Public Release Spec](../docs/public-release.md) | Two-piece public release architecture (100% static CRN Computed Wiki + client-side WASM Personalized Optimizer, and strictly read-only Android `MediaProjection` companion scanner), `box_v1` export schema, and PR1–PR4 roadmap. |
+| [Public Release Spec](../docs/public-release.md) | Two-piece public release architecture and shipped Waves 68A–69C stack (`crates/gk-wasm` `1.62 MiB` gzipped + `0.36 MiB` masterdata bundle, `box_v1` codec, `tools/build_computed_wiki.py`, 100% static `site/` Computed Wiki & WASM Optimizer, and `crates/gk-ffi` + read-only `android/` `MediaProjection` scanner). |
 | [Roadmap](roadmap.md) | Milestones M1–M5, what is done vs in flight, the move to an Android ADB host, and the long-term shared-Rust mobile companion direction. |
