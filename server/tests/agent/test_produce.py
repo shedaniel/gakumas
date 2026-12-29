@@ -24752,3 +24752,170 @@ def test_wave70f_shadowed_week_schedule_pitem_popup_fail_closed_negatives():
     # 5. Bottom picker confirm button (`受け取る`) disqualifies reclassification as `popup_reward`.
     v_picker = _view(*base_hud, desc, _el("button", "受け取る", 0.35, 0.86, 0.30, 0.06, state="primary"))
     assert produce.inspect_produce_screen(v_picker).kind != "popup_reward"
+
+
+def test_wave70h_occluded_prompt_week_schedule_recovers_p_points_and_stamina(monkeypatch):
+    """Live regression (Run #28 W11 `20261229-195107-初-legend-氷渡香名江_メタモルフォーゼ_` step 75):
+    When white `行動を選択してください` is partially occluded (e.g. `を選択してくだ`), `_is_week_schedule_view`
+    still recognizes `week_schedule`, so `_reread_week_p_points` and `_reread_week_stamina` must both
+    run their stamina-anchored crop re-OCR and recover dropped `0` P-points / clipped stamina.
+    """
+    from gk.agent import growth
+
+    base_elements = [
+        _el("button", "審查基准 950", 0.7333, 0.0187, 0.2222, 0.0917, state="secondary"),
+        _el("button", "P手帳", 0.8, 0.4813, 0.1667, 0.1052, state="secondary"),
+        _el("icon", "休む", 0.8333, 0.6156, 0.1148, 0.0885),
+        _el("text", "最終まで", 0.0944, 0.0281, 0.1222, 0.0219),
+        _el("text", "24/30", 0.413, 0.0385, 0.1907, 0.0323),
+        _el("text", "7", 0.0981, 0.0635, 0.0741, 0.0375),
+        _el("text", "週", 0.1444, 0.0667, 0.0648, 0.0365),
+        _el("text", "770", 0.2693, 0.5274, 0.08, 0.03),
+        _el("text", "395", 0.4554, 0.5274, 0.08, 0.03),
+        _el("text", "1022", 0.6535, 0.5274, 0.08, 0.03),
+        _el("text", "/3000", 0.2481, 0.5594, 0.1074, 0.025),
+        _el("text", "/3000", 0.4537, 0.5583, 0.1037, 0.025),
+        _el("text", "/3000", 0.6485, 0.5583, 0.09, 0.024),
+        _el("text", "21.1%", 0.2537, 0.5844, 0.1111, 0.0219),
+        _el("text", "17.6%", 0.4278, 0.5854, 0.1352, 0.0219),
+        _el("text", "33.5%", 0.6259, 0.5854, 0.1352, 0.0219),
+        _el("text", "あと4回", 0.8315, 0.599, 0.1315, 0.0281),
+        _el("text", "を選択してくだ", 0.4074, 0.6615, 0.2074, 0.026),
+        _el("text", "おでかけ", 0.313, 0.8292, 0.1463, 0.0281),
+        _el("text", "活動支給", 0.537, 0.8281, 0.1481, 0.0292),
+    ]
+    v = View(base_elements, ts=100.0)
+    st = produce.ProduceState(
+        run_id="wave70h-pos",
+        week=11,
+        stamina=24,
+        max_stamina=30,
+        p_points=0,
+        stats={"vo": 770, "da": 395, "vi": 1022},
+        terminal_version=1,
+    )
+
+    assert produce._has_top_hud_reread_context(v) is True
+    ws_before = produce.parse_week_status(v)
+    assert ws_before.p_points is None
+    assert growth.incomplete_schedule_hud(v, st, ws_before) is True
+    assert produce._week_p_points_crop_plan(v, state=st) is not None
+
+    class FakeRun:
+        service = SimpleNamespace(reader=object())
+
+        async def frame(self):
+            return object()
+
+    seen_scales: list[int] = []
+
+    async def fake_reread_pp(frame, box, reader, *, scale=2):
+        seen_scales.append(scale)
+        return "0" if scale == 3 else None
+
+    monkeypatch.setattr(produce, "_reread_crop_text", fake_reread_pp)
+    v_pp = asyncio.run(produce._reread_week_p_points(FakeRun(), v, state=st))
+    ws_after = produce.parse_week_status(v_pp)
+    assert seen_scales == [2, 3]
+    assert ws_after.p_points == 0
+    assert (ws_after.stamina, ws_after.max_stamina) == (24, 30)
+    assert growth.incomplete_schedule_hud(v_pp, st, ws_after) is False
+
+    # Clipped stamina (`/30`) on the same occluded-prompt `week_schedule` view also re-reads cleanly.
+    v_clipped = View(
+        [_el("text", "/30", 0.50, 0.0385, 0.10, 0.0323) if e.text == "24/30" else e for e in base_elements],
+        ts=101.0,
+    )
+
+    async def fake_reread_stam(frame, box, reader, *, scale=2):
+        return "24/30"
+
+    monkeypatch.setattr(produce, "_reread_crop_text", fake_reread_stam)
+    v_stam = asyncio.run(produce._reread_week_stamina(FakeRun(), v_clipped))
+    ws_stam = produce.parse_week_status(v_stam)
+    assert (ws_stam.stamina, ws_stam.max_stamina) == (24, 30)
+
+
+def test_wave70h_top_hud_reread_context_fail_closed_negatives(monkeypatch):
+    """Wave 70H fail-closed negatives: dialog overlays, non-HUD screens, and unparseable crop
+    reads must never trigger top-bar HUD re-reads or invent a P-points value.
+    """
+    from gk.agent import growth
+
+    called = False
+
+    async def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        return "0"
+
+    class FakeRun:
+        service = SimpleNamespace(reader=object())
+
+        async def frame(self):
+            return object()
+
+    monkeypatch.setattr(produce, "_reread_crop_text", fail_if_called)
+
+    # 1. Dialog overlay over a schedule screen must never trigger top-bar re-reads.
+    v_dialog = View(
+        [
+            _el("dialog", "確認", 0.10, 0.30, 0.80, 0.40),
+            _el("text", "最終まで", 0.0944, 0.0281, 0.1222, 0.0219),
+            _el("text", "24/30", 0.413, 0.0385, 0.1907, 0.0323),
+            _el("text", "おでかけ", 0.313, 0.8292, 0.1463, 0.0281),
+            _el("text", "活動支給", 0.537, 0.8281, 0.1481, 0.0292),
+        ],
+        ts=100.0,
+    )
+    assert produce._has_top_hud_reread_context(v_dialog) is False
+    assert produce._week_p_points_crop_plan(v_dialog) is None
+    assert asyncio.run(produce._reread_week_p_points(FakeRun(), v_dialog)) is v_dialog
+    assert asyncio.run(produce._reread_week_stamina(FakeRun(), v_dialog)) is v_dialog
+    assert called is False
+
+    # 2. Non-schedule / non-picker screen with stamina-looking text must fail closed.
+    v_unknown = View(
+        [
+            _el("text", "24/30", 0.413, 0.0385, 0.1907, 0.0323),
+            _el("text", "NOW LOADING", 0.35, 0.50, 0.30, 0.04),
+        ],
+        ts=101.0,
+    )
+    assert produce._has_top_hud_reread_context(v_unknown) is False
+    assert produce._week_p_points_crop_plan(v_unknown) is None
+    assert asyncio.run(produce._reread_week_p_points(FakeRun(), v_unknown)) is v_unknown
+    assert called is False
+
+    # 3. Unparseable crop OCR (`""` / `"O"`) on `week_schedule` keeps `p_points=None` fail-closed.
+    v_sched = View(
+        [
+            _el("button", "P手帳", 0.8, 0.4813, 0.1667, 0.1052, state="secondary"),
+            _el("icon", "休む", 0.8333, 0.6156, 0.1148, 0.0885),
+            _el("text", "最終まで", 0.0944, 0.0281, 0.1222, 0.0219),
+            _el("text", "24/30", 0.413, 0.0385, 0.1907, 0.0323),
+            _el("text", "7", 0.0981, 0.0635, 0.0741, 0.0375),
+            _el("text", "週", 0.1444, 0.0667, 0.0648, 0.0365),
+            _el("text", "おでかけ", 0.313, 0.8292, 0.1463, 0.0281),
+            _el("text", "活動支給", 0.537, 0.8281, 0.1481, 0.0292),
+        ],
+        ts=102.0,
+    )
+    st = produce.ProduceState(
+        run_id="wave70h-neg",
+        week=11,
+        stamina=24,
+        max_stamina=30,
+        p_points=0,
+        stats={"vo": 770, "da": 395, "vi": 1022},
+        terminal_version=1,
+    )
+
+    async def fake_garbage(frame, box, reader, *, scale=2):
+        return "O" if scale == 2 else ""
+
+    monkeypatch.setattr(produce, "_reread_crop_text", fake_garbage)
+    v_out = asyncio.run(produce._reread_week_p_points(FakeRun(), v_sched, state=st))
+    ws_out = produce.parse_week_status(v_out)
+    assert ws_out.p_points is None
+    assert growth.incomplete_schedule_hud(v_out, st, ws_out) is True

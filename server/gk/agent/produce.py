@@ -8861,13 +8861,22 @@ async def _reread_event_tooltip(
     return View(elements, v.ts), frame
 
 
+_TOP_HUD_REREAD_CUES = ("受け取る", "特別指導", "特别指導", "相談", "カスタマイズメニュー")
+
+
+def _has_top_hud_reread_context(v: View) -> bool:
+    """True when `v` is a dialog-free schedule/picker/consult view carrying the top stamina/P-point HUD."""
+    if v.dialog:
+        return False
+    return _is_week_schedule_view(v) or any(
+        w in e.text for e in v.elements for w in _TOP_HUD_REREAD_CUES
+    )
+
+
 async def _reread_week_stamina(r: Run, v: View) -> View:
     """Re-read top-bar stamina with 2x/3x padded crops when map or picker OCR drops or misreads `/`."""
     reader = getattr(getattr(r, "service", None), "reader", None)
-    if (v.dialog or not hasattr(r, "frame") or not reader
-            or not any(w in e.text for e in v.elements for w in (
-                "行動を選択", "選んでください", "受け取る", "特別指導", "特别指導", "相談", "カスタマイズメニュー",
-            ))):
+    if not hasattr(r, "frame") or not reader or not _has_top_hud_reread_context(v):
         return v
     ws = parse_week_status(v)
     if ws.stamina is not None and ws.max_stamina is not None:
@@ -8977,10 +8986,7 @@ def _week_p_points_crop_plan(
     force_on_mismatch: bool = False,
 ) -> tuple[tuple[float, float, float, float], list[El], int | None, bool] | None:
     """Compute stamina-anchored P-point crop box and base elements when top-bar P-points need re-reading."""
-    if (v.dialog
-            or not any(w in e.text for e in v.elements for w in (
-                "行動を選択", "選んでください", "受け取る", "特別指導", "特别指導", "相談", "カスタマイズメニュー",
-            ))):
+    if not _has_top_hud_reread_context(v):
         return None
     ws = parse_week_status(v)
     if ws.stamina is None or ws.max_stamina is None:
