@@ -25567,3 +25567,206 @@ def test_wave70l_resume_campaign_landscape_mv_fail_closed_negatives(tmp_path: Pa
         out_bad = asyncio.run(produce.produce_play(run_bad))
         assert out_bad.startswith("stopped safely:"), (cue_name, out_bad)
         assert run_bad.taps == [], cue_name
+
+
+def _wave70o_home_view(ts: float) -> View:
+    return View(
+        [
+            _el("button", "プロデュース", 0.72, 0.80, 0.24, 0.10, state="primary"),
+            _el("button", "ホーム", 0.02, 0.92, 0.18, 0.06, state="primary"),
+            _el("button", "アイドル", 0.22, 0.92, 0.18, 0.06, state="secondary"),
+            _el("button", "コンテスト", 0.42, 0.92, 0.18, 0.06, state="secondary"),
+            _el("button", "ガシャ", 0.62, 0.92, 0.18, 0.06, state="secondary"),
+        ],
+        ts=ts,
+        size=(540, 960),
+    )
+
+
+def _wave70o_notices_view(ts: float, *extra: El, close_state: str = "secondary") -> View:
+    return View(
+        [
+            _el("dialog", "お知らせ", 0.037, 0.0625, 0.9259, 0.8438),
+            _el("button", "お知らせ", 0.037, 0.0625, 0.7667, 0.049, state="secondary"),
+            _el("text", "アップデートのお知らせ", 0.11, 0.18, 0.72, 0.03),
+            _el("text", "お知らせ", 0.1444, 0.7927, 0.1407, 0.0219),
+            _el("text", "不具合", 0.4426, 0.7906, 0.1148, 0.026),
+            _el("text", "PR", 0.7537, 0.7917, 0.0611, 0.024),
+            _el("button", "閉じる", 0.3222, 0.875, 0.3556, 0.0625, state=close_state),
+            *extra,
+        ],
+        ts=ts,
+        size=(540, 960),
+    )
+
+
+def _wave70o_seed_prior_run(tmp_path: Path, name: str) -> tuple[Path, produce.ProduceState]:
+    d = tmp_path / name
+    prior = produce.ProduceState(
+        run_id=f"prior-{name}",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        scenario="初",
+        difficulty="legend",
+        plan="センス",
+        status="completed",
+        week=18,
+        total_weeks=18,
+    )
+    produce.save_run(d, prior)
+    return d, prior
+
+
+def test_wave70o_fresh_entry_dismisses_notices_overlay_and_replays_live_frame(tmp_path: Path, monkeypatch):
+    """Wave 70O: fresh `produce_play` (`not resume_campaign`) starting on a Home `お知らせ`
+    overlay dismisses `お知らせ` via anchored `閉じる` (`ProduceGuard.check_tap == 'allow'`)
+    and proceeds cleanly to Home (`プロデュース`), including Run #29 saved-frame replay."""
+    async def fake_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(produce, "SETTLE_MODERATE_S", 0.0)
+
+    # 1. Clean synthetic `お知らせ` modal (`danger.dangerous == False`) -> taps `閉じる` -> Home `プロデュース`.
+    d1, prior1 = _wave70o_seed_prior_run(tmp_path, "clean_notices")
+    v_notices = _wave70o_notices_view(1000.0)
+    g1 = produce.ProduceGuard()
+    assert g1.classify(v_notices).dangerous is False
+    close_btn1 = produce._entry_notices_close_button(v_notices, guard=g1)
+    assert close_btn1 is not None
+    assert g1.check_tap(v_notices, close_btn1.text, "dismiss お知らせ overlay", allow_cancel=True)["decision"] == "allow"
+
+    run1 = FakeProduceRun(
+        [v_notices, _wave70o_home_view(1001.0), _wave70o_home_view(1002.0)],
+        args={"dry_run": "0", "idol": prior1.idol, "max_steps": "1"},
+        data_dir=d1,
+    )
+    out1 = asyncio.run(produce.produce_play(run1))
+    assert "ambiguous entry" not in out1
+    assert [lbl for lbl, _, _ in run1.taps] == ["閉じる", "プロデュース"]
+    assert run1.taps[0][2] == pytest.approx(close_btn1.centre)
+
+    # 2. Live Run #29 saved-frame replay (`/tmp/run29_meta_paused1_scene.json`) in isolated `tmp_path`.
+    saved_scene = Path("/tmp/run29_meta_paused1_scene.json")
+    if saved_scene.is_file():
+        raw = json.loads(saved_scene.read_text())["payload"]
+        v_live = View.parse(raw)
+        g_live = produce.ProduceGuard()
+        close_live = produce._entry_notices_close_button(v_live, guard=g_live)
+        assert close_live is not None
+        assert close_live.text == "閉じる"
+        assert g_live.check_tap(
+            v_live,
+            close_live.text,
+            "dismiss お知らせ overlay on fresh produce entry",
+            allow_cancel=True,
+        )["decision"] == "allow"
+
+        d_live, prior_live = _wave70o_seed_prior_run(tmp_path, "live_run29_notices")
+        run_live = FakeProduceRun(
+            [v_live, _wave70o_home_view(v_live.ts + 1.0), _wave70o_home_view(v_live.ts + 2.0)],
+            args={"dry_run": "0", "idol": prior_live.idol, "max_steps": "1"},
+            data_dir=d_live,
+        )
+        out_live = asyncio.run(produce.produce_play(run_live))
+        assert "ambiguous entry" not in out_live
+        assert [lbl for lbl, _, _ in run_live.taps] == ["閉じる", "プロデュース"]
+        assert run_live.taps[0][2] == pytest.approx(close_live.centre)
+
+
+def test_wave70o_entry_notices_fail_closed_negatives(tmp_path: Path, monkeypatch):
+    """Wave 70O fail-closed negatives: `resume_campaign`, non-`お知らせ` modals, spend/jewel/AP/
+    retire/gacha-pull/confirm/in-produce cues, dimmed/primary `閉じる`, or persistent modal
+    MUST preserve fail-closed stops without unsafe taps."""
+    async def fake_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(produce, "SETTLE_MODERATE_S", 0.0)
+
+    g = produce.ProduceGuard()
+
+    # 1. `resume_campaign` set on `お知らせ` (clean or live gacha-banner) -> NEVER dismisses, 0 taps.
+    d_res, prior_res = _wave70o_seed_prior_run(tmp_path, "resume_on_notices")
+    run_res = FakeProduceRun(
+        [_wave70o_notices_view(2000.0)],
+        args={"dry_run": "0", "idol": prior_res.idol, "resume_campaign": prior_res.run_id, "max_steps": "3"},
+        data_dir=d_res,
+    )
+    out_res = asyncio.run(produce.produce_play(run_res))
+    assert out_res.startswith("stopped safely:"), out_res
+    assert run_res.taps == []
+
+    saved_scene = Path("/tmp/run29_meta_paused1_scene.json")
+    if saved_scene.is_file():
+        v_live = View.parse(json.loads(saved_scene.read_text())["payload"])
+        d_res_live, prior_res_live = _wave70o_seed_prior_run(tmp_path, "resume_on_live_notices")
+        run_res_live = FakeProduceRun(
+            [v_live],
+            args={"dry_run": "0", "idol": prior_res_live.idol, "resume_campaign": prior_res_live.run_id, "max_steps": "3"},
+            data_dir=d_res_live,
+        )
+        out_res_live = asyncio.run(produce.produce_play(run_res_live))
+        assert out_res_live == "stopped safely: expected an in-Produce map or reward"
+        assert run_res_live.taps == []
+
+    # 2. `お知らせ` with forbidden spend/jewel/AP/retire/gacha-pull/in-produce/resume cues -> fail closed.
+    bad_cases = (
+        ("jewel", _el("text", "ジュエルを消費します", 0.15, 0.40, 0.70, 0.04)),
+        ("purchase", _el("text", "パックを購入する", 0.15, 0.40, 0.70, 0.04)),
+        ("ap_refill", _el("text", "AP回復アイテム", 0.15, 0.40, 0.70, 0.04)),
+        ("gacha_pull", _el("button", "10回引く", 0.55, 0.65, 0.30, 0.06, state="primary")),
+        ("retire", _el("text", "プロデュースをリタイア", 0.15, 0.40, 0.70, 0.04)),
+        ("resume_modal", _el("text", "プロデュース再開", 0.15, 0.40, 0.70, 0.04)),
+        ("in_produce", _el("text", "行動を選択してください", 0.15, 0.40, 0.70, 0.04)),
+        ("confirm_btn", _el("button", "決定", 0.55, 0.875, 0.30, 0.06, state="primary")),
+    )
+    for tag, bad_el in bad_cases:
+        v_bad = _wave70o_notices_view(2100.0, bad_el)
+        assert produce._entry_notices_close_button(v_bad, guard=g) is None, tag
+        d_bad, prior_bad = _wave70o_seed_prior_run(tmp_path, f"bad_{tag}")
+        run_bad = FakeProduceRun(
+            [v_bad],
+            args={"dry_run": "0", "idol": prior_bad.idol, "max_steps": "3"},
+            data_dir=d_bad,
+        )
+        out_bad = asyncio.run(produce.produce_play(run_bad))
+        if tag in ("resume_modal", "in_produce"):
+            assert out_bad.startswith("stopped safely:"), (tag, out_bad)
+        else:
+            assert out_bad == "stopped safely: ambiguous entry, preserving the previous checkpoint", (tag, out_bad)
+        assert run_bad.taps == [], tag
+
+    # 3. Dimmed or primary `閉じる` -> fail closed.
+    for st_name in ("dim", "primary"):
+        v_state = _wave70o_notices_view(2200.0, close_state=st_name)
+        assert produce._entry_notices_close_button(v_state, guard=g) is None, st_name
+
+    # 4. Non-`お知らせ` modal (e.g. `確認` or `プロデュース再開`) -> preserves ambiguous-entry / reopen guard.
+    v_other_dlg = View(
+        [
+            _el("dialog", "確認", 0.10, 0.25, 0.80, 0.45),
+            _el("text", "本当に実行しますか？", 0.20, 0.40, 0.60, 0.04),
+            _el("button", "閉じる", 0.32, 0.62, 0.36, 0.06, state="secondary"),
+        ],
+        ts=2300.0,
+        size=(540, 960),
+    )
+    assert produce._entry_notices_close_button(v_other_dlg, guard=g) is None
+    d_other, prior_other = _wave70o_seed_prior_run(tmp_path, "other_dialog")
+    run_other = FakeProduceRun(
+        [v_other_dlg],
+        args={"dry_run": "0", "idol": prior_other.idol, "max_steps": "3"},
+        data_dir=d_other,
+    )
+    assert asyncio.run(produce.produce_play(run_other)) == "stopped safely: ambiguous entry, preserving the previous checkpoint"
+    assert run_other.taps == []
+
+    # 5. Persistent `お知らせ` that never clears after bounded attempts -> stops safely as ambiguous entry.
+    d_stuck, prior_stuck = _wave70o_seed_prior_run(tmp_path, "stuck_notices")
+    run_stuck = FakeProduceRun(
+        [_wave70o_notices_view(2400.0), _wave70o_notices_view(2401.0), _wave70o_notices_view(2402.0)],
+        args={"dry_run": "0", "idol": prior_stuck.idol, "max_steps": "3"},
+        data_dir=d_stuck,
+    )
+    assert asyncio.run(produce.produce_play(run_stuck)) == "stopped safely: ambiguous entry, preserving the previous checkpoint"
+    assert [lbl for lbl, _, _ in run_stuck.taps] == ["閉じる", "閉じる"]

@@ -16649,6 +16649,99 @@ def _landscape_mv_tap_to_start_el(
     return _find_tap_to_start_el(v)
 
 
+_ENTRY_NOTICES_DISMISS_MAX = 2
+_ENTRY_NOTICES_FORBIDDEN_CUES: tuple[str, ...] = (
+    # Spend / billing / jewel / AP / destructive / gacha-pull cues
+    "購入", "消費", "交換", "課金", "ジュエル", "有償", "無償",
+    "AP回復", "削除", "変換", "破棄", "リタイア", "あきらめる",
+    "引く", "1回引く", "10回引く", "提供割合", "ガシャ詳細",
+    "DMMポイント", "DMMPOINT", "特定商取引法", "特商法", "資金決済法",
+    "年齢確認", "決済", "短縮",
+    # In-produce / resume-campaign / battle cues
+    "プロデュース再開", "プロデュース中", "再開する",
+    "残りターン", "行動を選択", "中間試験", "最終試験",
+    "特別指導", "スキルカード", "Pポイント", "Pドリンク",
+    "おでかけ", "レッスン",
+)
+_ENTRY_NOTICES_FORBIDDEN_BUTTONS: tuple[str, ...] = (
+    "はい", "決定", "OK", "再開", "再開する", "あきらめる", "リタイア",
+    "購入", "購入する", "交換", "交換する", "引く", "1回引く", "10回引く",
+    "実行", "実行する",
+)
+
+
+def _entry_notices_close_button(v: View, *, guard: ProduceGuard) -> El | None:
+    """Return the anchored `閉じる` button on a verified Home `お知らせ` modal, or None.
+
+    Reuses `friends._find_notices_close_button` and fails closed on any non-gacha danger,
+    spend/billing/jewel/AP/destructive/gacha-pull/in-produce/resume-campaign cue, or
+    enabled confirm/action button inside the dialog.
+    """
+    from gk.agent import friends
+
+    close_btn = friends._find_notices_close_button(v)
+    if close_btn is None or _campaign_reopen(v):
+        return None
+    danger = guard.classify(v)
+    if danger.dangerous and not (set(danger.categories) <= {"gacha"}):
+        return None
+    for e in v.elements:
+        ct = _clean(e.text)
+        if not ct:
+            continue
+        upper = ct.upper()
+        if any(cue in ct or cue in upper for cue in _ENTRY_NOTICES_FORBIDDEN_CUES):
+            return None
+    for b in v.dialog_buttons():
+        if b.kind != "button" or b.state == "dim":
+            continue
+        lbl = _clean(b.text).lstrip(friends._CONFIRM_PREFIXES + "×✕Xx").upper()
+        if lbl in _ENTRY_NOTICES_FORBIDDEN_BUTTONS:
+            return None
+    return close_btn
+
+
+async def _dismiss_entry_notices_overlay(
+    r: Any,
+    guard: ProduceGuard,
+    first_view: View,
+    *,
+    state: ProduceState,
+    data_dir: Path,
+    max_attempts: int = _ENTRY_NOTICES_DISMISS_MAX,
+) -> View:
+    """Fail-closed dismissal of a Home `お知らせ` overlay on fresh (`not resume_campaign`) entry."""
+    from gk.agent.actions import Failed
+
+    v = first_view
+    for attempt in range(max_attempts):
+        close_btn = _entry_notices_close_button(v, guard=guard)
+        if close_btn is None:
+            return v
+        prev_ts = v.ts
+        await guarded_tap(
+            r,
+            guard,
+            v,
+            close_btn,
+            f"dismiss お知らせ overlay on fresh produce entry ({attempt + 1}/{max_attempts})",
+            dry_run=False,
+            state=state,
+            data_dir=data_dir,
+            allow_cancel=True,
+        )
+        _apply_post_tap_settle(r, SETTLE_MODERATE_S)
+        try:
+            v = await r.scene(
+                lambda s: s.ts > prev_ts and not _is_loading_or_transition_scene(s),
+                what="screen after dismissing お知らせ overlay",
+                timeout=WAIT_PRODUCE_SCREEN_TIMEOUT_S,
+            )
+        except (Failed, TimeoutError, StopAsyncIteration):
+            return v
+    return v
+
+
 def _is_post_final_landscape_mv_opening(
     v: View,
     r: Any,
@@ -19460,6 +19553,14 @@ async def produce_play(r: Run) -> str:
                     first_view = await day_reset.recover(r, data_dir, state, guard, None, first_view)
                 except (KeyError, TypeError, ValueError, OSError) as exc:
                     return f"stopped safely: return-to-title recovery ({exc})"
+            if _entry_notices_close_button(first_view, guard=guard) is not None:
+                first_view = await _dismiss_entry_notices_overlay(
+                    r,
+                    guard,
+                    first_view,
+                    state=state,
+                    data_dir=data_dir,
+                )
         opening = inspect_produce_screen(first_view, guard=guard).kind
         has_records = any(runs_dir(data_dir).glob("*.json"))
         if _campaign_reopen(first_view):
