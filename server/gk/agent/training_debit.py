@@ -586,18 +586,34 @@ def receipt_lines(view):
         if best_match is not None:
             end_j, target = best_match
             merged_box = first.box
-            if first.kind == "icon":
-                same_row_texts = [
-                    p for p in fragments[i+1:end_j+1]
-                    if p.kind == "text" and row_idx[id(p)] == row_idx[id(first)]
-                ]
+            leading_icon_glyph = (
+                first.kind == "text"
+                and len(norm(first.text)) == 1
+                and not target.startswith(norm(first.text))
+            )
+            if first.kind == "icon" or leading_icon_glyph:
+                text_parts = [p for p in fragments[i+1:end_j+1] if p.kind == "text"]
+                anchor_row = (
+                    row_idx[id(text_parts[0])]
+                    if (leading_icon_glyph and text_parts)
+                    else row_idx[id(first)]
+                )
+                same_row_texts = [p for p in text_parts if row_idx[id(p)] == anchor_row]
                 if same_row_texts:
                     ry0 = min(p.box[1] for p in same_row_texts)
                     ry1 = max(p.box[1] + p.box[3] for p in same_row_texts)
-                    rx0 = min(first.box[0], *(p.box[0] for p in same_row_texts))
-                    rx1 = max(first.box[0] + first.box[2], *(p.box[0] + p.box[2] for p in same_row_texts))
+                    rx0 = (
+                        min(p.box[0] for p in same_row_texts)
+                        if leading_icon_glyph
+                        else min(first.box[0], *(p.box[0] for p in same_row_texts))
+                    )
+                    rx1 = (
+                        max(p.box[0] + p.box[2] for p in same_row_texts)
+                        if leading_icon_glyph
+                        else max(first.box[0] + first.box[2], *(p.box[0] + p.box[2] for p in same_row_texts))
+                    )
                     merged_box = (rx0, ry0, rx1 - rx0, ry1 - ry0)
-                else:
+                elif first.kind == "icon":
                     merged_box = training.trim_tall_icon_box(first, normal_rows, typ_h)
             edits[id(first)] = [replace(first, kind="text", text=target, box=merged_box)]
             for part in fragments[i+1:end_j+1]:
@@ -924,9 +940,21 @@ def transition_wait(state, view):
     if (previous.get("kind") == "confirm_customize" and confirmed_visit(state)):
         return "await matching training completion after payment"
     if previous.get("kind") == "tap_customize_confirm" and state.tokubetsu_pending_confirm:
-        # A delayed menu or blank transition is not a confirmation. Keep only
+        # A delayed menu/picker or blank transition is not a confirmation. Keep only
         # the unspent choice, subject to the original time and balance checks.
-        if not view.elements or (not view.dialog and _only(view, "カスタマイズメニュー")):
+        proof = state.tokubetsu_pending_confirm
+        if (
+            proof[0] == "tap_customize_confirm"
+            and 0 <= view.ts - proof[1] <= 30
+            and state.p_points == proof[2]
+            and (
+                not view.elements
+                or (
+                    not view.dialog
+                    and (_only(view, "カスタマイズメニュー") or p.parse_consult_screen(view).is_custom_picker)
+                )
+            )
+        ):
             return "await training debit after selection"
     return None
 

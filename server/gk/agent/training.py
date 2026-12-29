@@ -862,6 +862,51 @@ def group_preview_rows(elements: list[El]) -> list[list[El]]:
     rows = [[elements[i] for i in row] for row in _rust.load().rust_group_preview_rows(elements)]
     if len(rows) <= 1:
         return rows
+    def _heavy_x_overlap(a: El, b: El) -> bool:
+        return (
+            min(a.box[0] + a.box[2], b.box[0] + b.box[2]) - max(a.box[0], b.box[0])
+            > 0.5 * min(a.box[2], b.box[2])
+        )
+
+    # Reassign tall fragments (> 1.6 * typ_h, e.g. an inline stat icon whose expanded OCR
+    # box overlaps the row above) to the closest vertically overlapping non-overlapping row.
+    typ_h = sorted(e.box[3] for e in elements)[(len(elements) - 1) // 2]
+    if typ_h > 0:
+        def _row_anchor_cy(row: list[El]) -> float:
+            normals = [e for e in row if e.box[3] <= 1.6 * typ_h] or row
+            ys = sorted(e.centre[1] for e in normals)
+            return ys[len(ys) // 2]
+
+        anchors = [_row_anchor_cy(r) for r in rows]
+        moves: list[tuple[int, int, El]] = []
+        for cur_ri, row in enumerate(rows):
+            if len(row) <= 1:
+                continue
+            for el in row:
+                if el.box[3] <= 1.6 * typ_h:
+                    continue
+                cur_dist = abs(el.centre[1] - anchors[cur_ri])
+                best_ri = cur_ri
+                best_dist = cur_dist
+                for cand_ri, cand_row in enumerate(rows):
+                    if cand_ri == cur_ri:
+                        continue
+                    dist = abs(el.centre[1] - anchors[cand_ri])
+                    if dist >= best_dist or dist > 0.5 * el.box[3]:
+                        continue
+                    if any(_heavy_x_overlap(el, peer) for peer in cand_row):
+                        continue
+                    best_ri = cand_ri
+                    best_dist = dist
+                if best_ri != cur_ri:
+                    moves.append((cur_ri, best_ri, el))
+        for cur_ri, best_ri, el in moves:
+            rows[cur_ri].remove(el)
+            rows[best_ri].append(el)
+            rows[best_ri].sort(key=lambda e: e.centre[0])
+        rows = [r for r in rows if r]
+        if len(rows) <= 1:
+            return rows
     # Horizontally split fragments on one baseline (e.g. `時、` + `今ゃる気+1` where PP-OCR's
     # right-hand box expands left over an inline stat icon) can overlap by 15%-50% of the
     # narrower box width; merge adjacent same-baseline rows unless they heavily overlap (> 50%).
@@ -873,12 +918,7 @@ def group_preview_rows(elements: list[El]) -> list[list[El]]:
         prev_h = sorted(e.box[3] for e in prev)[(len(prev) - 1) // 2]
         row_h = sorted(e.box[3] for e in row)[(len(row) - 1) // 2]
         same_baseline = abs(row_cy - prev_cy) <= 0.5 * max(prev_h, row_h)
-        heavy_x_overlap = any(
-            min(a.box[0] + a.box[2], b.box[0] + b.box[2]) - max(a.box[0], b.box[0])
-            > 0.5 * min(a.box[2], b.box[2])
-            for a in prev
-            for b in row
-        )
+        heavy_x_overlap = any(_heavy_x_overlap(a, b) for a in prev for b in row)
         if same_baseline and not heavy_x_overlap:
             prev.extend(row)
             prev.sort(key=lambda e: e.centre[0])

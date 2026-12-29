@@ -4697,3 +4697,273 @@ def test_run27_w17_inline_icon_glyph_between_wrapped_effect_fragments(monkeypatc
         assert not raw["allowed"], label
         assert raw["decision"] == "block", label
         assert raw["category"] == expected_cat, (label, raw)
+
+
+def test_run29_w9_tall_inline_icon_row_reassign_and_resume(monkeypatch, tmp_path):
+    """Wave 70P: Live Run #29 W9 `深呼吸+` (`好調+ Lv1`, 40P, 660->620) replay & fail-closed guards.
+
+    Root causes fixed:
+    1. When the inline stat icon (`日`, h=0.0469) exceeds `1.6 * typ_h` (`0.04672`),
+       `rust_group_preview_rows` attached it to row 0 (`[集中+3, 日]`) instead of row 1
+       (`cy=0.4698`), causing `receipt_lines()` to start its merge on `日` and inherit
+       `日`'s tall right-side box so `_preview_matches` and Rust `guard_check_training`
+       merged both effect lines into one row. `training.group_preview_rows()` now reassigns
+       tall fragments to their closest vertically overlapping non-overlapping row, and
+       `receipt_lines()` uses the real text row's box when a merge starts on a stripped
+       1-char inline icon glyph.
+    2. `training_debit.transition_wait()` now preserves `tokubetsu_pending_confirm` while
+       the delayed customize picker (`is_custom_picker`, even without `カスタマイズメニュー`)
+       remains visible within the original 30s/balance window before the modal opens.
+    """
+    import copy
+    import numpy as np
+    from test_produce import FakeProduceRun
+    from gk.agent import training
+    from gk.config import CONFIG
+    from gk.exam import _rust, customs
+
+    run_id = "20261229-220628-run29-w9-test"
+    entry = customs.master_customs()[customs.fold("深呼吸+")]
+
+    st_seed = p.ProduceState(
+        run_id=run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        dry_run=False,
+        week=9,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=24,
+        max_stamina=30,
+        p_points=660,
+        stats={"vo": 815, "da": 328, "vi": 713},
+        deck=["深呼吸+", "ハイタッチ+"],
+        items=[],
+        drinks=[],
+        campaign_origin=run_id,
+    )
+    step = next(
+        s for s in p._training_steps("深呼吸+", st_seed)
+        if s["option_label"] == "好調+" and s["cost"] == 40 and s["record"]["pick_counts"] == [0, 0, 1]
+    )
+
+    def _run29_modal(
+        ts: float,
+        *,
+        fee: str = "40",
+        after_p: str = "620",
+        tile_text: str = "深呼吸",
+        title_text: str = "深呼吸+",
+        inline_glyph: str | None = "日",
+        include_prompt: bool = True,
+        extra: list[p.El] | None = None,
+    ) -> p.View:
+        els = [
+            p.El("button", (0.0556, 0.025, 0.3963, 0.099), "-40", state="secondary"),
+            p.El("button", (0.037, 0.1417, 0.7667, 0.049), "カスタマイズ実行確認", state="secondary"),
+            p.El("text", (0.4444, 0.2771, 0.1093, 0.0302), "好調+"),
+            p.El("text", (0.4889, 0.3167, 0.0593, 0.025), fee),
+            p.El("button", (0.0741, 0.6604, 0.4852, 0.075), "660", state="secondary"),
+            p.El("button", (0.5593, 0.6604, 0.3667, 0.075), after_p, state="secondary"),
+            p.El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", state="secondary"),
+            p.El("button", (0.5222, 0.8771, 0.35, 0.0583), "実行する", state="primary"),
+            p.El("text", (0.4685, 0.0542, 0.1278, 0.025), "24/30"),
+            p.El("text", (0.413, 0.0948, 0.0241, 0.0125), "P"),
+            p.El("text", (0.5074, 0.0844, 0.1, 0.0302), "660"),
+            p.El("text", (0.0741, 0.3573, 0.1222, 0.0302), "実行後"),
+            p.El("text", (0.2833, 0.3979, 0.1648, 0.0365), title_text, badge=True),
+            p.El("text", (0.4167, 0.4271, 0.1315, 0.0292), "集中+3"),
+            p.El("text", (0.4222, 0.4562, 0.3148, 0.0271), "集中が3以上の場合、"),
+            p.El("text", (0.8056, 0.4542, 0.087, 0.0312), "好調"),
+            p.El("text", (0.2889, 0.4854, 0.1296, 0.025), "4ターン"),
+            p.El("text", (0.3574, 0.7708, 0.3148, 0.024), "次回以降表示しない"),
+            p.El("text", (0.1852, 0.8083, 0.6296, 0.026), "「メ二ュ>設定」からいつでも変更できます。"),
+            p.El("badge", (0.237, 0.45, 0.0204, 0.0115), ""),
+            p.El("tile", (0.0778, 0.4031, 0.2, 0.1125), tile_text, tile_class="card", ref={"kind": "card", "id": 73}),
+        ]
+        if include_prompt:
+            els.append(p.El("text", (0.0852, 0.2188, 0.8204, 0.0208), "Pポイントを消費して以下のカスタマイズを実行します"))
+        if inline_glyph is not None:
+            els.append(p.El("text", (0.7444, 0.4458, 0.0815, 0.0469), inline_glyph))
+        if extra:
+            els.extend(extra)
+        return p.View(els, ts)
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda *_a, **_kw: (True, False))
+    monkeypatch.setattr(p, "_rank_training", lambda *_a, **_kw: (step, 1987.88))
+
+    # 1. Exact Run #29 W9 scene reassigns tall `日` to row 1 and merges cleanly with normal box height.
+    v1 = _run29_modal(1798583481.0)
+    v2 = _run29_modal(1798583482.0)
+    cleaned = debit.receipt_lines(v1)
+    preview_els = [e for e in cleaned.elements if e.kind == "text" and 0.39 <= e.centre[1] <= 0.52]
+    assert [e.text for e in preview_els] == ["深呼吸+", "集中+3", "集中が3以上の場合、好調4ターン"]
+    assert preview_els[2].box[3] < 0.035  # real text row box, never `日`'s tall 0.0469 box
+    assert not any(e.text == "日" for e in cleaned.elements)
+
+    # 2. Full `produce_play(resume_campaign=...)` from paused Run #29 history (step 327 tap_customize_confirm
+    #    -> step 328 unresolved training dialog -> steps 329-331 fresh training receipt required) recovers
+    #    cleanly and executes the guarded `実行する` tap.
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    (tmp_path / "master").symlink_to(CONFIG.data / "master")
+
+    st_seed.history = [
+        {
+            "step": 322, "week": 9, "screen": "week_schedule", "p_points": 660, "dry_run": False,
+            "recommendation": {"kind": "special_guidance"},
+            "planned_tap": {"label": "特别指導", "point": [0.70, 0.84], "reason": "pre-exam shop value"},
+        },
+        {
+            "step": 324, "week": 9, "screen": "consult", "p_points": 660, "dry_run": False,
+            "recommendation": {"best": {
+                "kind": "select_custom_card", "target": "深呼吸+", "option": "好調+",
+                "cost": 40, "slot": [4, 6],
+            }},
+            "planned_tap": {"label": "深呼吸", "point": [0.40, 0.60]},
+            "training": {"budget": 660, "deck_size": 2},
+        },
+        {
+            "step": 325, "week": 9, "screen": "consult", "p_points": 660, "dry_run": False,
+            "recommendation": {"best": {
+                "kind": "tap_customize", "target": "深呼吸+", "option": "好調+",
+                "cost": 40, "slot": [4, 6],
+            }},
+            "planned_tap": {"label": "カスタマイズ", "point": [0.50, 0.85]},
+            "training": {"budget": 660, "deck_size": 2},
+        },
+        {
+            "step": 326, "week": 9, "screen": "consult", "p_points": 660, "dry_run": False,
+            "recommendation": {"best": {
+                "kind": "select_custom_option", "target": "深呼吸+", "option": "好調+",
+                "cost": 40, "variant": copy.deepcopy(step["record"]),
+            }},
+            "planned_tap": {"label": "好調+", "point": [0.50, 0.70]},
+            "training": {"budget": 660, "deck_size": 2},
+        },
+        {
+            "step": 327, "week": 9, "screen": "consult", "p_points": 660, "dry_run": False,
+            "recommendation": {"best": {
+                "kind": "tap_customize_confirm", "target": "深呼吸+", "option": "好調+",
+                "cost": 40, "variant": copy.deepcopy(step["record"]),
+            }},
+            "planned_tap": {"label": "実行する", "point": [0.69, 0.85]},
+            "training": {"budget": 660, "deck_size": 2},
+        },
+        {
+            "step": 328, "week": 9, "screen": "consult", "p_points": 660, "dry_run": False,
+            "recommendation": {"best": {"kind": "wait_training_grid", "reason": "unresolved training dialog"}},
+            "planned_tap": None,
+        },
+        {
+            "step": 329, "week": 9, "screen": "consult", "p_points": 660, "dry_run": False,
+            "recommendation": {"best": {"kind": "wait_training_grid", "reason": "fresh training receipt required"}},
+            "planned_tap": None,
+        },
+    ]
+    saved_row = st_seed.to_dict()
+    saved_row["status"] = "stopped"
+    saved_row["started_at"] = 1798580000.0
+    saved_row["updated_at"] = 1798583347.0
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved_row, ensure_ascii=False))
+
+    class _Run(FakeProduceRun):
+        tapped_at = 0.0
+
+        async def frame(self):
+            return frame
+
+    monkeypatch.setattr(p, "SETTLE_FAST_S", 0)
+    monkeypatch.setattr(p, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0)
+    run = _Run(
+        [v1, v2],
+        args={"dry_run": "0", "max_steps": "1", "deals": "16", "resume_campaign": run_id},
+        data_dir=tmp_path,
+    )
+    res = asyncio.run(p.produce_play(run))
+    assert len(run.taps) == 1, (res, run.steps)
+    assert run.taps[0][0] == "実行する"
+    assert abs(run.taps[0][2][0] - 0.6972) < 1e-3 and abs(run.taps[0][2][1] - 0.90625) < 1e-3
+
+    # 3. `transition_wait` preserves `tokubetsu_pending_confirm` on a delayed customize picker
+    #    (without `カスタマイズメニュー`) within 30s & matching balance, but fails closed on
+    #    stale proof, balance mismatch, or a generic `カスタマイズ確認` dialog.
+    st_tw = p.ProduceState.from_dict(saved_row)
+    st_tw.tokubetsu_pending_confirm = ("tap_customize_confirm", 1798583343.0, 660)
+    delayed_picker = p.View(
+        [
+            p.El("text", (0.05, 0.03, 0.20, 0.03), "特別指導"),
+            p.El("text", (0.50, 0.08, 0.10, 0.03), "660"),
+            p.El("tile", (0.08, 0.25, 0.19, 0.10), "深呼吸", tile_class="card", ref={"kind": "card", "id": 73}),
+            p.El("text", (0.30, 0.25, 0.20, 0.03), "深呼吸+"),
+            p.El("button", (0.10, 0.55, 0.55, 0.07), "パラメータ追加", state="secondary"),
+            p.El("text", (0.72, 0.57, 0.16, 0.03), "P 70"),
+            p.El("button", (0.10, 0.63, 0.55, 0.07), "好調+", state="primary"),
+            p.El("text", (0.72, 0.65, 0.16, 0.03), "P 40"),
+            p.El("button", (0.126, 0.875, 0.356, 0.062), "キャンセル", state="secondary"),
+            p.El("button", (0.518, 0.875, 0.356, 0.062), "実行する", state="primary"),
+        ],
+        1798583344.6,
+    )
+    assert p.parse_consult_screen(delayed_picker).is_custom_picker
+    assert debit.transition_wait(st_tw, delayed_picker) == "await training debit after selection"
+    assert debit.transition_wait(st_tw, p.View(delayed_picker.elements, 1798583380.0)) is None
+    st_tw.p_points = 620
+    assert debit.transition_wait(st_tw, delayed_picker) is None
+    st_tw.p_points = 660
+    dlg_view = p.View(
+        [*delayed_picker.elements, p.El("dialog", (0.1, 0.6, 0.8, 0.05), "カスタマイズ確認")],
+        1798583344.6,
+    )
+    assert debit.transition_wait(st_tw, dlg_view) is None
+
+    # 4. Fail-closed negative mutations on Run #29 modal: both `verify()` and Rust `guard_check_training` block.
+    st_neg = p.ProduceState.from_dict(saved_row)
+    st_neg.tokubetsu_target_card = "深呼吸+"
+    st_neg.tokubetsu_target_option = step["option_label"]
+    st_neg.tokubetsu_selected_slot = [4, 6]
+    st_neg.tokubetsu_pending_variant = step["record"]
+    st_neg.tokubetsu_pending_cost = step["cost"]
+    reason = "confirm verified training at 40P 深呼吸+ 好調+ 0,0,1"
+    quote_json = json.dumps(
+        dict(
+            name="深呼吸+",
+            card_id=entry["id"],
+            previous=[0, 0, 0],
+            option="好調+",
+            next=[0, 0, 1],
+            cost=40,
+            balance=660,
+            automatic_preview=False,
+        ),
+        ensure_ascii=False,
+    )
+    customs_path = str(CONFIG.data / "master" / "customs.json")
+    negatives = [
+        ("protected_prefix_zetsu", _run29_modal(1798583490.0, inline_glyph="絶"), "blind_confirm"),
+        ("real_jp_multi_char", _run29_modal(1798583490.0, inline_glyph="確認"), "blind_confirm"),
+        ("inline_digit_not_dropped", _run29_modal(1798583490.0, inline_glyph="3"), "blind_confirm"),
+        ("inline_currency_not_dropped", _run29_modal(1798583490.0, inline_glyph="P"), "blind_confirm"),
+        ("wrong_balance_math", _run29_modal(1798583490.0, after_p="610"), "blind_confirm"),
+        ("wrong_cost", _run29_modal(1798583490.0, fee="70"), "blind_confirm"),
+        ("wrong_card_tile", _run29_modal(1798583490.0, tile_text="ハイタッチ"), "blind_confirm"),
+        ("wrong_card_title", _run29_modal(1798583490.0, title_text="ハイタッチ+"), "blind_confirm"),
+        (
+            "jewel_cue",
+            _run29_modal(1798583490.0, extra=[p.El("text", (0.1, 0.25, 0.3, 0.025), "無償ジュエル")]),
+            "jewel_spend",
+        ),
+        ("missing_prompt", _run29_modal(1798583490.0, include_prompt=False), "blind_confirm"),
+    ]
+    for label, bad_view, expected_cat in negatives:
+        cleaned_bad = debit.receipt_lines(bad_view)
+        assert debit.verify(bad_view, st_neg, step, frame) is None, label
+        raw = _rust.load().guard_check_training(
+            cleaned_bad, "実行する", reason, customs_path, quote_json
+        )
+        assert not raw["allowed"], label
+        assert raw["decision"] == "block", label
+        assert raw["category"] == expected_cat, (label, raw)
