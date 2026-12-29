@@ -21629,3 +21629,191 @@ def test_wave65b_overflow_remaining_select_fail_closed_and_resume_select():
     assert rep["recommendation"]["deselect"] is False
     assert rep["recommendation"]["remaining_select"] == 1
     assert rep["planned_tap"]["overflow_row"] == 0
+
+
+def test_wave65f_support_ability_toast_waits_not_event_choice(tmp_path: Path):
+    """Wave 65F (Run #25 W10->W11 Steps 65-68): stacked support-ability trigger toasts
+    must classify as transient `in_produce_transition` (not `event_choice` 4-tick abort),
+    while real `event_choice` menus remain strictly `event_choice`."""
+    # 1. Exact Run #25 Step 68 stacked toast + Step 67 OCR-clipped toast with enclosed thumbnail.
+    step_68 = _view(
+        _el("button", "888 中間試験", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "アクティブスキルカード獲 得時、ダンス上昇+2", 0.037, 0.3417, 0.6315, 0.0938, state="secondary"),
+        _el("button", "アクティブスキルカード獲 得時、ダンス上昇+2", 0.037, 0.4437, 0.6296, 0.0938, state="secondary"),
+        _el("text", "集中効果のスキルカード得時、ダスが700以上の場合、", 0.2685, 0.5542, 0.6167, 0.0177),
+        _el("text", "+ダス上昇+20", 0.25, 0.574, 0.1944, 0.0177),
+        _el("text", "体力回復5", 0.25, 0.5927, 0.1426, 0.0177),
+        _el("text", "（プロデュース中3回）", 0.2889, 0.6135, 0.2241, 0.0177),
+        _el("button", "リーリヤ", 0.0556, 0.7083, 0.3926, 0.0333, state="dim"),
+        _el("text", "36/36", 0.4444, 0.0479, 0.1556, 0.0323),
+        _el("text", "200", 0.5093, 0.0833, 0.1, 0.0302),
+        _el("text", "……はい。これからも、", 0.1111, 0.7625, 0.3833, 0.0271),
+        _el("text", "よろしくお願いします……！", 0.1037, 0.7917, 0.4778, 0.0271),
+        ts=1798510266.95,
+    )
+    step_67_clipped = _view(
+        _el("button", "888 中間試験", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "アクティブスキルカード獲 得時、ダンス上昇+2", 0.037, 0.3417, 0.6444, 0.0938, state="secondary"),
+        _el("button", "アクティブスキ カード獲 得時、ダンス", 0.037, 0.4437, 0.6296, 0.0938, state="secondary"),
+        _el("button", "リーリヤ", 0.0556, 0.7083, 0.3926, 0.0333, state="dim"),
+        _el("text", "36/36", 0.4444, 0.0479, 0.1556, 0.0323),
+        _el("text", "200", 0.5093, 0.0833, 0.1, 0.0302),
+        El("tile", (0.0593, 0.4656, 0.0889, 0.05), "", tile_class="card"),
+        ts=1798510266.29,
+    )
+    for frame in (step_68, step_67_clipped):
+        ev = produce.parse_event_screen(frame)
+        assert ev.choices == []
+        rep = produce.scout_scene(frame)
+        assert rep["screen"] == "unknown"
+        assert rep["planned_tap"] is None
+        assert "in_produce_transition" in rep["screen_info"]["cues"]
+        assert rep["screen_info"]["summary"] == "transient support ability toast"
+
+    # 2. Dialogue with `早送り` alongside a support-ability toast still advances dialogue.
+    toast_with_ff = _view(
+        *step_68.elements,
+        _el("button", "早送り", 0.7889, 0.9187, 0.1741, 0.0375, state="primary"),
+        ts=1798510267.5,
+    )
+    rep_ff = produce.scout_scene(toast_with_ff)
+    assert rep_ff["screen"] == "event_choice"
+    assert rep_ff["parsed"]["choices"] == []
+    assert rep_ff["recommendation"]["action"] == "fast_forward"
+    assert rep_ff["planned_tap"]["label"] == "早送り"
+
+    # 3. Negative / fail-closed: real `event_choice` menu with selectable choices stays `event_choice`.
+    real_event = _view(
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "ダンス+20", 0.09, 0.45, 0.82, 0.08, state="secondary"),
+        _el("button", "体力回復+10", 0.09, 0.56, 0.82, 0.08, state="secondary"),
+        _el("text", "30/36", 0.4444, 0.0479, 0.1556, 0.0323),
+        ts=1798510270.0,
+    )
+    ev_real = produce.parse_event_screen(real_event)
+    assert len(ev_real.choices) == 2
+    assert produce.inspect_produce_screen(real_event).kind == "event_choice"
+
+    # 4. Negative / fail-closed: chevron on row never strips choices.
+    chevron_event = _view(
+        *step_68.elements,
+        _el("text", ">>", 0.72, 0.47, 0.05, 0.03),
+        ts=1798510271.0,
+    )
+    assert len(produce.parse_event_screen(chevron_event).choices) == 1
+    assert produce.inspect_produce_screen(chevron_event).kind == "event_choice"
+
+    # 5. End-to-end `produce_play` across 4 consecutive toast frames -> W11 `week_schedule` (no 4-tick abort).
+    w11_schedule = _view(
+        _el("button", "最終まで 7 週", 0.0444, 0.0187, 0.2222, 0.0917, state="secondary"),
+        _el("icon", "535", 0.2315, 0.4573, 0.1444, 0.1021),
+        _el("icon", "774", 0.42, 0.458, 0.145, 0.102),
+        _el("icon", "840", 0.6093, 0.4594, 0.1667, 0.1021),
+        _el("text", "36/36", 0.4444, 0.0375, 0.1574, 0.0333),
+        _el("text", "200", 0.5074, 0.0708, 0.1019, 0.0344),
+        _el("text", "行動を選択してください", 0.3444, 0.6656, 0.3111, 0.0208),
+        _el("text", "おでかけ", 0.313, 0.8292, 0.1463, 0.0281),
+        _el("text", "活動支給", 0.537, 0.8281, 0.1481, 0.0292),
+        ts=1798510280.0,
+    )
+    seq = [step_68, step_67_clipped, step_68, step_67_clipped, w11_schedule]
+    idx = {"n": 0}
+    steps_log: list[str] = []
+
+    class _FakeRun:
+        args = {
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【Agitato】",
+            "plan": "センス",
+            "dry_run": "1",
+            "max_steps": 5,
+            "deals": 4,
+        }
+        service = SimpleNamespace(cfg=SimpleNamespace(data=tmp_path))
+        proc = SimpleNamespace(id="test-wave65f")
+        cancelled = False
+        bus = SimpleNamespace(publish=lambda *a, **kw: None)
+
+        async def scene(self, **_kw):
+            v = seq[min(idx["n"], len(seq) - 1)]
+            idx["n"] += 1
+            return v
+
+        async def fresh_scene(self, **_kw):
+            return await self.scene()
+
+        async def step(self, msg, level="info"):
+            steps_log.append(msg)
+
+        async def tap(self, *_a, **_kw):
+            return None
+
+        async def sleep(self, _s):
+            return None
+
+    res = asyncio.run(produce.produce_play(_FakeRun()))
+    assert "stopped safely" not in str(res)
+    assert any("in-produce transition (4/54)" in m for m in steps_log)
+    assert any(("おでかけ" in m or "活動支給" in m) for m in steps_log)
+
+
+def test_wave65f_w11_full_stamina_activity_schedule_without_rest():
+    """Wave 65F (Run #25 W11 resume): at full stamina (36/36), Gakumas hides `休む` on W11
+    post-midterm `week_schedule`; `activity_schedule.plan` must proceed with `おでかけ`/`活動支給`,
+    while still waiting fail-closed when stamina is NOT full and `休む` is missing."""
+    st = produce.ProduceState(
+        run_id="wave65f-w11-full-hp",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=10,
+        stamina=36,
+        max_stamina=36,
+        p_points=200,
+        stats={"vo": 535, "da": 774, "vi": 840},
+        midterm_result={"midterm_score": 37178, "midterm_rank": 1},
+    )
+    w11_full = _view(
+        _el("button", "最終まで 7 週", 0.0444, 0.0187, 0.2222, 0.0917, state="secondary"),
+        _el("icon", "535", 0.2315, 0.4573, 0.1444, 0.1021),
+        _el("icon", "774", 0.42, 0.458, 0.145, 0.102),
+        _el("icon", "840", 0.6093, 0.4594, 0.1667, 0.1021),
+        _el("text", "36/36", 0.4444, 0.0375, 0.1574, 0.0333),
+        _el("text", "200", 0.5074, 0.0708, 0.1019, 0.0344),
+        _el("text", "行動を選択してください", 0.3444, 0.6656, 0.3111, 0.0208),
+        _el("text", "おでかけ", 0.313, 0.8292, 0.1463, 0.0281),
+        _el("text", "活動支給", 0.537, 0.8281, 0.1481, 0.0292),
+        ts=1798510280.0,
+    )
+    rep_full = produce.scout_scene(w11_full, st)
+    assert rep_full["screen"] == "week_schedule"
+    assert st.week == 11
+    assert rep_full["planned_tap"] is not None
+    assert rep_full["planned_tap"]["label"] in ("おでかけ", "活動支給")
+
+    # Non-full stamina (32/36) with rests_left() > 0 and missing `休む` must still fail closed.
+    st_low = produce.ProduceState(
+        run_id="wave65f-w11-low-hp",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        week=10,
+        stamina=32,
+        max_stamina=36,
+        p_points=200,
+        stats={"vo": 535, "da": 774, "vi": 840},
+        midterm_result={"midterm_score": 37178, "midterm_rank": 1},
+    )
+    w11_low = _view(
+        *[e if e.text != "36/36" else _el("text", "32/36", 0.4444, 0.0375, 0.1574, 0.0333) for e in w11_full.elements],
+        ts=1798510281.0,
+    )
+    rep_low = produce.scout_scene(w11_low, st_low)
+    assert rep_low["screen"] == "week_schedule"
+    assert rep_low["planned_tap"] is None
+    assert rep_low["recommendation"]["reason"] == "waiting for complete post-midterm menu"

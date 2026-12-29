@@ -56,7 +56,10 @@ def plan(state, ws, view, result, *, deals=32, **settings):
                "reason": "confirm previously chosen activity", "action": opt.to_pick_dict()}
     else:
         expected = {"outing", "allowance"}
-        if state.rests_left() > 0:
+        cur_hp = ws.stamina if ws.stamina is not None else state.stamina
+        max_hp = ws.max_stamina if ws.max_stamina is not None else state.max_stamina
+        full_stamina = cur_hp is not None and max_hp is not None and cur_hp >= max_hp
+        if state.rests_left() > 0 and not full_stamina:
             expected.add("rest")
         if not expected <= tiles.keys() or not active:
             return wait("waiting for complete post-midterm menu")

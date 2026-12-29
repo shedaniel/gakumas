@@ -2867,14 +2867,29 @@ def inspect_produce_screen(
         and v.dialog is None
     ):
         joined = "".join(_clean(e.text) for e in v.elements if _clean(e.text))
+        ev_screen = parse_event_screen(v)
         if (
-            "選択肢" not in joined
-            and not _EVENT_SIGNED_DELTA_RE.search(joined)
-            and not parse_event_screen(v).choices
+            not ev_screen.choices
+            and ev_screen.skip_el is None
+            and ev_screen.fast_forward_el is None
+            and ev_screen.advance_el is None
+            and "選択肢" not in joined
         ):
-            kind = "unknown"
-            cues = ("in_produce_transition",)
-            summary = "transient dimmed dialogue speaker"
+            if not _EVENT_SIGNED_DELTA_RE.search(joined):
+                kind = "unknown"
+                cues = ("in_produce_transition",)
+                summary = "transient dimmed dialogue speaker"
+            elif (
+                not any(e.state == "primary" for e in v.all("button"))
+                and any(
+                    _is_support_ability_toast_text(_clean(e.text))
+                    for e in v.elements
+                    if e.kind in ("button", "text")
+                )
+            ):
+                kind = "unknown"
+                cues = ("in_produce_transition",)
+                summary = "transient support ability toast"
     if (
         not danger.dangerous
         and kind == "event_choice"
@@ -4176,20 +4191,35 @@ def parse_consult_screen(
 
 _EVENT_SIGNED_DELTA_RE = re.compile(r"[+＋\-－]\s*\d+")
 _EVENT_CHEVRON_TOKENS: frozenset[str] = frozenset({">>", ">", "»", "》"})
+_SUPPORT_ABILITY_TRIGGER_RE = re.compile(
+    r"(?:獲得|得|終了|選択|クリア|チェンジ|強化|削除|交換)時[、,]"
+)
+_SUPPORT_PASSIVE_TOAST_EFFECTS: tuple[str, ...] = (
+    "上昇",
+    "回復",
+    "Pポイント",
+    "スキルカード",
+    "Pドリンク",
+    "ボーカル",
+    "ダンス",
+    "ビジュアル",
+    "体力",
+    "パラメータ",
+)
 
 
-def _is_lone_dimmed_speaker_choice(v: View, choices: Sequence[El]) -> bool:
-    """True when `parse_event_choices` emitted only a single dimmed speaker nameplate pill.
-
-    During post-popup / pre-picker transitions (e.g. W2 `授業` after dismissing `眠気` while
-    `チェンジ` fades in over `あさり先生`'s dialogue box), a dimmed speaker nameplate merged with
-    the dialogue box frame can exceed Rust `is_speaker_zone`'s width/height cap (`w < 0.55` or
-    `h <= 0.045`). Genuine Gakumas event choice menus always have 2–3 choices, so a lone dim
-    non-effect button in the lower-left speaker zone is never an actionable choice.
-    """
-    if len(choices) != 1:
+def _is_support_ability_toast_text(text: str) -> bool:
+    """True when cleaned text describes a passive support/P-item trigger toast."""
+    if not text or not _SUPPORT_ABILITY_TRIGGER_RE.search(text):
         return False
-    c = choices[0]
+    return (
+        any(eff in text for eff in _SUPPORT_PASSIVE_TOAST_EFFECTS)
+        or _EVENT_SIGNED_DELTA_RE.search(text) is not None
+    )
+
+
+def _is_dimmed_speaker_choice(v: View, c: El) -> bool:
+    """True when `c` is a dimmed lower-left dialogue speaker nameplate pill."""
     if c.kind != "button" or c.state != "dim":
         return False
     if c.box[0] >= 0.25 or not (0.64 <= c.centre[1] <= 0.80):
@@ -4209,6 +4239,51 @@ def _is_lone_dimmed_speaker_choice(v: View, choices: Sequence[El]) -> bool:
     return True
 
 
+def _is_support_ability_toast_choices(v: View, choices: Sequence[El]) -> bool:
+    """True when `parse_event_choices` emitted only non-interactive support-ability toast banners
+    (optionally alongside a dimmed lower-left speaker nameplate pill).
+
+    When stacked support-card / P-item trigger toasts (e.g. `アクティブスキルカード獲得時、
+    ダンス上昇+2`) appear over post-activity dialogue, the lower banner sits inside Rust
+    `parse_event_choices`'s y-band as a `secondary` button. Strictly fail-closed: requires no
+    dialog, no `選択肢` prompt, no `primary` button, no chevron tokens on any choice row, at
+    least one `secondary` passive-trigger toast banner, and every other choice (if any) to be
+    a dimmed speaker nameplate.
+    """
+    if not choices or v.dialog is not None:
+        return False
+    if any(e.state == "primary" and e.centre[1] < 0.88 for e in v.all("button")):
+        return False
+    if any("選択肢" in _clean(e.text) for e in v.elements):
+        return False
+    toast_count = 0
+    for c in choices:
+        if c.kind == "button" and c.state == "secondary" and _is_support_ability_toast_text(_clean(c.text)):
+            if any(
+                _clean(e.text) in _EVENT_CHEVRON_TOKENS and abs(e.centre[1] - c.centre[1]) < 0.04
+                for e in v.elements
+            ):
+                return False
+            toast_count += 1
+        elif _is_dimmed_speaker_choice(v, c):
+            continue
+        else:
+            return False
+    return toast_count > 0
+
+
+def _is_lone_dimmed_speaker_choice(v: View, choices: Sequence[El]) -> bool:
+    """True when `parse_event_choices` emitted only a single dimmed speaker nameplate pill.
+
+    During post-popup / pre-picker transitions (e.g. W2 `授業` after dismissing `眠気` while
+    `チェンジ` fades in over `あさり先生`'s dialogue box), a dimmed speaker nameplate merged with
+    the dialogue box frame can exceed Rust `is_speaker_zone`'s width/height cap (`w < 0.55` or
+    `h <= 0.045`). Genuine Gakumas event choice menus always have 2–3 choices, so a lone dim
+    non-effect button in the lower-left speaker zone is never an actionable choice.
+    """
+    return len(choices) == 1 and _is_dimmed_speaker_choice(v, choices[0])
+
+
 def parse_event_screen(scene: Any) -> EventScreen:
     """Parse produce dialogue / event options via Rust `gk-produce::screen::parse_event_choices`."""
     v = _as_view(scene)
@@ -4222,7 +4297,7 @@ def parse_event_screen(scene: Any) -> EventScreen:
             el = replace(el, state="dim")
         choices.append(el)
     selected_choice = _el_from_target(v, raw.get("selected_choice"))
-    if _is_lone_dimmed_speaker_choice(v, choices):
+    if _is_lone_dimmed_speaker_choice(v, choices) or _is_support_ability_toast_choices(v, choices):
         choices = []
         selected_choice = None
     tooltips = {int(k): str(val) for k, val in (raw.get("choice_tooltips") or {}).items()}
@@ -5931,9 +6006,6 @@ def _picker_eval_state_cfg(
     return cfg
 
 
-_SUPPORT_PASSIVE_TOAST_EFFECTS = ("上昇", "回復", "Pポイント", "スキルカード")
-
-
 def _is_support_passive_toast(v: View) -> bool:
     """True when a transient support-card passive trigger toast is shown with no actionable picker UI."""
     if v.dialog:
@@ -5943,9 +6015,9 @@ def _is_support_passive_toast(v: View) -> bool:
     if any(e.tile_class == "card" for e in v.all("tile")):
         return False
     return any(
-        "時、" in t and any(eff in t for eff in _SUPPORT_PASSIVE_TOAST_EFFECTS)
+        _is_support_ability_toast_text(_clean(e.text))
         for e in v.elements
-        if e.kind in ("button", "text") and (t := _clean(e.text))
+        if e.kind in ("button", "text")
     )
 
 
@@ -19883,11 +19955,11 @@ async def produce_play(r: Run) -> str:
                         and any(c in _SUPPLY_GIFT_CUES for c in ((report.get("screen_info") or {}).get("cues") or ()))
                     )
                     passive_toast_wait = (
-                        screen == "popup_reward"
-                        and rec_action == "wait_reward_transition"
+                        rec_action == "wait_reward_transition"
                         and rec.get("reason") in (
                             "passive P-item trigger toast",
                             "end-of-lesson support stat-up banner",
+                            "support passive trigger toast",
                         )
                     )
                     is_wait_no_tap = activity_wait or settling or supply_entry_wait
