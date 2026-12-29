@@ -24656,3 +24656,99 @@ def test_wave70d_confirm_upgrade_reconciles_missing_card_and_scouting_preserves_
     assert produce._reconcile_confirmed_upgrade(st, "謎のカード名") is False
     assert st.deck == deck_after
     assert st.consult_upgrade_count == 1
+
+
+def test_wave70f_pitem_popup_with_schedule_keyword_name_classifies_and_dismisses():
+    """Wave 70F (Live Run #28 W8 step 192): a P-item acquisition reveal whose canonical name
+    contains a schedule keyword (`お嬢様おでかけセット` containing `おでかけ`) must classify as
+    `popup_reward` (`pitem_popup`), record the P-item, and plan a guarded anchored dismiss tap
+    instead of misclassifying as `week_schedule` and looping on `wait_schedule_ocr`.
+    """
+    v = _view(
+        _el("button", "中間まで 2週", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "お嬢様おでかけセット", 0.1056, 0.6594, 0.7889, 0.0448, state="primary"),
+        _el("text", "29/30", 0.4463, 0.0479, 0.1537, 0.0312),
+        _el("text", "400", 0.5093, 0.0833, 0.1019, 0.0302),
+        _el("text", "集中効果のスキルカード獲得時、ボーカルが", 0.1796, 0.7125, 0.687, 0.0271),
+        _el("text", "900以上の場合、", 0.1167, 0.7417, 0.2537, 0.025),
+        _el("text", "Pポイント+20", 0.1407, 0.7688, 0.2685, 0.025),
+        _el("text", "↓ボーカル上昇+20", 0.1407, 0.7969, 0.3185, 0.0271),
+        _el("text", "(プロデュース中3回)", 0.1944, 0.8271, 0.3315, 0.024),
+        ts=1798572090.35,
+    )
+    info = produce.inspect_produce_screen(v)
+    assert info.kind == "popup_reward"
+    assert info.cues == ("pitem_popup",)
+    assert info.acquired_item == "お嬢様おでかけセット"
+
+    st = produce.ProduceState(
+        run_id="wave70f-pitem-odekake",
+        week=8,
+        plan="センス",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        stamina=29,
+        max_stamina=30,
+        p_points=400,
+        items=["メイクアップミラー"],
+    )
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, state=st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["parsed"] == {"item": "お嬢様おでかけセット"}
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "cues": ["pitem_popup"],
+        "item": "お嬢様おでかけセット",
+    }
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == "お嬢様おでかけセット"
+    assert tap["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+    assert produce._anchored_tap(v, tap) is True
+    assert guard.check_tap(v, tap["label"], tuple(tap["point"]))["decision"] == "allow"
+    assert "お嬢様おでかけセット" in st.items
+
+
+def test_wave70f_shadowed_week_schedule_pitem_popup_fail_closed_negatives():
+    """Wave 70F fail-closed negatives: genuine merged `week_schedule` OCR boxes and ambiguous
+    frames with real schedule buttons/prompts or missing description must NEVER reclassify as
+    `popup_reward`.
+    """
+    # 1. Genuine merged `week_schedule` OCR box stays `week_schedule` -> `wait_schedule_ocr`.
+    v_merged = _view(
+        _el("button", "中間まで 2週", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("text", "29/30", 0.4463, 0.0479, 0.1537, 0.0312),
+        _el("text", "400", 0.5093, 0.0833, 0.1019, 0.0302),
+        _el("button", "おでかけ 相談", 0.1056, 0.8292, 0.7889, 0.0448, state="primary"),
+        ts=100.0,
+    )
+    assert produce.inspect_produce_screen(v_merged).kind == "week_schedule"
+    st = produce.ProduceState(run_id="wave70f-neg", week=8, plan="センス")
+    rep_merged = produce.scout_scene(v_merged, state=st)
+    assert rep_merged["screen"] == "week_schedule"
+    assert rep_merged["recommendation"]["action"] == "wait_schedule_ocr"
+    assert rep_merged["planned_tap"] is None
+
+    base_hud = [
+        _el("button", "中間まで 2週", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "お嬢様おでかけセット", 0.1056, 0.6594, 0.7889, 0.0448, state="primary"),
+        _el("text", "29/30", 0.4463, 0.0479, 0.1537, 0.0312),
+    ]
+    desc = _el("text", "集中効果のスキルカード獲得時、ボーカルが", 0.1796, 0.7125, 0.687, 0.0271)
+
+    # 2. Another lower-half button (`相談`) disqualifies reclassification.
+    v_extra_btn = _view(*base_hud, desc, _el("button", "相談", 0.4593, 0.8292, 0.0833, 0.0281, state="secondary"))
+    assert produce.inspect_produce_screen(v_extra_btn).kind == "week_schedule"
+
+    # 3. Missing description text below the banner disqualifies reclassification.
+    v_no_desc = _view(*base_hud)
+    assert produce.inspect_produce_screen(v_no_desc).kind == "week_schedule"
+
+    # 4. Schedule prompt text (`行動を選択`) disqualifies reclassification.
+    v_prompt = _view(*base_hud, desc, _el("text", "行動を選択", 0.35, 0.50, 0.30, 0.03))
+    assert produce.inspect_produce_screen(v_prompt).kind == "week_schedule"
+
+    # 5. Bottom picker confirm button (`受け取る`) disqualifies reclassification as `popup_reward`.
+    v_picker = _view(*base_hud, desc, _el("button", "受け取る", 0.35, 0.86, 0.30, 0.06, state="primary"))
+    assert produce.inspect_produce_screen(v_picker).kind != "popup_reward"

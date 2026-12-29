@@ -2972,6 +2972,93 @@ def _is_acquire_confirm_text(text: str) -> bool:
     return any(w in ct for w in ("受け取る", "獲得する", "獲得"))
 
 
+_PITEM_REVEAL_BOTTOM_ACTION_TOKENS = (
+    "キャンセル", "チェンジ", "強化", "削除", "獲得", "受け取", "カスタマイズ", "終了",
+)
+_PITEM_REVEAL_SCHEDULE_DISQUALIFIERS = ("行動を選択", "おすすめ", "早送り")
+_STANDALONE_SCHEDULE_TILE_LABELS = frozenset(
+    ("おでかけ", "お出かけ", "相談", "授業", "休む", "特別指導", "活動支給", "中間試験", "最終試験")
+)
+
+
+def _find_pitem_reveal_banners(v: View) -> list[tuple[El, str]]:
+    """Return `(element, canonical_item_name)` for wide mid-lower primary P-item reveal banners."""
+    hits: list[tuple[El, str]] = []
+    for e in v.elements:
+        if (
+            e.kind == "button"
+            and e.state == "primary"
+            and 0.50 <= e.centre[1] <= 0.80
+            and e.box[2] >= 0.40
+        ):
+            item = resolve.rules_canonical("item", _clean(e.text))
+            if item:
+                hits.append((e, item))
+    return hits
+
+
+def _has_bottom_picker_action_button(v: View) -> bool:
+    """True when a bottom picker/confirm action button (`y >= 0.78`) is present."""
+    return any(
+        e.kind == "button"
+        and e.centre[1] >= 0.78
+        and any(tok in _clean(e.text) for tok in _PITEM_REVEAL_BOTTOM_ACTION_TOKENS)
+        for e in v.elements
+    )
+
+
+def _is_shadowed_week_schedule_pitem_popup(v: View) -> str | None:
+    """Return canonical P-item name when a P-item reveal popup was shadowed as `week_schedule`.
+
+    A P-item whose canonical name contains a schedule keyword (e.g. `お嬢様おでかけセット`
+    containing `おでかけ`) causes Rust `inspect_produce_screen` to treat its wide primary banner
+    as a `week_schedule` tile, suppressing `pitem_popup` detection. Strictly fail-closed:
+    requires a unique wide mid-lower primary canonical P-item banner, description text below the
+    banner, zero tiles, zero bottom picker/confirm buttons, zero schedule prompts, and zero other
+    buttons or standalone/merged schedule-option text in the lower half (`y >= 0.55`).
+    """
+    if v.dialog is not None or any(e.kind == "tile" for e in v.elements):
+        return None
+    if _has_bottom_picker_action_button(v):
+        return None
+    banners = _find_pitem_reveal_banners(v)
+    if len(banners) != 1:
+        return None
+    banner_el, pitem_name = banners[0]
+    if any(
+        tok in _clean(e.text)
+        for e in v.elements
+        for tok in _PITEM_REVEAL_SCHEDULE_DISQUALIFIERS
+    ):
+        return None
+    if any(
+        e is not banner_el and e.kind == "button" and e.centre[1] >= 0.55
+        for e in v.elements
+    ):
+        return None
+    bx, by, bw, bh = banner_el.box
+    banner_bottom = by + bh
+    has_description_below = any(
+        e is not banner_el
+        and e.kind == "text"
+        and len(_clean(e.text)) >= 4
+        and banner_bottom - 0.01 <= e.centre[1] <= 0.92
+        and e.box[0] >= bx - 0.05
+        and e.box[0] + e.box[2] <= bx + bw + 0.05
+        for e in v.elements
+    )
+    if not has_description_below:
+        return None
+    if any(
+        e is not banner_el
+        and e.centre[1] >= 0.55
+        and (_clean(e.text) in _STANDALONE_SCHEDULE_TILE_LABELS or _is_merged_schedule_text(e.text))
+        for e in v.elements
+    ):
+        return None
+    return pitem_name
+
+
 def inspect_produce_screen(
     scene: Any,
     *,
@@ -3092,18 +3179,19 @@ def inspect_produce_screen(
     modal_title = raw.get("modal_title")
     if (
         not danger.dangerous
+        and kind == "week_schedule"
+        and (shadowed_pitem := _is_shadowed_week_schedule_pitem_popup(v)) is not None
+    ):
+        kind = "popup_reward"
+        cues = ("pitem_popup",)
+        summary = "reward popup (pitem_popup)"
+        acquired_item = shadowed_pitem
+    elif (
+        not danger.dangerous
         and kind == "card_pick"
         and cues == ("スキルカードチェンジ",)
         and v.dialog is None
-        and not any(
-            e.kind == "button"
-            and e.centre[1] >= 0.78
-            and any(
-                tok in _clean(e.text)
-                for tok in ("キャンセル", "チェンジ", "強化", "削除", "獲得", "受け取", "カスタマイズ", "終了")
-            )
-            for e in v.elements
-        )
+        and not _has_bottom_picker_action_button(v)
         and not any(
             "スキルカードチェンジ" in _clean(e.text) and "スキルカードチェンジ時" not in _clean(e.text)
             for e in v.elements
@@ -3111,15 +3199,7 @@ def inspect_produce_screen(
     ):
         tiles = [e for e in v.elements if e.kind == "tile"]
         if not tiles:
-            pitem_hits = [
-                item
-                for e in v.elements
-                if e.kind == "button"
-                and e.state == "primary"
-                and 0.50 <= e.centre[1] <= 0.80
-                and e.box[2] >= 0.40
-                and (item := resolve.rules_canonical("item", _clean(e.text)))
-            ]
+            pitem_hits = [item for _, item in _find_pitem_reveal_banners(v)]
             if len(pitem_hits) == 1:
                 kind = "popup_reward"
                 cues = ("pitem_popup",)
