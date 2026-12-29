@@ -31,6 +31,17 @@ def like(text: str, word: str) -> bool:
     return bool(t) and (w in t or SequenceMatcher(None, t, w).ratio() >= 0.7)
 
 
+def _parse_fill(raw: object) -> tuple[int, int, int] | None:
+    if isinstance(raw, (list, tuple)) and len(raw) == 3:
+        try:
+            r, g, b = (int(v) for v in raw)
+        except (TypeError, ValueError):
+            return None
+        if 0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255:
+            return (r, g, b)
+    return None
+
+
 @dataclass
 class El:
     kind: str
@@ -41,6 +52,7 @@ class El:
     tile_class: str = ""
     score: float | None = None
     ref: dict | None = None
+    fill: tuple[int, int, int] | None = None
 
     @classmethod
     def from_xyxy(cls, kind: str, x0: float, y0: float, x1: float, y1: float, text: str = "", state: str = "") -> El:
@@ -92,6 +104,7 @@ class View:
                 str(e.get("class") or (e.get("ref") or {}).get("kind") or ""),
                 float(e["score"]) if e.get("score") is not None else None,
                 dict(e["ref"]) if isinstance(e.get("ref"), dict) else None,
+                _parse_fill(e.get("fill")),
             )
             for e in scene.get("elements", [])
         ]

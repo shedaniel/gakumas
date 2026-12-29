@@ -4678,6 +4678,11 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
     v = _as_view(scene)
     raw = _rust.load().parse_result_screen(v)
     done_el = _select_safe_result_done_el(v, _el_from_target(v, raw.get("done_el")))
+    if done_el is None:
+        from gk.agent import memory_finish
+
+        if memory_finish.is_memory_generate_screen(v):
+            done_el = memory_finish._find_generate_control(v)
     return {
         "rank": raw.get("rank"),
         "score": int(raw["score"]) if raw.get("score") is not None else None,
@@ -7957,8 +7962,17 @@ def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
                     and sum(row.index == tap["overflow_row"] and _clean(row.drink_name) == label and list(row.point) == point
                             for row in dp.overflow_rows) == 1)
     for e in v.elements:
-        if e.state == "dim" or not e.text or _clean(e.text) != label:
+        if not e.text or _clean(e.text) != label:
             continue
+        if e.state == "disabled":
+            continue
+        if e.state == "dim":
+            if not _is_result_generate_label(label):
+                continue
+            from gk.agent import memory_finish
+
+            if not memory_finish.is_active_generate_control(e):
+                continue
         # A real generated-memory button can have an interior alternate target.
         if _is_result_generate_label(label):
             x, y, w, h = e.box

@@ -2124,3 +2124,184 @@ def test_event_pt_ticket_milestone_guards_fail_closed(monkeypatch):
         assert fail_run.taps == []
 
 
+def test_wave67o_memory_generate_vivid_green_dim_button_and_fail_closed_guards(monkeypatch):
+    """Wave 67O (Run #26): recognize the active circular mint-green `生成` button tagged `state='dim'`
+    by vision (`fill=[44, 192, 136]`) on `MEMORY` while keeping disabled gray / unsafe screens fail-closed."""
+    from gk.agent import produce, produce_guard
+
+    inline_payload = {
+        "ms": 283,
+        "size": [540, 960],
+        "misses": 3,
+        "elements": [
+            {
+                "kind": "button",
+                "box": [0.387, 0.699, 0.2259, 0.1281],
+                "text": "生成",
+                "score": 0.999,
+                "fill": [44, 192, 136],
+                "state": "dim",
+            },
+            {
+                "kind": "text",
+                "box": [0.4463, 0.1375, 0.1074, 0.0177],
+                "text": "MEMORY",
+                "score": 0.998,
+            },
+            {
+                "kind": "text",
+                "box": [0.3352, 0.4802, 0.3259, 0.049],
+                "text": "テストアイドル",
+                "score": 0.945,
+            },
+        ],
+        "ts": 1798540679.9945648,
+    }
+
+    payloads = [("inline", inline_payload)]
+    saved_path = Path("/tmp/run26_meta_paused12_scene.json")
+    if saved_path.is_file():
+        saved_raw = json.loads(saved_path.read_text(encoding="utf-8"))
+        payloads.append(("saved_run26", saved_raw.get("payload", saved_raw)))
+
+    for name, payload in payloads:
+        v = View.parse(payload)
+        assert v.elements[0].fill == (44, 192, 136), name
+        assert memory_finish.is_memory_generate_screen(v) is True, name
+        gen_el = memory_finish._find_generate_control(v)
+        assert gen_el is not None and gen_el.text == "生成", name
+        assert tuple(round(c, 5) for c in gen_el.centre) == (0.49995, 0.76305), name
+        assert produce_guard.classify_danger(v).dangerous is False, name
+        audit = produce_guard.ProduceGuard().check_tap(v, gen_el.text, "generate produce memory")
+        assert audit["decision"] == "allow", name
+        parsed = produce.parse_result_screen(v)
+        assert parsed["done_el"] == gen_el, name
+        primary_pt, retry_pt = produce._memory_generate_tap_points(gen_el)
+        assert produce._anchored_tap(
+            v,
+            {"label": gen_el.text, "point": list(primary_pt), "retry_point": list(retry_pt)},
+        ) is True, name
+
+    # End-to-end `run_auto_memory` taps `生成` on the green `dim` MEMORY screen (no stall).
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    green_gen_v = View.parse(inline_payload)
+    post_detail_v = _view(
+        _el("text", "プロデュース履歴", 0.12, 0.14, 0.40, 0.03),
+        _el("text", "アビリティ", 0.12, 0.42, 0.30, 0.03),
+        _el("button", "次へ", 0.56, 0.90, 0.34, 0.06, state="primary"),
+        ts=1798540685.0,
+    )
+    post_complete_v = _view(
+        _el("text", "獲得アイテム", 0.25, 0.18, 0.50, 0.04),
+        _el("button", "完了", 0.33, 0.88, 0.34, 0.06, state="primary"),
+        ts=1798540690.0,
+    )
+    home_v = _view(
+        _el("button", "プロデュース", 0.62, 0.82, 0.34, 0.08, state="primary"),
+        _el("text", "ホーム", 0.08, 0.94, 0.12, 0.03),
+        ts=1798540695.0,
+    )
+
+    class _ReplayRun:
+        def __init__(self, views):
+            self.views = views
+            self.idx = 0
+            self.taps = []
+            self.steps = []
+            self.tapped_at = 0.0
+
+        async def scene(self, what: str = "", **kw):
+            v = self.views[min(self.idx, len(self.views) - 1)]
+            self.idx += 1
+            return v
+
+        async def step(self, msg: str):
+            self.steps.append(msg)
+
+        async def tap(self, target, why: str = "", **kw):
+            self.taps.append((target, why, kw))
+
+        async def home(self):
+            return home_v
+
+    run = _ReplayRun([green_gen_v, post_detail_v, post_complete_v, home_v])
+    res = asyncio.run(memory_finish.run_auto_memory(run, mode="finish"))
+    assert "finished produce-memory" in res["summary"]
+    assert any(why == "generate produce memory" for _, why, _ in run.taps)
+
+    # Negative fail-closed cases:
+    # 1. Dialog present.
+    with_dialog = View.parse({
+        **inline_payload,
+        "elements": [
+            *inline_payload["elements"],
+            {"kind": "dialog", "box": [0.05, 0.30, 0.90, 0.50], "text": "確認"},
+        ],
+    })
+    assert memory_finish.is_memory_generate_screen(with_dialog) is False
+
+    # 2. Jewel / shop / billing / destructive cues.
+    for bad_cue in ("ジュエル50消費", "ショップ", "購入", "¥480", "メモリー変換"):
+        unsafe = View.parse({
+            **inline_payload,
+            "elements": [
+                *inline_payload["elements"],
+                {"kind": "text", "box": [0.10, 0.30, 0.80, 0.04], "text": bad_cue},
+            ],
+        })
+        assert memory_finish.is_memory_generate_screen(unsafe) is False, bad_cue
+
+    # 3. Disabled gray / desaturated / dark / dimmed-orange / missing-fill / state='disabled' buttons.
+    for bad_state, bad_fill in (
+        ("dim", [150, 150, 150]),
+        ("dim", [130, 150, 140]),
+        ("dim", [190, 190, 190]),
+        ("dim", [20, 90, 60]),
+        ("dim", [180, 110, 40]),
+        ("dim", None),
+        ("disabled", [44, 192, 136]),
+    ):
+        el_dict = {
+            "kind": "button",
+            "box": [0.387, 0.699, 0.2259, 0.1281],
+            "text": "生成",
+            "state": bad_state,
+        }
+        if bad_fill is not None:
+            el_dict["fill"] = bad_fill
+        disabled_v = View.parse({
+            **inline_payload,
+            "elements": [el_dict, inline_payload["elements"][1]],
+        })
+        assert memory_finish._find_generate_control(disabled_v) is None, (bad_state, bad_fill)
+        assert memory_finish.is_memory_generate_screen(disabled_v) is False, (bad_state, bad_fill)
+        assert produce._anchored_tap(
+            disabled_v,
+            {"label": "生成", "point": [0.49995, 0.73102], "retry_point": [0.49995, 0.79507]},
+        ) is False, (bad_state, bad_fill)
+
+    # 4. Missing MEMORY / メモリー context.
+    no_memory_ctx = View.parse({
+        **inline_payload,
+        "elements": [inline_payload["elements"][0], inline_payload["elements"][2]],
+    })
+    assert memory_finish.is_memory_generate_screen(no_memory_ctx) is False
+
+    # 5. Duplicate 生成 buttons fail closed.
+    dup_gen = View.parse({
+        **inline_payload,
+        "elements": [
+            inline_payload["elements"][0],
+            {**inline_payload["elements"][0], "box": [0.10, 0.699, 0.2259, 0.1281]},
+            inline_payload["elements"][1],
+        ],
+    })
+    assert memory_finish._find_generate_control(dup_gen) is None
+    assert memory_finish.is_memory_generate_screen(dup_gen) is False
+
+

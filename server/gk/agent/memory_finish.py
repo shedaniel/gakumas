@@ -448,11 +448,48 @@ def _find_button(
     return cands[0][2]
 
 
+def _is_vivid_green_fill(fill: tuple[int, int, int] | None) -> bool:
+    """True for the active circular mint-green `生成` button fill that vision classifies as `dim`.
+
+    `vision._button_fill_and_state` requires HSV `V > 220` for `"primary"` (tuned for bright orange
+    buttons), so the mint-green `生成` circle (e.g. RGB `[44, 192, 136]`, `S≈197`, `V=192`) is
+    tagged `"dim"`. Require bright, vivid green-dominant RGB so disabled gray/muted/dimmed-orange
+    buttons remain strictly rejected.
+    """
+    if fill is None or len(fill) != 3:
+        return False
+    r, g, b = fill
+    max_c = max(r, g, b)
+    min_c = min(r, g, b)
+    chroma = max_c - min_c
+    return (
+        max_c >= 140
+        and chroma >= 60
+        and (chroma / max_c) >= 0.40
+        and g == max_c
+        and (g - r) >= 40
+    )
+
+
+def is_active_generate_control(e: El) -> bool:
+    """True when `e` is an enabled `生成`/`生成する` control (including vivid mint-green `dim` button)."""
+    if e.kind not in ("button", "text") or _clean(e.text) not in ("生成", "生成する"):
+        return False
+    if e.state not in ("dim", "disabled"):
+        return True
+    return e.kind == "button" and e.state == "dim" and _is_vivid_green_fill(e.fill)
+
+
 def _find_generate_control(v: View) -> El | None:
     for kind in ("button", "text"):
-        for e in v.elements:
-            if e.kind == kind and e.state != "dim" and _clean(e.text) in ("生成", "生成する"):
-                return e
+        matches = [
+            e for e in v.elements
+            if e.kind == kind and is_active_generate_control(e)
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            return None
     return None
 
 
