@@ -107,6 +107,80 @@ def observation(v: View, idol: str) -> dict | None:
     return validated(dict(source=source, idol_id=info.id, growth_pct=rates), idol)
 
 
+def _stat_row_anchors(view: View) -> tuple[list[El], int, list[El]]:
+    """Return sorted growth-rate anchors, scenario stat cap, and cap-label elements."""
+    rates = sorted(
+        [e for e in view.elements if ocr_norm.parse_pct_with_icon(e.text) is not None],
+        key=lambda e: e.centre[0],
+    )
+    cap = produce_master.load_hajime_legend()["scenario"]["stat_cap"]
+    caps = [
+        e for e in view.all("text")
+        if norm(e.text) in (str(cap), f"/{cap}")
+        or (len(norm(e.text)) == len(str(cap)) + 1 and norm(e.text).endswith(str(cap)))
+    ]
+    return rates, cap, caps
+
+
+def _is_merged_stat_box(el: El, *, rx0: float, rx1: float, top_y: float, cap: int) -> bool:
+    """True when `el` is a wide out-of-cap digit box overlapping a stat column above the cap row."""
+    t = norm(el.text)
+    return (
+        t.isdigit()
+        and int(t) > cap
+        and top_y - 0.14 <= el.centre[1] < top_y + 0.01
+        and el.box[0] < rx1
+        and el.box[0] + el.box[2] > rx0
+    )
+
+
+def _corroborated_lower_stat(
+    view: View,
+    *,
+    rate: El,
+    top_y: float,
+    cap: int,
+    cur: int,
+    parsed_val: int | None,
+    values: list[int],
+) -> int | None:
+    """Verify a downward stat correction against a stale single-frame upward misread.
+
+    Requires >=3 independent multi-scale/mask crops (>50% majority, zero reads of `cur`),
+    non-prefix/non-suffix of `cur`, and full-frame OCR corroboration either via an individual
+    `parsed_val` or a unique merged stat-row digit box containing the crop majority (and not `cur`).
+    """
+    from collections import Counter
+
+    if parsed_val is not None:
+        cand = parsed_val
+    else:
+        if not values:
+            return None
+        cand, count = Counter(values).most_common(1)[0]
+        if count < 3 or count <= len(values) / 2 or len(str(cand)) < max(2, len(str(cur)) - 1):
+            return None
+        rx0, rx1 = rate.box[0] - 0.02, rate.box[0] + rate.box[2] + 0.05
+        merged = [
+            norm(e.text)
+            for e in view.elements
+            if _is_merged_stat_box(e, rx0=rx0, rx1=rx1, top_y=top_y, cap=cap)
+        ]
+        if len(merged) != 1 or str(cand) not in merged[0] or str(cur) in merged[0]:
+            return None
+
+    if (
+        0 < cand < cur
+        and not str(cur).endswith(str(cand))
+        and not str(cur).startswith(str(cand))
+        and values.count(cand) >= 3
+        and values.count(cand) > len(values) / 2
+        and cur not in values
+    ):
+        return cand
+    return None
+
+
 async def missing_map_stats(run, view, state):
     """Read missing weekly values directly above aligned cap labels and growth percentages."""
     from collections import Counter
@@ -116,12 +190,7 @@ async def missing_map_stats(run, view, state):
     if (view.dialog or not hasattr(run, "frame") or not view.find("P手帳")
             or not produce._is_week_schedule_view(view)):
         return {}
-    rates = sorted([e for e in view.elements if ocr_norm.parse_pct_with_icon(e.text) is not None],
-                   key=lambda e: e.centre[0])
-    cap = produce_master.load_hajime_legend()["scenario"]["stat_cap"]
-    caps = [e for e in view.all("text")
-            if norm(e.text) in (str(cap), f"/{cap}")
-            or (len(norm(e.text)) == len(str(cap)) + 1 and norm(e.text).endswith(str(cap)))]
+    rates, cap, caps = _stat_row_anchors(view)
     if len(rates) != 3 or len(caps) not in (2, 3):
         return {}
     parsed_rates = {k: ocr_norm.parse_pct_with_icon(e.text) for e, k in zip(rates, AXES)}
@@ -148,6 +217,7 @@ async def missing_map_stats(run, view, state):
     xs = [e.centre[0] * width for e in rates]
     gap = (xs[2] - xs[0]) / 2
     top = median(e.box[1] * height for e in caps)
+    top_y = min(e.box[1] for e in caps)
     if (gap <= 0 or abs(xs[1] - xs[0] - gap) > gap * .15 or top < gap * .3
             or any(abs(e.box[1] * height - top) > gap * .08 for e in caps)
             or any(min(abs(e.centre[0]*width - x) for x in xs) > gap * .25 for e in caps)):
@@ -181,19 +251,18 @@ async def missing_map_stats(run, view, state):
             result[AXES[i]] = candidates[0]
         elif not monotonic and candidates and Counter(candidates).most_common(1)[0][1] >= 3:
             result[AXES[i]] = Counter(candidates).most_common(1)[0][0]
-        elif (
-            monotonic
-            and parsed_val is not None
-            and 0 < parsed_val < cur
-            and not str(cur).endswith(str(parsed_val))
-            and not str(cur).startswith(str(parsed_val))
-            and values.count(parsed_val) >= 3
-            and values.count(parsed_val) > len(values) / 2
-            and cur not in values
-        ):
-            # Full-frame OCR and >=3 independent multi-scale/mask crops unanimously
-            # corroborate a lower non-truncated stat than a stale single-frame misread.
-            result[AXES[i]] = parsed_val
+        elif monotonic and (
+            lower := _corroborated_lower_stat(
+                view,
+                rate=rates[i],
+                top_y=top_y,
+                cap=cap,
+                cur=cur,
+                parsed_val=parsed_val,
+                values=values,
+            )
+        ) is not None:
+            result[AXES[i]] = lower
     return result
 
 
@@ -201,12 +270,7 @@ def apply_map_stats(view: View, recovered: Mapping[str, int]) -> View:
     """Replace clipped or misread stat-column entries with verified multi-scale reads."""
     if not recovered:
         return view
-    rates = sorted([e for e in view.elements if ocr_norm.parse_pct_with_icon(e.text) is not None],
-                   key=lambda e: e.centre[0])
-    cap = produce_master.load_hajime_legend()["scenario"]["stat_cap"]
-    caps = [e for e in view.all("text")
-            if norm(e.text) in (str(cap), f"/{cap}")
-            or (len(norm(e.text)) == len(str(cap)) + 1 and norm(e.text).endswith(str(cap)))]
+    rates, cap, caps = _stat_row_anchors(view)
     if len(rates) != 3 or not caps:
         return view
     top = min(e.box[1] for e in caps)
@@ -225,13 +289,7 @@ def apply_map_stats(view: View, recovered: Mapping[str, int]) -> View:
             in_col = rx0 <= e.centre[0] <= rx1
             t = norm(e.text)
             if not in_col:
-                if (
-                    t.isdigit()
-                    and int(t) > cap
-                    and e.centre[1] < top + 0.01
-                    and e.box[0] < rx1
-                    and e.box[0] + e.box[2] > rx0
-                ):
+                if _is_merged_stat_box(e, rx0=rx0, rx1=rx1, top_y=top, cap=cap):
                     drop.add(idx)
                 continue
             if t.isdigit() and e.centre[1] < top + 0.01:

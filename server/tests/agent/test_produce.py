@@ -23674,3 +23674,184 @@ def test_wave67q_event_choice_disambiguation_negative_fail_closed():
     assert res_chg["recommendation"]["action"] == "wait_event_effects"
     assert res_chg["recommendation"]["reason"] == "Event or selection changed unexpectedly"
     assert res_chg.get("planned_tap") is None
+
+
+def _wave67r_run27_w17_payload() -> dict:
+    """Exact Run #27 W17 `week_schedule` scene (`/tmp/run27_meta_paused3_scene.json`) with
+    merged stat box `"138012362066"` and simplified-kanji `"特别指導"` (U+522B)."""
+    p = Path("/tmp/run27_meta_paused3_scene.json")
+    if p.is_file():
+        return json.loads(p.read_text(encoding="utf-8"))["payload"]
+    return {
+        "ms": 399,
+        "size": [540, 960],
+        "misses": 18,
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "最終まで 1週", "score": 0.999, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "button", "box": [0.2685, 0.126, 0.6352, 0.0542], "text": "Pポイントがありますね 先生に相談して、準備を整えてみませんか？", "score": 0.986, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "icon", "box": [0.8222, 0.4854, 0.1296, 0.0896], "text": "P手帳", "score": 0.971},
+            {"kind": "icon", "box": [0.2222, 0.5021, 0.1389, 0.1052], "text": "21.1%", "score": 0.999},
+            {"kind": "icon", "box": [0.8259, 0.6146, 0.1296, 0.0896], "text": "休む", "score": 0.994},
+            {"kind": "button", "box": [0.8519, 0.9167, 0.0944, 0.0625], "text": "三", "score": 0.956, "fill": [59, 50, 47], "state": "dim"},
+            {"kind": "text", "box": [0.7833, 0.026, 0.1204, 0.0219], "text": "審查基準", "score": 0.953},
+            {"kind": "text", "box": [0.4481, 0.0396, 0.1537, 0.0292], "text": "28/30", "score": 0.997},
+            {"kind": "text", "box": [0.5111, 0.0719, 0.0981, 0.0302], "text": "500", "score": 0.994},
+            {"kind": "text", "box": [0.7426, 0.0635, 0.0704, 0.025], "text": "950", "score": 0.996},
+            {"kind": "text", "box": [0.2333, 0.5271, 0.5611, 0.0375], "text": "138012362066", "score": 0.975},
+            {"kind": "text", "box": [0.2519, 0.5583, 0.1056, 0.025], "text": "/3000", "score": 0.954},
+            {"kind": "text", "box": [0.45, 0.5604, 0.1111, 0.0219], "text": "/3000", "score": 0.912},
+            {"kind": "text", "box": [0.6463, 0.5594, 0.113, 0.025], "text": "13000", "score": 0.855},
+            {"kind": "text", "box": [0.4259, 0.5833, 0.137, 0.025], "text": "17.6%", "score": 0.999},
+            {"kind": "text", "box": [0.6259, 0.5833, 0.1333, 0.0219], "text": "A33.5%", "score": 0.881},
+            {"kind": "text", "box": [0.8389, 0.6021, 0.1204, 0.0219], "text": "あと4回", "score": 0.997},
+            {"kind": "text", "box": [0.3481, 0.8292, 0.0796, 0.0281], "text": "相談", "score": 1.0},
+            {"kind": "text", "box": [0.5389, 0.8281, 0.1444, 0.0292], "text": "特别指導", "score": 0.921},
+            {"kind": "tile", "box": [0.2926, 0.7271, 0.1889, 0.1062], "score": 1.0},
+            {"kind": "tile", "box": [0.5185, 0.7271, 0.1889, 0.1062], "score": 1.0},
+        ],
+    }
+
+
+def test_wave67r_run27_w17_merged_stats_and_simplified_tokubetsu_replay(tmp_path: Path, monkeypatch):
+    """Wave 67R: Run #27 W17 `week_schedule` with merged `"138012362066"`, stale `Da=1238`,
+    and simplified-kanji `"特别指導"` (U+522B) recovers `Vo=1380 / Da=1236 / Vi=2066`,
+    parses both `相談` and `特別指導`, evaluates W17, and plans an allowed tap."""
+    import numpy as np
+    from gk.agent import final_visit, road
+
+    guard = ProduceGuard()
+    v = View.parse(_wave67r_run27_w17_payload())
+
+    # 1. `parse_week_status` normalizes simplified `别` (U+522B) -> `別` (U+5225) and parses both venues.
+    ws_raw = produce.parse_week_status(v, total_weeks=18, midterm_week=10)
+    assert ws_raw.week == 17
+    assert ws_raw.p_points == 500
+    assert ws_raw.stamina == 28 and ws_raw.max_stamina == 30
+    assert {o.kind for o in ws_raw.options} >= {"consult", "special_guidance", "rest"}
+    assert produce.norm("特别指導") == "特別指導"
+
+    st = produce.ProduceState(
+        run_id="wave67r-run27-w17",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        known_plan="センス",
+        week=17,
+        stamina=28,
+        max_stamina=30,
+        p_points=500,
+        stats={"vo": 1380, "da": 1238, "vi": 2066},
+        growth_reading={
+            "source": "week_schedule",
+            "idol_id": "i_card-hkne-3-000",
+            "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+        },
+        terminal_version=1,
+    )
+
+    async def fake_ocr_regions(run, img, regions):
+        expected = {"0": "1380", "1": "1236", "2": "2066"}
+        return {k: [{"text": expected[k.split("-")[0]]}] for k in regions}
+
+    seen_forecast: list[tuple[dict[str, int], int, bool]] = []
+
+    def fake_forecast(state, rest_available, deals):
+        seen_forecast.append((dict(state.stats), state.p_points, rest_available))
+        return {
+            "winner": "special_guidance",
+            "margin": 756.6,
+            "margin_se": 174.0,
+            "deals": 64,
+            "ranked": [],
+            "seeds": [],
+        }
+
+    monkeypatch.setenv("GK_W17_FORECAST", "1")
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(final_visit, "indexed_forecast", fake_forecast)
+
+    frame = np.full((960, 540, 3), 240, dtype=np.uint8)
+    run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        service=SimpleNamespace(reader=lambda img, **kw: {"elements": []}, cfg=SimpleNamespace(data=tmp_path)),
+    )
+
+    rep = asyncio.run(produce._scout_live_scene(run, v, st, deals=64, guard=guard))
+    assert rep["screen"] == "week_schedule"
+    assert rep["parsed"]["stats"] == {"vo": 1380, "da": 1236, "vi": 2066}
+    assert st.stats == {"vo": 1380, "da": 1236, "vi": 2066}
+    assert seen_forecast == [({"vo": 1380, "da": 1236, "vi": 2066}, 500, False)]
+    assert rep["recommendation"]["kind"] == "special_guidance"
+    assert rep["planned_tap"] is not None
+    assert produce.norm(rep["planned_tap"]["label"]) == "特別指導"
+    assert guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_wave67r_merged_lower_stat_correction_negative_fail_closed(monkeypatch):
+    """Wave 67R: Merged-box downward stat correction stays strictly fail-closed on uncorroborated
+    values, stale `cur` presence in merged box, prefix/suffix truncations, short substrings,
+    <3 agreeing crops, stale `cur` in crops, and multiple ambiguous merged boxes."""
+    from dataclasses import replace as dc_replace
+    import numpy as np
+    from gk.agent import growth, road
+
+    base_v = View.parse(_wave67r_run27_w17_payload())
+    frame = np.full((960, 540, 3), 240, dtype=np.uint8)
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frame))
+
+    def _state(da_cur: int = 1238) -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id="wave67r-neg",
+            idol="氷渡香名江【メタモルフォーゼ】",
+            plan="センス",
+            known_plan="センス",
+            week=17,
+            stamina=28,
+            max_stamina=30,
+            p_points=500,
+            stats={"vo": 1380, "da": da_cur, "vi": 2066},
+            growth_reading={
+                "source": "week_schedule",
+                "idol_id": "i_card-hkne-3-000",
+                "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+            },
+            terminal_version=1,
+        )
+
+    def _view_with_merged(text: str, extra_merged: bool = False) -> View:
+        els = [dc_replace(e, text=text) if e.text == "138012362066" else e for e in base_v.elements]
+        if extra_merged:
+            els.append(El("text", (0.2333, 0.5200, 0.5611, 0.0300), text))
+        return View(els, ts=base_v.ts)
+
+    def _run_case(v_case: View, da_reads: list[str], da_cur: int = 1238) -> dict[str, int]:
+        async def fake_ocr_regions(r, img, regions):
+            out: dict[str, list[dict[str, str]]] = {}
+            da_idx = 0
+            for k in sorted(regions):
+                col = k.split("-")[0]
+                if col == "0":
+                    out[k] = [{"text": "1380"}]
+                elif col == "2":
+                    out[k] = [{"text": "2066"}]
+                else:
+                    out[k] = [{"text": da_reads[da_idx]}]
+                    da_idx += 1
+            return out
+
+        monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+        return asyncio.run(growth.missing_map_stats(run, v_case, _state(da_cur)))
+
+    # 1. Crop value not in merged box -> `da` rejected.
+    assert "da" not in _run_case(base_v, ["1200"] * 6)
+    # 2. Stale `cur` still inside merged box -> `da` rejected.
+    assert "da" not in _run_case(_view_with_merged("138012382066"), ["1236"] * 6)
+    # 3. Suffix truncation (`238` of `1238`) even when present in merged box -> `da` rejected.
+    assert "da" not in _run_case(_view_with_merged("13802382066"), ["238"] * 6)
+    # 4. Short 2-digit substring (`12` inside `138012362066`, `cur=1238`) -> `da` rejected.
+    assert "da" not in _run_case(base_v, ["12"] * 6)
+    # 5. Fewer than 3 agreeing crops (`2` of `6`) -> `da` rejected.
+    assert "da" not in _run_case(base_v, ["1236", "1236", "9999", "9999", "9999", "9999"])
+    # 6. Stale `cur` appears in one crop alongside `1236` -> `da` rejected.
+    assert "da" not in _run_case(base_v, ["1238", "1236", "1236", "1236", "1236", "1236"])
+    # 7. Two overlapping merged boxes -> ambiguous, `da` rejected.
+    assert "da" not in _run_case(_view_with_merged("138012362066", extra_merged=True), ["1236"] * 6)
