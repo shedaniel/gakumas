@@ -944,6 +944,8 @@ def _find_rental_plan_filter_el(v: View) -> El | None:
 
 RENTAL_PICKER_MAX_SCROLLS = 10
 RENTAL_PICKER_MAX_REFRESHES = 3
+RENTAL_PICKER_MAX_MATCH_ATTEMPTS = 2
+RENTAL_PICKER_MAX_REOPENS = 2
 _RENTAL_LV_RE = re.compile(r"(?:^|\b)LV\.?\s*(\d{1,3})\b", re.IGNORECASE)
 _RENTAL_LV_LB_RE = re.compile(r"\b(\d{2})[.\s]*([xX×★☆◆◇凸]{1,4})\b")
 _RENTAL_LB_RE = re.compile(r"(?:LB|凸)\s*([0-4])", re.IGNORECASE)
@@ -966,6 +968,104 @@ class _RentalRow:
     level: int = 0
     limit_break: int = 0
     has_plv: bool = False
+    plv_norm: str = ""
+    friend_name: str = ""
+
+
+def _rental_header_sig(header_name: str | None, header_reward: str | None) -> str:
+    """Canonical signature of the `rental_picker` header `(card_name|reward_name)`."""
+    n = _clean(header_name or "")
+    r = _clean(header_reward or "")
+    return f"{n}|{r}" if (n or r) else ""
+
+
+def _rental_target_spec(st: ProduceState) -> Mapping[str, Any] | None:
+    """Return the configured target `rental_support` mapping, or `None` if unconfigured."""
+    if isinstance(st.setup_rental_target, Mapping):
+        return st.setup_rental_target
+    if (
+        isinstance(st.terminal_setup, Mapping)
+        and isinstance(st.terminal_setup.get("rental_support"), Mapping)
+    ):
+        return st.terminal_setup.get("rental_support")
+    return None
+
+
+def _rental_row_identity(row: _RentalRow) -> tuple[str, str, str]:
+    """Return `(row_id, plv_norm, friend_name)` for stable cross-frame row deduplication."""
+    return (row.row_id, row.plv_norm, row.friend_name)
+
+
+def _rental_rows_same_identity(row: _RentalRow, other: tuple[str, str, str]) -> bool:
+    """True when `row` matches `other=(row_id, plv_norm, friend_name)` even across `icon`/`text` OCR flips."""
+    other_id, other_plv, other_name = other
+    if other_id and row.row_id == other_id:
+        return True
+    if row.plv_norm and other_plv and row.plv_norm == other_plv:
+        if not row.friend_name or not other_name or row.friend_name == other_name:
+            return True
+    return False
+
+
+def _is_rental_row_inspected(row: _RentalRow, st: ProduceState) -> bool:
+    return row.row_id in st.setup_rental_inspected_rows or any(
+        _rental_rows_same_identity(row, ident) for ident in st.setup_rental_inspected_meta
+    )
+
+
+def _record_rental_row_inspected(st: ProduceState, row: _RentalRow) -> None:
+    if row.row_id not in st.setup_rental_inspected_rows:
+        st.setup_rental_inspected_rows.append(row.row_id)
+    if not any(_rental_rows_same_identity(row, ident) for ident in st.setup_rental_inspected_meta):
+        st.setup_rental_inspected_meta.append(_rental_row_identity(row))
+
+
+def _rental_match_attempts(row: _RentalRow, st: ProduceState) -> int:
+    return max(
+        (cnt for ident, cnt in st.setup_rental_match_attempts.items() if _rental_rows_same_identity(row, ident)),
+        default=0,
+    )
+
+
+def _record_rental_match_attempt(st: ProduceState, row: _RentalRow) -> int:
+    for ident in list(st.setup_rental_match_attempts):
+        if _rental_rows_same_identity(row, ident):
+            st.setup_rental_match_attempts[ident] += 1
+            return st.setup_rental_match_attempts[ident]
+    ident = _rental_row_identity(row)
+    st.setup_rental_match_attempts[ident] = 1
+    return 1
+
+
+def _is_selected_rental_row(row: _RentalRow, st: ProduceState, header_sig: str) -> bool:
+    """True when `row` is the currently selected friend row (re-tapping it would confirm & exit)."""
+    sel = st.setup_rental_selected_row
+    if sel is None:
+        return False
+    if header_sig and sel[3] and header_sig != sel[3]:
+        return False
+    return _rental_rows_same_identity(row, sel[:3])
+
+
+def _step2_rental_slot_point(v: View) -> tuple[str, tuple[float, float]] | None:
+    """Derive the 6th (rental) slot tap point on `step2_support` strictly from detected anchors."""
+    if v.dialog:
+        return None
+    grid = slot20.setup_slot_grid(_view_to_scene(v), memory=False)
+    if grid is not None and len(grid.cells) >= 6:
+        cx, cy = grid.centre(5)
+        return ("レンタル枠", (round(cx, 4), round(cy, 4)))
+    badges = [
+        e for e in v.elements
+        if e.kind in ("button", "text", "icon")
+        and "レンタル" in _clean(e.text)
+        and e.centre[0] >= 0.55
+        and 0.45 <= e.centre[1] <= 0.80
+    ]
+    if len(badges) == 1:
+        b = badges[0]
+        return (b.text, (round(b.centre[0], 4), round(b.centre[1], 4)))
+    return None
 
 
 def _normalize_plv_token(text: str) -> str:
@@ -1311,6 +1411,28 @@ def _rental_header_info(v: View) -> tuple[str | None, str | None]:
     """Read `(selected_support_name, selected_reward_name)` from the `rental_picker` header."""
     scene = _view_to_scene(v)
     header_name = slot20.support_header_name(scene)
+    if header_name is None:
+        # Support cards with no `獲得` reward (e.g. R cards) have no `獲得` tag;
+        # derive the title line strictly below the detected stat-bar anchor.
+        stat_ys = [
+            e.box[1] + e.box[3]
+            for e in v.elements
+            if e.kind == "text"
+            and e.centre[1] < 0.10
+            and _clean(e.text) in ("ボーカル", "ダンス", "ビジュアル", "体力")
+        ]
+        if stat_ys:
+            top_y = max(stat_ys) + 0.04
+            title_cands = [
+                e for e in v.elements
+                if e.kind == "text"
+                and top_y <= e.centre[1] <= top_y + 0.08
+                and e.box[0] < 0.15
+                and _clean(e.text)
+                and not re.fullmatch(r"[\d.+%]+", _clean(e.text))
+            ]
+            if title_cands:
+                header_name = fix_ocr(max(title_cands, key=lambda e: len(e.text)).text).strip()
     reward_name: str | None = None
     reward_tiles = [
         e for e in v.elements
@@ -1426,8 +1548,13 @@ def _extract_rental_rows(
         for idx in sorted(grouped):
             cands = sorted(grouped[idx], key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)))
             left_cands = [e for e in cands if e.box[0] < 0.15]
+            left_text_cands = [e for e in left_cands if e.kind == "text"]
             plv_cands = [e for e in cands if _RENTAL_PLV_RE.search(_clean(e.text))]
-            tap_el = left_cands[0] if left_cands else (plv_cands[0] if plv_cands else cands[0])
+            tap_el = (
+                left_text_cands[0]
+                if left_text_cands
+                else (plv_cands[0] if plv_cands else (left_cands[0] if left_cands else cands[0]))
+            )
             row_els = [
                 e for e in v.elements
                 if e.kind in ("button", "text")
@@ -1488,6 +1615,15 @@ def _extract_rental_rows(
         rows: list[_RentalRow] = []
         for i, (tap_el, _plv_el, row_els, texts, plv_norm, level, lb) in enumerate(prelim):
             row_id = f"{_clean(tap_el.text)}|{plv_norm}" if plv_norm else _clean(tap_el.text)
+            friend_name = (
+                _clean(tap_el.text)
+                if (
+                    tap_el.kind == "text"
+                    and tap_el.box[0] < 0.15
+                    and not _RENTAL_PLV_RE.search(_clean(tap_el.text))
+                )
+                else ""
+            )
             rows.append(
                 _RentalRow(
                     row_id=row_id,
@@ -1499,6 +1635,8 @@ def _extract_rental_rows(
                     level=level,
                     limit_break=lb,
                     has_plv=bool(plv_norm),
+                    plv_norm=plv_norm,
+                    friend_name=friend_name,
                 )
             )
         return rows
@@ -1517,6 +1655,7 @@ def _extract_rental_rows(
         )
         plv_norm = _normalize_plv_token(e.text)
         level, lb = _parse_rental_level_lb((e.text,))
+        friend_name = _clean(e.text) if (e.kind == "text" and not plv_norm) else ""
         rows.append(
             _RentalRow(
                 row_id=plv_norm or _clean(e.text),
@@ -1528,22 +1667,33 @@ def _extract_rental_rows(
                 level=level,
                 limit_break=lb,
                 has_plv=bool(plv_norm),
+                plv_norm=plv_norm,
+                friend_name=friend_name,
             )
         )
     return rows
+
+
+def _clear_rental_pass_state(st: ProduceState) -> None:
+    """Clear per-pass `rental_picker` scan progress while preserving the selected-row guard."""
+    st.setup_rental_scrolls = 0
+    st.setup_rental_inspected_rows.clear()
+    st.setup_rental_inspected_meta.clear()
+    st.setup_rental_match_attempts.clear()
+    st.setup_rental_last_viewport = ()
+    st.setup_rental_exhausted = False
+    st.setup_rental_seen_fallback_ids.clear()
+    st.setup_rental_fallback_target = None
 
 
 def _reset_rental_search_state(st: ProduceState) -> None:
     """Clear per-visit `rental_picker` search progress (preserving verified actual/target rental)."""
     st.setup_rental_picked = False
     st.setup_rental_filter_toggled = False
-    st.setup_rental_scrolls = 0
     st.setup_rental_refreshes = 0
-    st.setup_rental_inspected_rows.clear()
-    st.setup_rental_last_viewport = ()
-    st.setup_rental_exhausted = False
-    st.setup_rental_seen_fallback_ids.clear()
-    st.setup_rental_fallback_target = None
+    st.setup_rental_selected_row = None
+    st.setup_rental_pending_tap = None
+    _clear_rental_pass_state(st)
 
 
 def _sync_rental_to_terminal_setup(
@@ -1556,6 +1706,7 @@ def _sync_rental_to_terminal_setup(
     """Record the verified rented support card on `st` and sync `st.terminal_setup`."""
     st.setup_rental_actual = dict(actual_rental) if isinstance(actual_rental, Mapping) else None
     st.setup_rental_verified = True
+    st.setup_rental_reopen_attempts = 0
     if fallback:
         exp_id = str((target_rental or {}).get("id") or "?")
         exp_name = str((target_rental or {}).get("name") or "?")
@@ -1670,16 +1821,7 @@ def _plan_rental_picker(
         key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)),
     )
     rental_rows = _extract_rental_rows(v, card_candidates, follow_ys, has_friend_list_layout, y_min)
-    target_spec = (
-        st.setup_rental_target
-        if isinstance(st.setup_rental_target, Mapping)
-        else (
-            st.terminal_setup.get("rental_support")
-            if isinstance(st.terminal_setup, Mapping)
-            and isinstance(st.terminal_setup.get("rental_support"), Mapping)
-            else None
-        )
-    )
+    target_spec = _rental_target_spec(st)
     result["parsed"]["candidates"] = [c.text for c in card_candidates[:6]]
 
     primary_info: _RentalTargetInfo | None = None
@@ -1688,6 +1830,7 @@ def _plan_rental_picker(
     using_fallback = False
     header_name: str | None = None
     header_reward: str | None = None
+    header_sig = ""
     header_rec: Mapping[str, Any] | None = None
     header_matches_target = False
 
@@ -1711,6 +1854,21 @@ def _plan_rental_picker(
             else primary_info
         )
         header_name, header_reward = _rental_header_info(v)
+        header_sig = _rental_header_sig(header_name, header_reward)
+        pending_tap = st.setup_rental_pending_tap
+        st.setup_rental_pending_tap = None
+        if pending_tap is not None:
+            tapped_ident, pre_header_sig, was_inspecting = pending_tap
+            header_changed = bool(header_sig != pre_header_sig and (header_sig or pre_header_sig))
+            if header_changed or was_inspecting:
+                st.setup_rental_selected_row = (*tapped_ident, header_sig)
+        if (
+            st.setup_rental_selected_row is not None
+            and header_sig
+            and st.setup_rental_selected_row[3]
+            and header_sig != st.setup_rental_selected_row[3]
+        ):
+            st.setup_rental_selected_row = None
         header_rec = _resolve_support_record(
             header_name, reward_name=header_reward, data_dir=st.run_data_dir
         )
@@ -1842,13 +2000,18 @@ def _plan_rental_picker(
             matching_rows = [
                 r for r in rental_rows
                 if _rental_row_matches(info, r, data_dir=st.run_data_dir)
-                and r.row_id not in st.setup_rental_inspected_rows
+                and not _is_rental_row_inspected(r, st)
+                and not _is_selected_rental_row(r, st, header_sig)
+                and _rental_match_attempts(r, st) < RENTAL_PICKER_MAX_MATCH_ATTEMPTS
             ]
             if matching_rows:
                 matching_rows.sort(key=lambda r: (-r.level, -r.limit_break, round(r.y_min, 3)))
                 best = matching_rows[0]
+                attempts = _record_rental_match_attempt(st, best)
                 st.setup_rental_picked = True
-                st.setup_rental_inspected_rows.append(best.row_id)
+                if attempts >= RENTAL_PICKER_MAX_MATCH_ATTEMPTS:
+                    _record_rental_row_inspected(st, best)
+                st.setup_rental_pending_tap = (_rental_row_identity(best), header_sig, False)
                 rec_match: dict[str, Any] = {
                     "action": "select_rental_card",
                     "step": step_tag,
@@ -1856,6 +2019,8 @@ def _plan_rental_picker(
                     "target_match": True,
                     "target_rental_id": info.id or None,
                 }
+                if attempts > 1:
+                    rec_match["retry"] = attempts
                 if is_fallback:
                     rec_match["fallback"] = True
                     rec_match["expected_rental_id"] = primary_info.id or None
@@ -1874,14 +2039,16 @@ def _plan_rental_picker(
             if not is_fallback:
                 uninspected = [
                     r for r in rental_rows
-                    if r.row_id not in st.setup_rental_inspected_rows
+                    if not _is_rental_row_inspected(r, st)
+                    and not _is_selected_rental_row(r, st, header_sig)
                     and not _rental_row_contradicts(info, r)
                     and not (has_friend_list_layout and not r.has_plv and r.y_min < 0.45)
                 ]
                 if uninspected:
                     probe = uninspected[0]
                     st.setup_rental_picked = True
-                    st.setup_rental_inspected_rows.append(probe.row_id)
+                    _record_rental_row_inspected(st, probe)
+                    st.setup_rental_pending_tap = (_rental_row_identity(probe), header_sig, True)
                     result["recommendation"] = {
                         "action": "select_rental_card",
                         "step": step_tag,
@@ -1962,12 +2129,7 @@ def _plan_rental_picker(
                 )
                 if refresh_pt is not None:
                     st.setup_rental_refreshes += 1
-                    st.setup_rental_scrolls = 0
-                    st.setup_rental_inspected_rows.clear()
-                    st.setup_rental_last_viewport = ()
-                    st.setup_rental_exhausted = False
-                    st.setup_rental_seen_fallback_ids.clear()
-                    st.setup_rental_fallback_target = None
+                    _clear_rental_pass_state(st)
                     result["recommendation"] = {
                         "action": "refresh_rental_picker",
                         "step": step_tag,
@@ -1994,10 +2156,8 @@ def _plan_rental_picker(
                     None,
                 )
                 if chosen_fb is not None:
+                    _clear_rental_pass_state(st)
                     st.setup_rental_fallback_target = dict(chosen_fb.spec)
-                    st.setup_rental_scrolls = 0
-                    st.setup_rental_inspected_rows.clear()
-                    st.setup_rental_last_viewport = ()
                     result["parsed"]["target_rental_id"] = chosen_fb.id or None
                     result["parsed"]["target_rental_name"] = chosen_fb.name or None
                     result["parsed"]["fallback_rental_active"] = True
@@ -4704,6 +4864,11 @@ class ProduceState:
     setup_rental_scrolls: int = 0
     setup_rental_refreshes: int = 0
     setup_rental_inspected_rows: list[str] = field(default_factory=list, repr=False)
+    setup_rental_inspected_meta: list[tuple[str, str, str]] = field(default_factory=list, repr=False)
+    setup_rental_match_attempts: dict[tuple[str, str, str], int] = field(default_factory=dict, repr=False)
+    setup_rental_selected_row: tuple[str, str, str, str] | None = field(default=None, repr=False)
+    setup_rental_pending_tap: tuple[tuple[str, str, str], str, bool] | None = field(default=None, repr=False)
+    setup_rental_reopen_attempts: int = 0
     setup_rental_last_viewport: tuple[str, ...] = field(default=(), repr=False)
     setup_rental_exhausted: bool = False
     setup_rental_seen_fallback_ids: list[str] = field(default_factory=list, repr=False)
@@ -10229,6 +10394,12 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                 if add:=supervised.empty_rental_plus(v,await r.frame()):
                     v.elements.append(add)
                     tap.update(label=add.text,point=list(add.centre), reason="open confirmed empty rental slot")
+            if action == "open_rental_picker" and rec.get("step") == "step2_support" and rec.get("reopen"):
+                reopen_target = _step2_rental_slot_point(v)
+                if reopen_target is not None:
+                    tap["label"] = reopen_target[0]
+                    tap["point"] = list(reopen_target[1])
+                    return report
             if action in ("next_setup_preset", "prev_setup_preset"):
                 swipe = _preset_swipe(v, rec.get("step") == "step3_memory", prev=action == "prev_setup_preset")
                 if swipe is not None:
@@ -13624,7 +13795,54 @@ def scout_scene(
                         return result
                 st.setup_preset_cycles.pop(step_tag, None)
                 st.setup_presets_checked.pop(step_tag, None)
+            target_rental = _rental_target_spec(st) if step_tag == "step2_support" else None
+            if (
+                target_rental is not None
+                and not st.setup_rental_verified
+                and not st.setup_rental_allow_fallback
+            ):
+                reopen_target = (
+                    _step2_rental_slot_point(v)
+                    if st.setup_rental_reopen_attempts < RENTAL_PICKER_MAX_REOPENS
+                    else None
+                )
+                result["parsed"]["rental_unverified"] = True
+                if reopen_target is not None:
+                    st.setup_rental_reopen_attempts += 1
+                    _reset_rental_search_state(st)
+                    result["recommendation"] = {
+                        "action": "open_rental_picker",
+                        "step": step_tag,
+                        "reopen": st.setup_rental_reopen_attempts,
+                        "expected_rental_id": target_rental.get("id") or None,
+                        "reason": "reopen rental_picker because required rental_support is unverified",
+                    }
+                    result["planned_tap"] = {
+                        "label": reopen_target[0],
+                        "point": list(reopen_target[1]),
+                        "reason": (
+                            f"reopen rental_picker ({st.setup_rental_reopen_attempts}/"
+                            f"{RENTAL_PICKER_MAX_REOPENS}) to verify required rental_support"
+                        ),
+                    }
+                    return result
+                exp_id = str(target_rental.get("id") or "?")
+                exp_name = str(target_rental.get("name") or "?")
+                result["recommendation"] = {
+                    "action": "stop_rental_unverified",
+                    "step": step_tag,
+                    "expected_rental_id": target_rental.get("id") or None,
+                    "expected_rental_name": target_rental.get("name") or None,
+                    "reopens": st.setup_rental_reopen_attempts,
+                    "max_reopens": RENTAL_PICKER_MAX_REOPENS,
+                    "reason": (
+                        f"required rental_support {exp_id} ({exp_name}) is still unverified "
+                        f"after {st.setup_rental_reopen_attempts} rental_picker reopens"
+                    ),
+                }
+                return result
         if step_tag == "step1_idol":
+            st.setup_rental_reopen_attempts = 0
             st.setup_challenge_items_done = False
             st.setup_challenge_slot_idx = 0
             st.setup_challenge_picking_item = ""
@@ -15807,7 +16025,12 @@ def _post_tap_settle_s(
             return SETTLE_MODERATE_S
         if action == "dismiss_popup":
             return SETTLE_FAST_S
-    if not post_produce and action in ("setup_next", "dismiss_setup_modal", "refresh_rental_picker"):
+    if not post_produce and action in (
+        "setup_next",
+        "dismiss_setup_modal",
+        "refresh_rental_picker",
+        "scroll_rental_picker",
+    ):
         return max(SETTLE_MODERATE_S, SETTLE_SETUP_TRANSITION_S)
     if action == "confirm_delete":
         return max(SETTLE_MODERATE_S, SETTLE_SETUP_TRANSITION_S)
@@ -20258,7 +20481,7 @@ async def produce_play(r: Run) -> str:
                     save_run(data_dir, state, event)
                     await r.step(f"step {step_idx}: {msg}", "error")
                     return msg
-                if rec_action == "stop_rental_target_not_found":
+                if rec_action in ("stop_rental_target_not_found", "stop_rental_unverified"):
                     msg = f"stopped safely: {rec.get('reason') or rec_action}"
                     state.status = "stopped"
                     state.history.append(event)

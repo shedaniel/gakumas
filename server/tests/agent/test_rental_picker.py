@@ -1452,3 +1452,262 @@ def test_run25_saved_rental_picker_refresh_lands_on_real_bottom_button():
         assert 0.4963 <= rx <= 0.6056, f"{fname}: rx={rx} outside [↻] pill"
         assert 0.8208 <= ry <= 0.8531, f"{fname}: ry={ry} outside [↻] pill"
         assert guard.check_tap(v, "リスト更新", "refresh rental_picker friend list")["decision"] == "allow"
+
+
+def test_rental_picker_scroll_settle_and_target_match_retries_once_on_inertia_miss(tmp_path: Path):
+    """Wave 67G (Run #26 Step 21-22): `scroll_rental_picker` settles for `SETTLE_SETUP_TRANSITION_S`
+    (0.85s) so scroll inertia stops, and a `target_match` row whose first tap misses (header
+    unchanged) retries once instead of being permanently blacklisted and scrolled past."""
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+
+    # 1. Post-scroll settle matches `refresh_rental_picker` (`>= 0.85s`).
+    settle_s = produce._post_tap_settle_s(
+        "setup_wizard",
+        {"action": "scroll_rental_picker", "step": "rental_picker"},
+        {"label": "フレンドリスト"},
+    )
+    assert settle_s >= produce.SETTLE_SETUP_TRANSITION_S
+
+    # 2. First tap on `target_match` row misses (header stays non-target) -> retries once, then confirms.
+    st = _make_state(tmp_path)
+    v_miss_hdr = _rental_view(
+        header_name="念入りにストレッチ",
+        header_reward="",
+        rows=[
+            ("ひびの", "PLV 90", "60.XxXX", "素敵なお仕事"),
+            ("にし", "PLV 87", "60.XxXX", "夢を叶えるために"),
+        ],
+        ts=1.0,
+    )
+    rep1 = produce.scout_scene(v_miss_hdr, state=st, guard=guard)
+    assert rep1["recommendation"]["action"] == "select_rental_card"
+    assert rep1["recommendation"]["target_match"] is True
+    assert rep1["planned_tap"]["label"] == "にし"
+    assert "にし|plv87" not in st.setup_rental_inspected_rows
+
+    # Next frame: header unchanged (tap missed due to inertia) -> retries `にし` once instead of scrolling!
+    v_stationary = _rental_view(
+        header_name="念入りにストレッチ",
+        header_reward="",
+        rows=[
+            ("ひびの", "PLV 90", "60.XxXX", "素敵なお仕事"),
+            ("にし", "PLV 87", "60.XxXX", "夢を叶えるために"),
+        ],
+        ts=2.0,
+    )
+    rep2 = produce.scout_scene(v_stationary, state=st, guard=guard)
+    assert rep2["recommendation"]["action"] == "select_rental_card"
+    assert rep2["recommendation"]["target_match"] is True
+    assert rep2["recommendation"]["retry"] == 2
+    assert rep2["planned_tap"]["label"] == "にし"
+
+    # Retry succeeds: header now matches target -> confirms `決定` and syncs `terminal_setup`.
+    v_confirmed = _rental_view(
+        header_name="長旅おつかれさま！",
+        header_reward="夢を叶えるために",
+        rows=[
+            ("ひびの", "PLV 90", "60.XxXX", "素敵なお仕事"),
+            ("にし", "PLV 87", "60.XxXX", "夢を叶えるために"),
+        ],
+        ts=3.0,
+    )
+    rep3 = produce.scout_scene(v_confirmed, state=st, guard=guard)
+    assert rep3["recommendation"]["action"] == "confirm_rental"
+    assert rep3["recommendation"]["rental_id"] == "s_card-3-0093"
+    assert st.setup_rental_verified is True
+
+    # 3. If retry ALSO fails (2 attempts exhausted), scrolls on instead of looping forever.
+    st_exhaust = _make_state(tmp_path)
+    assert produce.scout_scene(v_miss_hdr, state=st_exhaust, guard=guard)["recommendation"]["action"] == "select_rental_card"
+    assert produce.scout_scene(v_stationary, state=st_exhaust, guard=guard)["recommendation"]["retry"] == 2
+    rep_after_2 = produce.scout_scene(v_stationary, state=st_exhaust, guard=guard)
+    assert rep_after_2["recommendation"]["action"] == "scroll_rental_picker"
+
+    # 4. If tapping a `target_match` row changes header to a DIFFERENT non-target card (false-positive tile),
+    #    the selected-row guard blocks re-tapping it (never triggers confirm-on-re-tap).
+    st_fp = _make_state(tmp_path)
+    assert produce.scout_scene(v_miss_hdr, state=st_fp, guard=guard)["planned_tap"]["label"] == "にし"
+    v_wrong_hdr = _rental_view(
+        header_name="もうすぐ本番ですね",
+        header_reward="素敵なお仕事",
+        rows=[
+            ("ひびの", "PLV 90", "60.XxXX", "素敵なお仕事"),
+            ("にし", "PLV 87", "60.XxXX", "夢を叶えるために"),
+        ],
+        ts=4.0,
+    )
+    rep_fp = produce.scout_scene(v_wrong_hdr, state=st_fp, guard=guard)
+    assert rep_fp["recommendation"]["action"] == "scroll_rental_picker"
+
+
+def test_rental_picker_never_retaps_already_selected_row_across_refresh_or_icon_text_flip(tmp_path: Path):
+    """Wave 67G (Run #26 Steps 17-30): An already-selected friend row must NEVER be re-tapped
+    as an `inspecting=True` probe (which would confirm & exit `rental_picker`), including
+    after `refresh_rental_picker` and when OCR toggles the friend name between `icon` and `text`."""
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+    st = _make_state(tmp_path)
+
+    def _pepe_view(*, header_name: str, header_reward: str, name_as_icon: bool, ts: float) -> View:
+        els = [
+            _el("text", "ボーカル", 0.1981, 0.0219, 0.1278, 0.024),
+            _el("text", "ダンス", 0.4056, 0.0208, 0.0981, 0.025),
+            _el("text", "ビジュアル", 0.5778, 0.024, 0.1444, 0.0208),
+            _el("text", "体力", 0.8407, 0.0229, 0.0667, 0.0229),
+            _el("text", header_name, 0.0333, 0.1219, 0.3093, 0.026),
+            _el("text", "1/2", 0.4463, 0.4, 0.1074, 0.0302),
+            # Row 0: contradicts target (`素敵なお仕事`)
+            _el("text", "番組", 0.0537, 0.5031, 0.0981, 0.0354),
+            _el("text", "PLV 54", 0.5074, 0.5354, 0.1185, 0.026),
+            _el("tile", "素敵なお仕事", 0.363, 0.5635, 0.1167, 0.0667, tile_class="item"),
+            # Row 1: `ペーペー丸` PLV72 with no reward tile (R card) and secondary Lv button `40888x`
+            _el("icon" if name_as_icon else "text", "ペーペー丸", 0.0463, 0.6542, 0.2167, 0.0354),
+            _el("button", "40888x", 0.0574, 0.6885, 0.3019, 0.0969, state="secondary"),
+            _el("text", "PLV72", 0.5074, 0.6885, 0.1167, 0.025),
+            # Toolbar & bottom bar
+            _el("text", "√プラン適正", 0.7426, 0.7802, 0.2093, 0.0281),
+            _el("button", "国 編成詳細", 0.0389, 0.8083, 0.2556, 0.0458, state="secondary"),
+            _el("button", "Lv", 0.6333, 0.8229, 0.1926, 0.0292, state="dim"),
+            _el("button", "キャンセル", 0.1296, 0.875, 0.35, 0.0604, state="secondary"),
+            _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        ]
+        if header_reward:
+            els.append(_el("tile", header_reward, 0.1259, 0.1646, 0.1778, 0.1, tile_class="item"))
+        return View(els, ts)
+
+    # Step 17: probes `ペーペー丸` (`inspecting=True`).
+    v17 = _pepe_view(header_name="もうすぐ本番ですね", header_reward="素敵なお仕事", name_as_icon=False, ts=1.0)
+    rep17 = produce.scout_scene(v17, state=st, guard=guard)
+    assert rep17["recommendation"]["action"] == "select_rental_card"
+    assert rep17["recommendation"]["inspecting"] is True
+    assert rep17["planned_tap"]["label"] == "ペーペー丸"
+
+    # Step 18: header updated to `念入りにストレッチ` -> `ペーペー丸` is now selected; scrolls down.
+    v18 = _pepe_view(header_name="念入りにストレッチ", header_reward="", name_as_icon=False, ts=2.0)
+    rep18 = produce.scout_scene(v18, state=st, guard=guard)
+    assert rep18["recommendation"]["action"] == "scroll_rental_picker"
+    assert st.setup_rental_selected_row is not None
+    assert st.setup_rental_selected_row[1] == "plv72"
+
+    # Step 19: bottom unchanged -> triggers `refresh_rental_picker`, preserving selected-row guard!
+    rep19 = produce.scout_scene(v18, state=st, guard=guard)
+    assert rep19["recommendation"]["action"] == "refresh_rental_picker"
+    assert st.setup_rental_inspected_rows == []
+    assert st.setup_rental_selected_row is not None
+
+    # Step 29 (post-refresh): `ペーペー丸` OCR'd as `icon` (header STILL `念入りにストレッチ`) -> MUST NOT probe!
+    v29 = _pepe_view(header_name="念入りにストレッチ", header_reward="", name_as_icon=True, ts=3.0)
+    rep29 = produce.scout_scene(v29, state=st, guard=guard)
+    assert rep29["recommendation"]["action"] == "scroll_rental_picker"
+
+    # Step 30 (post-refresh): `ペーペー丸` flips back to `text` (header STILL `念入りにストレッチ`) -> MUST NOT probe!
+    v30 = _pepe_view(header_name="念入りにストレッチ", header_reward="", name_as_icon=False, ts=4.0)
+    rep30 = produce.scout_scene(v30, state=st, guard=guard)
+    assert rep30["recommendation"]["action"] != "select_rental_card"
+
+    # Different friend who happens to share `PLV72` IS still eligible for inspection.
+    v_other_same_plv = _rental_view(
+        header_name="念入りにストレッチ",
+        header_reward="",
+        rows=[("べつじん", "PLV 72", "60.XxXX", "")],
+        ts=5.0,
+    )
+    rep_other = produce.scout_scene(v_other_same_plv, state=st, guard=guard)
+    assert rep_other["recommendation"]["action"] == "select_rental_card"
+    assert rep_other["recommendation"]["inspecting"] is True
+    assert rep_other["planned_tap"]["label"] == "べつじん"
+
+    # Same-pass OCR flip (`icon` -> `text`) on an inspected row also never double-taps.
+    st_flip = _make_state(tmp_path)
+    v_icon = _pepe_view(header_name="もうすぐ本番ですね", header_reward="素敵なお仕事", name_as_icon=True, ts=6.0)
+    rep_i1 = produce.scout_scene(v_icon, state=st_flip, guard=guard)
+    assert rep_i1["recommendation"]["action"] == "select_rental_card"
+    assert rep_i1["recommendation"]["inspecting"] is True
+    # Prefers `PLV72` over card-level `button '40888x'` when friend name is `icon`.
+    assert rep_i1["planned_tap"]["label"] == "PLV72"
+    v_text = _pepe_view(header_name="もうすぐ本番ですね", header_reward="素敵なお仕事", name_as_icon=False, ts=7.0)
+    rep_i2 = produce.scout_scene(v_text, state=st_flip, guard=guard)
+    assert rep_i2["recommendation"]["action"] == "scroll_rental_picker"
+
+
+def test_step2_support_fails_closed_when_required_rental_unverified(tmp_path: Path):
+    """Wave 67G (Run #26 Step 32): When a required `rental_support` is configured and
+    `setup_rental_verified` is False (e.g. `rental_picker` exited unexpectedly), `step2_support`
+    must NOT tap `次へ` — it re-opens `rental_picker` up to `RENTAL_PICKER_MAX_REOPENS` (2×)
+    via anchor-derived slot geometry, then fails closed (`stop_rental_unverified`)."""
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+
+    def _step2_populated_view(*, include_anchors: bool = True, ts: float = 1.0) -> View:
+        els = [
+            _el("button", "2.サポート選択", 0.0556, 0.0208, 0.2667, 0.0333, state="dim"),
+            _el("button", "三 20/20", 0.0333, 0.5083, 0.1759, 0.0292, state="dim"),
+            _el("button", "lln 育成情報", 0.0315, 0.8042, 0.2611, 0.0719, state="secondary"),
+            _el("button", "国 編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
+            _el("button", "次へ", 0.3222, 0.8094, 0.4093, 0.074, state="primary"),
+            _el("text", "サポートカード編成20", 0.0352, 0.7667, 0.2981, 0.0208),
+        ]
+        if include_anchors:
+            els.extend([
+                _el("icon", "レンタル", 0.8352, 0.5802, 0.1296, 0.1021),
+                _el("button", "リセット", 0.5519, 0.7604, 0.163, 0.0312, state="secondary"),
+                _el("button", "おまかせ", 0.7444, 0.7604, 0.2148, 0.0312, state="secondary"),
+            ])
+        return View(els, ts)
+
+    st = _make_state(tmp_path)
+    st.slot20_done["step2_support"] = True
+    st.setup_rental_verified = False
+
+    v_pop = _step2_populated_view(include_anchors=True, ts=1.0)
+
+    # Reopen attempt 1: refuses `次へ`, opens rental slot 6 via `slot20.setup_slot_grid`.
+    rep1 = produce.scout_scene(v_pop, state=st, guard=guard)
+    assert rep1["screen"] == "setup_wizard"
+    assert rep1["parsed"]["step"] == "step2_support"
+    assert rep1["parsed"]["rental_unverified"] is True
+    assert rep1["recommendation"]["action"] == "open_rental_picker"
+    assert rep1["recommendation"]["reopen"] == 1
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["label"] != "次へ"
+    assert guard.check_tap(v_pop, rep1["planned_tap"]["label"], rep1["planned_tap"]["reason"])["decision"] == "allow"
+
+    # `_scout_live_scene` preserves the anchor-derived reopen tap instead of blanking it as unanchored.
+    class _FakeRun:
+        service = None
+
+    st_live = _make_state(tmp_path)
+    st_live.slot20_done["step2_support"] = True
+    rep_live = asyncio.run(produce._scout_live_scene(_FakeRun(), v_pop, st_live, 0, guard))
+    assert rep_live["recommendation"]["action"] == "open_rental_picker"
+    assert rep_live["recommendation"]["reopen"] == 1
+    assert rep_live["planned_tap"] is not None
+
+    # Reopen attempt 2: still unverified -> reopens once more.
+    rep2 = produce.scout_scene(v_pop, state=st, guard=guard)
+    assert rep2["recommendation"]["action"] == "open_rental_picker"
+    assert rep2["recommendation"]["reopen"] == 2
+
+    # Attempt 3: reopen budget exhausted -> strictly fails closed (`stop_rental_unverified`, zero tap).
+    rep3 = produce.scout_scene(v_pop, state=st, guard=guard)
+    assert rep3["recommendation"]["action"] == "stop_rental_unverified"
+    assert rep3["recommendation"]["expected_rental_id"] == "s_card-3-0093"
+    assert rep3["recommendation"]["reopens"] == produce.RENTAL_PICKER_MAX_REOPENS
+    assert rep3["planned_tap"] is None
+
+    # Missing slot anchors -> fails closed immediately without hardcoded coordinates.
+    st_no_anchor = _make_state(tmp_path)
+    st_no_anchor.slot20_done["step2_support"] = True
+    v_no_anchor = _step2_populated_view(include_anchors=False, ts=2.0)
+    rep_na = produce.scout_scene(v_no_anchor, state=st_no_anchor, guard=guard)
+    assert rep_na["recommendation"]["action"] == "stop_rental_unverified"
+    assert rep_na["planned_tap"] is None
+
+    # Once verified, `step2_support` advances normally via `次へ`.
+    st_ok = _make_state(tmp_path)
+    st_ok.slot20_done["step2_support"] = True
+    st_ok.setup_rental_verified = True
+    rep_ok = produce.scout_scene(v_pop, state=st_ok, guard=guard)
+    assert rep_ok["recommendation"]["action"] == "setup_next"
+    assert rep_ok["planned_tap"]["label"] == "次へ"
