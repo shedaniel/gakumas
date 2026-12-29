@@ -15,6 +15,7 @@ Five large milestones replace the earlier fine-grained M0–M9 list. Earlier ite
 | M3 | Rust battle engine, distilled policy and fast deck evaluator | `in flight` | Compiled Rust core with in-loop distilled rollouts, <0.5 s decisions on 20–30 card decks and fast coupled-deal deck scoring |
 | M4 | Autonomous `定期公演『初』` produce runs | `in flight` | Shared Rust `gk-produce` / `gk-produce-ui` core, live end-to-end `初` レジェンド runs (Runs #1–#11; all-time `SSS 21,744` Sense & `SS+ 18,289` Logic `好印象`, 0 guardrail violations) and `#/produce` view |
 | M5 | Continuous high-grade farming (`初`, `N.I.A`, `H.I.F`) | `planned` | Multi-scenario unattended farming feeding stronger memories back into road stages and contest, plus scheduler, optional macOS host and standalone Android suggestion overlay |
+| PR1–PR4 | Public Release (Computed Wiki, WASM Optimizer & Read-Only Android Scanner) | `spec` | 100% static CRN Computed Wiki, client-side `wasm32` Personalized Optimizer (`#box=v1....`), and non-interactive `MediaProjection` Android scanner via UniFFI — see [public-release.md](public-release.md) |
 
 ## Why this order
 
@@ -134,7 +135,7 @@ To avoid maintaining parallel desktop and mobile codebases as the project grows,
 
 | Layer | Language | Owns |
 |---|---|---|
-| Shared core (`crates/`) | **Rust** | `gk-rules` (master rules), `gk-exam` (battle simulation, search, `distill.rs` distilled ML policy inference), `gk-produce` (`master.rs` masterdata, `pick.rs` produce decision/scoring, `sim.rs` offline emulator & terminal search), `gk-produce-ui` (`guard.rs` safety guardrails, `screen.rs` pure OCR-box → structured-screen classification/parsing, `training_receipt.rs`, `event.rs`), and (as it matures) HUD/icon/digit perception + ONNX inference (`ort`). Exposed via `gk-py` (PyO3) to desktop Python and JNI/UniFFI to Android/Swift. |
+| Shared core (`crates/`) | **Rust** | `gk-rules` (master rules), `gk-exam` (battle simulation, search, `distill.rs` distilled ML policy inference), `gk-produce` (`master.rs` masterdata, `pick.rs` produce decision/scoring, `sim.rs` offline emulator & terminal search), `gk-produce-ui` (`guard.rs` safety guardrails, `screen.rs` pure OCR-box → structured-screen classification/parsing, `training_receipt.rs`, `event.rs`), and (as it matures) HUD/icon/digit perception + ONNX inference (`ort`). Exposed via `gk-py` (PyO3) to desktop Python, `gk-wasm` (`wasm32-unknown-unknown`) to the static web optimizer, and JNI/UniFFI to Android/Swift ([public-release.md](public-release.md)). |
 | Web console (`web/`) | **TypeScript** | Browser UI only. |
 | Offline ML & scripts (`tools/`) | **Python** | Model training (YOLO, distilled policy), benchmarks and one-off diagnostics. |
 | Desktop automation (`server/gk/`) | **Python (glue & prototypes)** | Thin host/gateway/action glue (`gk-gamehost`, `gk-gateway`, `gk-actions`, X11/ADB transport, live tap loops) and **quick prototyping** against live screens. Once a prototype stabilizes, port its pure domain, decision, and parsing logic into `crates/` and retire the duplicate Python implementation (just as `sim.py` and `search.py` were retired into `gk-exam`). |

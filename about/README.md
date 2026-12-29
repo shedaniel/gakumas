@@ -97,4 +97,5 @@ Read any component on its own—each page explains what it does, how it works, a
 | [Second Agitato run](agitato-second-review.md) | Why five basics remained, the weekly decisions and what the exam evidence establishes. |
 | [Inventory Scrape](inventory-scrape.md) | Read-only scrape of every owned support card and memory (`inventory-supports`, `inventory-memories`) into masterdata-snapped JSON for loadout choice, with guarded taps and drift-free list sweeping. |
 | [Gateway & Console](gateway-and-console.md) | Starlette hub (`gk-gateway`), FIFO action queue (`gk-actions`), per-viewer adaptive streaming, and the `:7000` web console (`#/road`, `#/produce`, `#/lab`, `#/host`, and more). |
+| [Public Release Spec](../docs/public-release.md) | Two-piece public release architecture (100% static CRN Computed Wiki + client-side WASM Personalized Optimizer, and strictly read-only Android `MediaProjection` companion scanner), `box_v1` export schema, and PR1–PR4 roadmap. |
 | [Roadmap](roadmap.md) | Milestones M1–M5, what is done vs in flight, the move to an Android ADB host, and the long-term shared-Rust mobile companion direction. |
