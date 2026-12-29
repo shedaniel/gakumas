@@ -5547,6 +5547,8 @@ def start_choice(
     objective: str,
     *,
     max_rollouts: int | None = None,
+    plan_weights=None,
+    battle_policy: str | None = None,
 ) -> asyncio.Task | None:
     """decide_choice's race, started from the mirror before the play is tapped: the mirror does not change
     until the play has landed, so the race is the one decide_choice would run then, and it runs while the
@@ -5556,7 +5558,13 @@ def start_choice(
     pre = m.s.copy()
     if not sim.choice_points(pre, a):
         return None
-    kw = {"max_rollouts": max_rollouts} if max_rollouts is not None else {}
+    kw: dict[str, Any] = {}
+    if max_rollouts is not None:
+        kw["max_rollouts"] = max_rollouts
+    if plan_weights is not None:
+        kw["plan_weights"] = plan_weights
+    if battle_policy is not None:
+        kw["battle_policy"] = battle_policy
     return asyncio.create_task(asyncio.to_thread(
         lambda: search.evaluate_choices(pre, a, budget, target=goal, objective=objective, **kw)))
 
@@ -5575,7 +5583,8 @@ async def settle_task(task: asyncio.Task | None, wait: bool = False) -> None:
 
 async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float, goal: float | None,
                         objective: str, job: asyncio.Task | None = None,
-                        *, max_rollouts: int | None = None) -> tuple:
+                        *, max_rollouts: int | None = None,
+                        plan_weights=None, battle_policy: str | None = None) -> tuple:
     """Before the mirror plays `a`: if the play meets a choice point with more than one answer (e.g. the P
     item 「アクティブスキルカード使用時、手札を1枚まで選択し、山札の一番下に複製」, or pile drinks), race
     every answer from the pre-play state with `budget` seconds each (search.evaluate_choices) and log
@@ -5592,7 +5601,12 @@ async def decide_choice(r: Run, m: "Mirror", a: int, stats: dict, budget: float,
         return forced
     with clock(r).span("think"), clock(r).phase("choice"):
         if job is None:
-            job = start_choice(m, a, budget, goal, objective, max_rollouts=max_rollouts)
+            job = start_choice(
+                m, a, budget, goal, objective,
+                max_rollouts=max_rollouts,
+                plan_weights=plan_weights,
+                battle_policy=battle_policy,
+            )
         rows = await job if job is not None else []
     if not rows:
         return forced
@@ -8536,7 +8550,15 @@ async def play_battle(
             await r.step(f"battle search effort: max_rollouts={search_max_rollouts}")
     elif search_solver is not None:
         await r.step(f"battle search solver: {search_solver}")
-    eval_rollout_kw = {"max_rollouts": search_max_rollouts} if search_max_rollouts is not None else {}
+    eval_rollout_kw: dict[str, Any] = {}
+    if search_max_rollouts is not None:
+        eval_rollout_kw["max_rollouts"] = search_max_rollouts
+    battle_plan_weights = battle_spec.get("plan_weights") if isinstance(battle_spec, dict) else None
+    battle_policy = battle_spec.get("battle_policy") if isinstance(battle_spec, dict) else None
+    if battle_plan_weights is not None:
+        eval_rollout_kw["plan_weights"] = battle_plan_weights
+    if battle_policy is not None:
+        eval_rollout_kw["battle_policy"] = battle_policy
 
     def _solver_for(st_: sim.State) -> str | None:
         return known_solver_for(st_) or search_solver
@@ -9003,14 +9025,23 @@ async def play_battle(
             await r.step(f"T{m.s.turn} hp {hud['hp']} 元気 {hud['genki']} 好印象 {m.s.impression} "
                          f"やる気 {m.s.motivation} score {hud['score']}: {desc}")
         if sim.is_drink_action(a):
-            choice = start_choice(m, a, budget, goal, objective, max_rollouts=search_max_rollouts)
+            choice = start_choice(
+                m, a, budget, goal, objective,
+                max_rollouts=search_max_rollouts,
+                plan_weights=battle_plan_weights,
+                battle_policy=battle_policy,
+            )
             try:
                 await settle_task(screen)
                 drink_label = action_name(m.s, a)
                 before = trace_state(m.s)
                 pre_state = m.s.copy()
-                forced = await decide_choice(r, m, a, stats, budget, goal, objective, choice,
-                                             max_rollouts=search_max_rollouts)
+                forced = await decide_choice(
+                    r, m, a, stats, budget, goal, objective, choice,
+                    max_rollouts=search_max_rollouts,
+                    plan_weights=battle_plan_weights,
+                    battle_policy=battle_policy,
+                )
             except BaseException:
                 await settle_task(choice, wait=True)
                 raise
@@ -9052,7 +9083,12 @@ async def play_battle(
             r._wait_expect_popup = bool(sim.choice_points(pre_state, a)) or bool(m.s.chosen)
             continue
         sig = ([n for n, _ in hand], hud["turns_left"])
-        choice = start_choice(m, a, budget, goal, objective, max_rollouts=search_max_rollouts)  # raced while the taps land (decide_choice)
+        choice = start_choice(
+            m, a, budget, goal, objective,
+            max_rollouts=search_max_rollouts,
+            plan_weights=battle_plan_weights,
+            battle_policy=battle_policy,
+        )  # raced while the taps land (decide_choice)
         lifts: list[list] = []  # per select tap: [x, the title read, lift_verdict] (the trace's `lifts`)
         verified = False  # the selected card's title read as the card meant before the playing tap
         refusal_why: str | None = None
@@ -9278,7 +9314,12 @@ async def play_battle(
             a = sim.REST
         misses = stale_reads = 0
         before = trace_state(m.s)
-        forced = await decide_choice(r, m, a, stats, budget, goal, objective, choice, max_rollouts=search_max_rollouts)
+        forced = await decide_choice(
+            r, m, a, stats, budget, goal, objective, choice,
+            max_rollouts=search_max_rollouts,
+            plan_weights=battle_plan_weights,
+            battle_policy=battle_policy,
+        )
         check = (m.s.copy(), a)
         sure = verified
         m.s.forced, m.s.chosen = forced, ()

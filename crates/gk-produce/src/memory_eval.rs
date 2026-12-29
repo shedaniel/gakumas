@@ -728,6 +728,8 @@ pub fn eval_memory_pair(
             midterm_week: Some(LEGEND_MIDTERM_WEEK),
             exam_kind: Some(exam_kind.to_string()),
             forecast: None,
+            plan_weights: None,
+            battle_policy: None,
         }
     };
 

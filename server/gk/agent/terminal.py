@@ -154,6 +154,10 @@ def _normalize_setup(setup: dict) -> dict:
         out.pop("challenge", None)
     if out.get("producer_level") is None:
         out.pop("producer_level", None)
+    if out.get("plan_weights") is None:
+        out.pop("plan_weights", None)
+    if out.get("battle_policy") is None:
+        out.pop("battle_policy", None)
     return out
 
 

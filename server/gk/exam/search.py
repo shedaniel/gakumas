@@ -425,6 +425,31 @@ def _prefer_heuristic(s: State, exam=None) -> bool:
     return bool(fn()) if fn is not None else False
 
 
+_BATTLE_POLICY_MODES = frozenset({"auto", "heuristic", "distilled"})
+
+
+def _validate_battle_policy(battle_policy: str | None) -> str | None:
+    if battle_policy is None:
+        return None
+    if not isinstance(battle_policy, str) or battle_policy not in _BATTLE_POLICY_MODES:
+        raise ValueError(
+            f"unknown battle_policy: {battle_policy!r} (expected one of {', '.join(sorted(_BATTLE_POLICY_MODES))})"
+        )
+    return battle_policy
+
+
+def _validate_plan_weights(plan_weights):
+    if plan_weights is None:
+        return None
+    if isinstance(plan_weights, str):
+        if plan_weights not in _RUST_WEIGHTS:
+            raise ValueError(f"unknown plan weights: {plan_weights!r}")
+        return plan_weights
+    if isinstance(plan_weights, dict):
+        return dict(plan_weights)
+    raise ValueError(f"plan_weights must be str, dict, or None, got {type(plan_weights).__name__}")
+
+
 def _resolve_search_model(
     s: State,
     cfg: dict,
@@ -432,13 +457,22 @@ def _resolve_search_model(
     budget: float,
     max_rollouts: int | None,
     exam=None,
+    battle_policy: str | None = None,
 ):
+    mode = _validate_battle_policy(battle_policy)
     if policy_path is not None:
         return _rust.resolve_policy_model(policy_path)
     if cfg.get("model") is not None:
         return cfg["model"]
     if cfg.get("model_disabled"):
         return None
+    if mode == "heuristic":
+        return None
+    if mode == "distilled":
+        model = _rust.resolve_policy_model(all_plans=True)
+        if model is None:
+            raise RuntimeError("battle_policy='distilled' requires a distilled policy model, but none is available")
+        return model
     eff_budget = None if max_rollouts is not None else float(budget)
     return _rust.resolve_policy_model(
         plan=plan_of(s),
@@ -450,7 +484,7 @@ def _resolve_search_model(
 def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, max_rollouts: int | None = None,
              target: float | None = None, solver: str | None = None, workers: int | None = None,
              objective: str | None = None, policy_path: str | Path | None = None,
-             endgame_turns: int = 0) -> Stats:
+             endgame_turns: int = 0, plan_weights=None, battle_policy: str | None = None) -> Stats:
     """action → (mean final score, rollouts), or (mean, rollouts, P(final ≥ target)) with a target.
 
     `solver` picks one of `SOLVERS` (`"race"`, `"beam"`, `"nested2"`, with `"name:key=value,…"` overrides);
@@ -476,7 +510,9 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
 
     base, cfg = parse_solver(name)
     if base in ("nested2", "beam", "race"):
+        _validate_battle_policy(battle_policy)
         exam = _rust.state_to_exam(s, seed=0)
+        eff_weights = _validate_plan_weights(plan_weights) if plan_weights is not None else cfg["plan_weights"]
         eff_endgame = max(0, int(endgame_turns)) or int(cfg.get("endgame_turns", 0))
         if eff_endgame > 0 and exam.can_use_endgame(eff_endgame):
             # POLICY[BATTLE-20] Exact / near-exact expectimax endgame dispatch on final turns.
@@ -491,10 +527,12 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
                 expand=cfg["expand"],
                 only=cfg["only"],
                 collect_traces=True,
-                plan_weights=cfg["plan_weights"],
+                plan_weights=eff_weights,
             )
             return _rust_stats(res)
-        model = _resolve_search_model(s, cfg, policy_path, budget, max_rollouts, exam=exam)
+        model = _resolve_search_model(
+            s, cfg, policy_path, budget, max_rollouts, exam=exam, battle_policy=battle_policy,
+        )
         if base == "nested2":
             res = exam.nested2_evaluate(
                 worlds=cfg["worlds"],
@@ -507,7 +545,7 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
                 only=cfg["only"],
                 collect_traces=True,
                 rollout_depth=cfg["rollout_depth"],
-                plan_weights=cfg["plan_weights"],
+                plan_weights=eff_weights,
                 model=model,
                 stage1_rollouts=cfg["stage1_rollouts"],
                 top_k=cfg["top_k"],
@@ -531,7 +569,7 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
                 collect_traces=True,
                 rollout_depth=cfg["rollout_depth"],
                 mode=cfg["mode"],
-                plan_weights=cfg["plan_weights"],
+                plan_weights=eff_weights,
             )
             return _rust_stats(res)
         res = exam.evaluate(
@@ -552,7 +590,7 @@ def evaluate(s: State, budget: float = 1.0, rng: random.Random | None = None, ma
             only=cfg["only"],
             collect_traces=True,
             horizon=cfg["horizon"],
-            plan_weights=cfg["plan_weights"],
+            plan_weights=eff_weights,
             intra_turn_expand=cfg["intra_turn_expand"],
         )
         return _rust_stats(res)
@@ -618,7 +656,8 @@ def _pick_variants(stats: Stats, q: float | None, obj: str, target: float | None
 
 def evaluate_choices(s: State, a: int, budget: float = 1.0, rng: random.Random | None = None,
                      max_rollouts: int | None = None, target: float | None = None, workers: int | None = None,
-                     objective: str | None = None, policy_path: str | Path | None = None) -> list[tuple]:
+                     objective: str | None = None, policy_path: str | Path | None = None,
+                     plan_weights=None, battle_policy: str | None = None) -> list[tuple]:
     """Every answer to the choice points of playing `a` (`variants`), raced against each other from `s` with
     `budget` seconds (or `max_rollouts`) per answer: [(forced option keys, mean, rollouts, objective value)],
     best first. [] when the play meets no choice with more than one answer."""
@@ -628,14 +667,12 @@ def evaluate_choices(s: State, a: int, budget: float = 1.0, rng: random.Random |
         raise ValueError(f"objective: one of {', '.join(OBJECTIVES)}")
     if obj == "target" and target is None:
         raise ValueError("objective target needs a target score")
-    eff_budget = None if max_rollouts is not None else float(budget)
+    eff_weights = _validate_plan_weights(plan_weights)
     exam = _rust.state_to_exam(s, seed=0)
-    model = _rust.resolve_policy_model(
-        policy_path,
-        plan=plan_of(s),
-        budget=eff_budget,
-        prefer_heuristic=_prefer_heuristic(s, exam),
+    model = _resolve_search_model(
+        s, {}, policy_path, budget, max_rollouts, exam=exam, battle_policy=battle_policy,
     )
+    extra_kw = {"plan_weights": eff_weights} if eff_weights is not None else {}
     return list(exam.evaluate_choices(
         action=int(a),
         budget=float(budget),
@@ -645,6 +682,7 @@ def evaluate_choices(s: State, a: int, budget: float = 1.0, rng: random.Random |
         workers=_eff_workers(workers),
         seed=rng.getrandbits(64),
         model=model,
+        **extra_kw,
     ))
 
 
@@ -675,7 +713,7 @@ def calibrated(s: State, mean: float, solver: str | None = None) -> float:
 def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = None,
                     max_rollouts: int | None = None, solver: str | None = None,
                     workers: int | None = None, policy_path: str | Path | None = None,
-                    endgame_turns: int = 0) -> Stats:
+                    endgame_turns: int = 0, plan_weights=None, battle_policy: str | None = None) -> Stats:
     """evaluate() with the outcome spread: action → {mean, calibrated, rollouts, p10, p50, p90, sd, se} (see
     `spread`; `calibrated` is the mean corrected by `calibrated`, for display).
     A forced move (one legal action) is not searched by evaluate, so here it gets its own playouts in Rust."""
@@ -686,11 +724,16 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
         base, cfg = parse_solver(name)
         exam = _rust.state_to_exam(s, seed=0)
         model = _resolve_search_model(
-            s, cfg if base in ("race", "beam", "nested2") else {}, policy_path, budget, max_rollouts, exam=exam
+            s, cfg if base in ("race", "beam", "nested2") else {}, policy_path, budget, max_rollouts,
+            exam=exam, battle_policy=battle_policy,
         )
         eps = cfg.get("eps", 0.0) if base == "race" else 0.0
         depth = cfg.get("depth", 1) if base == "race" else cfg.get("rollout_depth", 1)
-        plan_weights = cfg.get("plan_weights") if base in ("race", "beam", "nested2") else None
+        eff_weights = (
+            _validate_plan_weights(plan_weights)
+            if plan_weights is not None
+            else (cfg.get("plan_weights") if base in ("race", "beam", "nested2") else None)
+        )
         res = exam.evaluate_spread(
             budget=float(budget),
             max_rollouts=max_rollouts,
@@ -700,7 +743,7 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
             eps=eps,
             depth=depth,
             collect_traces=True,
-            plan_weights=plan_weights,
+            plan_weights=eff_weights,
         )
         return Stats(
             {a: {"mean": r["mean"], "calibrated": calibrated(s, r["mean"], solver), "rollouts": r["rollouts"],
@@ -709,7 +752,8 @@ def evaluate_spread(s: State, budget: float = 1.0, rng: random.Random | None = N
             traces={a: [tuple(tr) for tr in trs] for a, trs in res["traces"].items()},
         )
     stats = evaluate(s, budget, rng, max_rollouts, None, solver, workers,
-                     policy_path=policy_path, endgame_turns=endgame_turns)
+                     policy_path=policy_path, endgame_turns=endgame_turns,
+                     plan_weights=plan_weights, battle_policy=battle_policy)
     sp = spread(stats)
     return Stats({a: {"mean": st[0], "calibrated": calibrated(s, st[0], solver), "rollouts": st[1], **(sp[a] or {})}
                   for a, st in stats.items()},

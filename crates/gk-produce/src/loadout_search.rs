@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use web_time::Instant;
 
-use gk_exam::{DistillModel, quantile_sorted};
+use gk_exam::{BattlePolicyMode, DistillModel, PlanWeights, quantile_sorted};
 use serde::{Deserialize, Serialize};
 
 use crate::loadout::{
@@ -706,6 +706,10 @@ pub struct SearchReport {
     pub supports: Vec<OwnedSupport>,
     pub rental_support: Option<OwnedSupport>,
     pub memories: Vec<OwnedMemory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_weights: Option<PlanWeights>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battle_policy: Option<BattlePolicyMode>,
     pub expected: EvalStats,
     pub preset_label: String,
     pub preset_expected: EvalStats,
@@ -1066,6 +1070,8 @@ fn search_impl(
         supports,
         rental_support: opts.rental.clone(),
         memories: spec.memories,
+        plan_weights: base.plan_weights,
+        battle_policy: base.battle_policy,
         expected: eval_stats(w_runs),
         preset_label: preset.0,
         preset_expected: eval_stats(p_runs),

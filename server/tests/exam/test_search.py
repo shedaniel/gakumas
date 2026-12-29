@@ -179,3 +179,78 @@ def test_race_intra_turn_expand_solver_and_env_toggle(monkeypatch):
     )
     assert set(stats) == set(legal_actions(s))
     assert search.best(stats) in legal_actions(s)
+
+
+def test_battle_policy_and_plan_weights_validation_and_routing(monkeypatch):
+    s, _ = game_state(turns=2)
+    sentinel = object()
+    calls = []
+
+    def fake_resolve(path=None, *, plan="", budget=None, prefer_heuristic=False, all_plans=False):
+        calls.append((path, plan, prefer_heuristic, all_plans))
+        if all_plans:
+            return sentinel
+        return None if prefer_heuristic else sentinel
+
+    monkeypatch.setattr(search._rust, "resolve_policy_model", fake_resolve)
+    monkeypatch.setattr(search, "_prefer_heuristic", lambda st, ex=None: True)
+
+    # Heuristic mode forces None without calling resolve_policy_model.
+    assert search._resolve_search_model(s, {}, None, 1.0, 32, battle_policy="heuristic") is None
+    assert calls == []
+
+    # Distilled mode resolves unconditionally via all_plans=True (even when budget < 0.5 / prefer_heuristic=True).
+    assert search._resolve_search_model(s, {}, None, 0.1, None, battle_policy="distilled") is sentinel
+    assert calls[-1][3] is True
+
+    # Distilled mode fails closed when no distilled model is available.
+    monkeypatch.setattr(search._rust, "resolve_policy_model", lambda *a, **kw: None)
+    with pytest.raises(RuntimeError, match="battle_policy='distilled' requires a distilled policy model"):
+        search._resolve_search_model(s, {}, None, 1.0, 32, battle_policy="distilled")
+
+    # Auto mode delegates to _prefer_heuristic.
+    monkeypatch.setattr(search._rust, "resolve_policy_model", fake_resolve)
+    assert search._resolve_search_model(s, {}, None, 1.0, 32, battle_policy="auto") is None
+    assert calls[-1][2] is True and calls[-1][3] is False
+
+    # Invalid battle_policy fails closed even when endgame_turns would otherwise dispatch early.
+    with pytest.raises(ValueError, match="unknown battle_policy"):
+        search.evaluate(s.copy(), max_rollouts=16, endgame_turns=2, battle_policy="distiled")
+    with pytest.raises(ValueError, match="unknown battle_policy"):
+        search._resolve_search_model(s, {}, None, 1.0, 32, battle_policy="bogus")
+    with pytest.raises(ValueError, match="unknown plan weights"):
+        search._validate_plan_weights("not-a-plan")
+    with pytest.raises(ValueError, match="plan_weights must be"):
+        search._validate_plan_weights(123)
+    assert search._validate_plan_weights({"focus": 9.0, "timed": True}) == {"focus": 9.0, "timed": True}
+
+
+def test_evaluate_accepts_dict_plan_weights_and_rejects_unknown_fields():
+    s, _ = game_state()
+    stats = search.evaluate(
+        s.copy(),
+        rng=random.Random(11),
+        max_rollouts=24,
+        solver="race",
+        workers=1,
+        plan_weights={"focus": 9.5, "good": 80.0, "timed": True},
+        battle_policy="heuristic",
+    )
+    assert set(stats) == set(legal_actions(s))
+    assert search.best(stats) in legal_actions(s)
+
+    with pytest.raises(ValueError, match="invalid plan_weights"):
+        search.evaluate(
+            s.copy(),
+            rng=random.Random(11),
+            max_rollouts=16,
+            solver="race",
+            workers=1,
+            plan_weights={"unknown_weight_key": 1.0},
+            battle_policy="heuristic",
+        )
+
+    # PyExam.evaluate rejects unknown plan_weights string directly (fail closed).
+    ex = search._rust.state_to_exam(s, seed=0)
+    with pytest.raises(ValueError, match="unknown plan weights"):
+        ex.evaluate(max_rollouts=8, workers=1, seed=1, plan_weights="not-a-plan")

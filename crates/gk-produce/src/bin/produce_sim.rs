@@ -8,7 +8,8 @@ use gk_exam::DistillModel;
 use gk_produce::pick::WeekHeuristicParams;
 use gk_produce::rating::PRODUCE_GRADE_THRESHOLDS;
 use gk_produce::loadout::{
-    AccountBonus, Inventory, attach_rental_to_loadout, load_saved_loadout, parse_rental_support,
+    AccountBonus, Inventory, attach_rental_to_loadout, load_saved_loadout_file,
+    parse_rental_support,
 };
 use gk_produce::loadout_search::{
     SearchOptions, SearchReport, candidates, fast_search_loadout, noise_study,
@@ -441,12 +442,12 @@ fn main() {
     } else {
         AccountBonus::live_default()
     };
-    let (support, loadout_label) = if args.search_loadout || args.noise_study {
+    let (support, loadout_plan_weights, loadout_battle_policy, loadout_label) = if args.search_loadout || args.noise_study {
         let s = match args.preset {
             SupportPreset::Default => None,
             SupportPreset::AgitatoLive => Some(SupportLoadout::agitato_live_preset()),
         };
-        (s, args.preset.label().to_string())
+        (s, None, None, args.preset.label().to_string())
     } else if let Some(path) = &args.loadout_path {
         let Some(cats) = env.catalogs.as_ref() else {
             eprintln!("error: supports.json / memories.json missing in the master dir; rerun tools/exam/masterdata.py");
@@ -462,7 +463,7 @@ fn main() {
                 process::exit(2);
             })
         });
-        let lo = load_saved_loadout(path, cats, &info.plan, rental.as_ref(), account_bonus)
+        let (lo, saved) = load_saved_loadout_file(path, cats, &info.plan, rental.as_ref(), account_bonus)
             .unwrap_or_else(|e| {
                 eprintln!("error: {e}");
                 process::exit(2);
@@ -471,7 +472,7 @@ fn main() {
             Some(r) => format!("{} + rental {} {} Lv{}", path.display(), r.id, r.name, r.level),
             None => path.display().to_string(),
         };
-        (Some(lo), lbl)
+        (Some(lo), saved.plan_weights, saved.battle_policy, lbl)
     } else if let Some(spec) = &args.rental_support {
         let Some(cats) = env.catalogs.as_ref() else {
             eprintln!("error: supports.json / memories.json missing in the master dir; rerun tools/exam/masterdata.py");
@@ -494,13 +495,13 @@ fn main() {
             process::exit(2);
         }
         let lbl = format!("{} + rental {} {} Lv{}", args.preset.label(), rental.id, rental.name, rental.level);
-        (Some(lo), lbl)
+        (Some(lo), None, None, lbl)
     } else {
         let s = match args.preset {
             SupportPreset::Default => None,
             SupportPreset::AgitatoLive => Some(SupportLoadout::agitato_live_preset()),
         };
-        (s, args.preset.label().to_string())
+        (s, None, None, args.preset.label().to_string())
     };
     let base_cfg = ProduceSimConfig {
         idol: args.idol.clone(),
@@ -510,6 +511,8 @@ fn main() {
         rank_by_evaluation: args.rank_by_evaluation,
         legacy_mechanics: args.legacy_mechanics,
         support,
+        plan_weights: loadout_plan_weights,
+        battle_policy: loadout_battle_policy,
         challenge: if args.no_challenge_items {
             Some(ChallengeLoadout::disabled())
         } else {

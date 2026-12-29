@@ -5333,6 +5333,7 @@ class ProduceState:
                 float(eval_stats.get("da", 0)),
                 float(eval_stats.get("vi", 0)),
             )
+        _attach_loadout_battle_policy(cfg, self)
         return cfg
 
     def note_rest(self, kind: Any) -> None:
@@ -15382,6 +15383,18 @@ def _intro_lesson_targets(state: ProduceState, family: str | None) -> tuple[prod
     return (matches[0], None) if len(matches) == 1 else (None, None)
 
 
+def _attach_loadout_battle_policy(target: dict[str, Any], state: ProduceState) -> None:
+    """Copy optional per-loadout `plan_weights` and `battle_policy` from `state.terminal_setup`."""
+    setup = getattr(state, "terminal_setup", None)
+    if not isinstance(setup, Mapping):
+        return
+    if setup.get("plan_weights") is not None:
+        pw = setup["plan_weights"]
+        target["plan_weights"] = dict(pw) if isinstance(pw, Mapping) else pw
+    if setup.get("battle_policy") is not None:
+        target["battle_policy"] = setup["battle_policy"]
+
+
 def _exam_battle_spec(state: ProduceState, exam_kind: str) -> dict[str, Any] | None:
     """Build each candidate from unscaled master data, including its own pass line and utility."""
     espec = produce_master.exam_spec(exam_kind, idol=state.idol or None)
@@ -15587,6 +15600,7 @@ async def _run_battle_handoff(
             state._applied_sig_item = sig_item
     known_items = _merge_battle_items(state.items, None, sig_item=sig_item, plan=state.resolve_plan())
     if battle_spec is not None:
+        _attach_loadout_battle_policy(battle_spec, state)
         battle_spec["items"] = list(known_items)
         if state.battle_items_verified and known_items:
             battle_spec["items_verified"] = True

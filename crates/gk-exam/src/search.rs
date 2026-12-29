@@ -39,8 +39,34 @@ pub const CALIBRATION_RACE: [(f64, f64); 5] = [
     (0.875, 1.248),
 ];
 
+/// Per-loadout battle policy routing mode.
+///
+/// - `Auto` (default): use `should_use_heuristic_for_state` / `should_use_heuristic_for_deck`.
+/// - `Heuristic`: force plan/loadout heuristic rollouts (bypass distilled model).
+/// - `Distilled`: force distilled policy model rollouts (fail closed if no model is loaded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BattlePolicyMode {
+    #[default]
+    Auto,
+    Heuristic,
+    Distilled,
+}
+
+/// Resolve whether heuristic rollouts should be used given an explicit [`BattlePolicyMode`]
+/// and the plan/deck-derived default (`default_heuristic`).
+#[inline]
+pub const fn resolve_use_heuristic(mode: BattlePolicyMode, default_heuristic: bool) -> bool {
+    match mode {
+        BattlePolicyMode::Auto => default_heuristic,
+        BattlePolicyMode::Heuristic => true,
+        BattlePolicyMode::Distilled => false,
+    }
+}
+
 /// Plan-fitted state evaluation weights (`search.WEIGHTS`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct PlanWeights {
     pub imp: f64,
     pub focus: f64,
@@ -58,65 +84,45 @@ pub struct PlanWeights {
     pub perfect_good: f64,
     pub timed: bool,
     /// Value per 好調 stack beyond remaining turns (scales 絶好調 & threshold events).
-    #[serde(default)]
     pub good_excess: f64,
     /// Reachable deck genki/motivation `ScorePct` finisher potential (やる気).
-    #[serde(default)]
     pub finisher: f64,
     /// Reachable deck impression `ScorePct` finisher potential (好印象).
-    #[serde(default)]
     pub imp_finisher: f64,
     /// Expected genki gains per turn per やる気 (projects future genki for finishers).
-    #[serde(default)]
     pub mot_genki: f64,
     /// Value of remaining usable `plays_left` this turn.
-    #[serde(default)]
     pub play: f64,
     /// Baseline value per remaining turn × max future multiplier (rewards `extra_turn`).
-    #[serde(default)]
     pub turn_val: f64,
     /// Value of `gain_*` pct buffs, `cost_cut`, `half_cost`, `repeat`, and `debuff_immune`.
-    #[serde(default)]
     pub buff: f64,
     /// Penalty per active debuff stack in `debuff_order`.
-    #[serde(default)]
     pub debuff: f64,
     /// Value of installed triggers (permanent & multi-turn engines).
-    #[serde(default)]
     pub trig: f64,
     /// Value of pending unconditional delayed score/draw effects.
-    #[serde(default)]
     pub delayed: f64,
     /// Penalty per trouble card (`眠気` etc.) in active piles.
-    #[serde(default)]
     pub trouble: f64,
     /// Penalty scale for `no_genki` turns blocking motivation-scaled genki gains.
-    #[serde(default)]
     pub no_genki: f64,
     /// Expected `好印象` gained per future turn from deck cards & stage gimmicks
     /// (projects future `好印象` for `%好印象` finishers & triggers).
-    #[serde(default)]
     pub imp_rate: f64,
     /// Value per expected `Effect::ExtraPlay` firing in active triggers (`eval_effect_value`).
-    #[serde(default)]
     pub trig_extra_play: f64,
     /// Value per expected `Effect::Draw` card in active triggers (`eval_effect_value`).
-    #[serde(default)]
     pub trig_draw: f64,
     /// Value per pending delayed `Effect::ExtraPlay` (`eval_effect_value`).
-    #[serde(default)]
     pub delayed_extra_play: f64,
     /// Value multiplier (in units of `w.good`) per pending delayed `Effect::Gain(Resource::Good)`.
-    #[serde(default)]
     pub delayed_gain_good: f64,
     /// Value multiplier (in units of `w.good`) for `PctKind::Add(Resource::Good)` buffs.
-    #[serde(default)]
     pub pct_add_good: f64,
     /// Value multiplier (in units of `w.good`) for `PctKind::Gain(Resource::Good)` pct buffs.
-    #[serde(default)]
     pub pct_gain_good: f64,
     /// Value multiplier for `PctKind::BoostFocus` / `PctKind::BoostGood` buffs.
-    #[serde(default)]
     pub pct_boost_sense: f64,
 }
 
@@ -827,8 +833,15 @@ fn compute_deck_profile(s: &State) -> DeckProfile {
 /// `no_genki`, `good_excess`) directly from the actual cards in `s.cards`, scheduled stage
 /// gimmicks in `s.delayed`, and remaining battle horizon `s.max_turns` once per search.
 pub fn weights_for(s: &State) -> PlanWeights {
+    weights_for_with_base(s, PlanWeights::for_plan(plan_of(s)))
+}
+
+/// Apply deck- and schedule-derived mechanic scaling to an explicit base [`PlanWeights`].
+///
+/// Preserves Logic (`imp_rate`/`motivation`/`genki`) scaling and Sense (`good_excess`)
+/// gating when custom per-loadout `base` weights are supplied.
+pub fn weights_for_with_base(s: &State, mut w: PlanWeights) -> PlanWeights {
     let plan = plan_of(s);
-    let mut w = PlanWeights::for_plan(plan);
     if !w.timed {
         return w;
     }
@@ -4944,7 +4957,10 @@ fn evaluate_inner(
         };
     }
 
-    let w = cfg.weights.unwrap_or_else(|| weights_for(s));
+    let w = cfg
+        .weights
+        .map(|b| weights_for_with_base(s, b))
+        .unwrap_or_else(|| weights_for(s));
     let owned_pool_map = match (model, ext_pool_map) {
         (Some(m), None) => Some(m.map_pool_for_state(s)),
         _ => None,
@@ -5433,7 +5449,10 @@ pub fn evaluate_spread(
     let acts = legal_actions(s);
     if acts.len() == 1 {
         let a = acts[0];
-        let w = cfg.weights.unwrap_or_else(|| weights_for(s));
+        let w = cfg
+            .weights
+            .map(|b| weights_for_with_base(s, b))
+            .unwrap_or_else(|| weights_for(s));
         let pool_map = model.map(|m| m.map_pool_for_state(s));
         let policy = match (model, pool_map.as_ref()) {
             (Some(m), Some(map)) => RolloutPolicy::Distilled {
@@ -7494,7 +7513,10 @@ pub fn beam_evaluate(s: &State, cfg: &BeamConfig, model: Option<&DistillModel>) 
         };
     }
 
-    let w = cfg.weights.unwrap_or_else(|| weights_for(s));
+    let w = cfg
+        .weights
+        .map(|b| weights_for_with_base(s, b))
+        .unwrap_or_else(|| weights_for(s));
     let pool_map = model.map(|m| m.map_pool_for_state(s));
     let policy = match (model, pool_map.as_ref()) {
         (Some(m), Some(map)) => RolloutPolicy::Distilled {
@@ -8088,7 +8110,9 @@ pub fn rollout_decks(
     workers: usize,
     model: Option<&DistillModel>,
 ) -> Vec<DeckEvalRow> {
-    rollout_decks_with_utility(lib, decks, stage, n_deals, seed0, coupled, workers, model, None)
+    rollout_decks_with_weights(
+        lib, decks, stage, n_deals, seed0, coupled, workers, model, None, None,
+    )
 }
 
 /// Evaluate a batch of candidate decks over `n_deals` playouts with an optional [`BattleUtility`].
@@ -8103,6 +8127,26 @@ pub fn rollout_decks_with_utility(
     workers: usize,
     model: Option<&DistillModel>,
     utility: Option<&BattleUtility>,
+) -> Vec<DeckEvalRow> {
+    rollout_decks_with_weights(
+        lib, decks, stage, n_deals, seed0, coupled, workers, model, utility, None,
+    )
+}
+
+/// Evaluate a batch of candidate decks over `n_deals` playouts with optional [`BattleUtility`]
+/// and optional custom base [`PlanWeights`].
+#[allow(clippy::too_many_arguments)]
+pub fn rollout_decks_with_weights(
+    lib: &BTreeMap<String, Card>,
+    decks: &[Vec<Card>],
+    stage: &StageSetup,
+    n_deals: usize,
+    seed0: u64,
+    coupled: bool,
+    workers: usize,
+    model: Option<&DistillModel>,
+    utility: Option<&BattleUtility>,
+    weights: Option<PlanWeights>,
 ) -> Vec<DeckEvalRow> {
     if decks.is_empty() {
         return Vec::new();
@@ -8141,7 +8185,9 @@ pub fn rollout_decks_with_utility(
                     horizon: 0,
                 },
                 _ => RolloutPolicy::Heuristic {
-                    weights: weights_for(&s),
+                    weights: weights
+                        .map(|b| weights_for_with_base(&s, b))
+                        .unwrap_or_else(|| weights_for(&s)),
                     eps: 0.0,
                     depth: 1,
                 },
@@ -8385,7 +8431,10 @@ pub fn nested2_evaluate(
 
     let worlds = cfg.worlds.max(1);
     let leaf_rollouts = cfg.leaf_rollouts.max(1);
-    let w = cfg.weights.unwrap_or_else(|| weights_for(s));
+    let w = cfg
+        .weights
+        .map(|b| weights_for_with_base(s, b))
+        .unwrap_or_else(|| weights_for(s));
     let owned_pool_map = model.map(|m| m.map_pool_for_state(s));
     let policy = match (model, owned_pool_map.as_ref()) {
         (Some(m), Some(map)) => RolloutPolicy::Distilled {
@@ -9807,6 +9856,84 @@ mod intra_turn_unit_tests {
             r_clear.total_rollouts <= 32,
             "expected Stage-1 early exit without Stage 2, got {} rollouts",
             r_clear.total_rollouts
+        );
+    }
+
+    #[test]
+    fn plan_weights_partial_serde_defaults_and_rejects_unknown_fields() {
+        let empty: PlanWeights = serde_json::from_str("{}").expect("empty object uses defaults");
+        assert_eq!(empty, PlanWeights::default());
+        assert_eq!(empty.imp, 1.0);
+        assert_eq!(empty.focus_h, 6);
+        assert_eq!(empty.imp_rate, 0.5);
+
+        let partial: PlanWeights =
+            serde_json::from_str(r#"{"focus": 9.5, "timed": true}"#).expect("partial object");
+        assert_eq!(partial.focus, 9.5);
+        assert!(partial.timed);
+        assert_eq!(partial.imp, PlanWeights::default().imp);
+        assert_eq!(partial.good, PlanWeights::default().good);
+
+        let sense_json = serde_json::to_string(&PlanWeights::sense()).unwrap();
+        let sense_rt: PlanWeights = serde_json::from_str(&sense_json).unwrap();
+        assert_eq!(sense_rt, PlanWeights::sense());
+
+        let logic_json = serde_json::to_string(&PlanWeights::logic()).unwrap();
+        let logic_rt: PlanWeights = serde_json::from_str(&logic_json).unwrap();
+        assert_eq!(logic_rt, PlanWeights::logic());
+
+        let unknown: Result<PlanWeights, _> = serde_json::from_str(r#"{"bogus_weight": 1.0}"#);
+        assert!(unknown.is_err(), "unknown PlanWeights field must fail closed");
+    }
+
+    #[test]
+    fn battle_policy_mode_serde_and_resolve_use_heuristic() {
+        assert_eq!(BattlePolicyMode::default(), BattlePolicyMode::Auto);
+        for (raw, expected) in [
+            ("\"auto\"", BattlePolicyMode::Auto),
+            ("\"heuristic\"", BattlePolicyMode::Heuristic),
+            ("\"distilled\"", BattlePolicyMode::Distilled),
+        ] {
+            let parsed: BattlePolicyMode = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected);
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), raw);
+        }
+        assert!(serde_json::from_str::<BattlePolicyMode>("\"unknown\"").is_err());
+
+        assert!(!resolve_use_heuristic(BattlePolicyMode::Auto, false));
+        assert!(resolve_use_heuristic(BattlePolicyMode::Auto, true));
+        assert!(resolve_use_heuristic(BattlePolicyMode::Heuristic, false));
+        assert!(resolve_use_heuristic(BattlePolicyMode::Heuristic, true));
+        assert!(!resolve_use_heuristic(BattlePolicyMode::Distilled, false));
+        assert!(!resolve_use_heuristic(BattlePolicyMode::Distilled, true));
+    }
+
+    #[test]
+    fn weights_for_with_base_preserves_deck_profile_scaling() {
+        let cards = load_cards(&rules_dir()).expect("load cards");
+        let mut rng = Rng::seed_from_u64(404);
+        let deck_names = [
+            "笑顔の基本",
+            "セリフの基本",
+            "ラブリーウインク+",
+            "イメトレ+",
+            "ハートの合図+",
+        ];
+        let deck: Vec<Card> = deck_names.iter().map(|&n| cards[n].clone()).collect();
+        let s = new_state(&deck, &[2.0, 2.5, 3.0, 4.0], 30, &mut rng, None, Some(&cards), true);
+        let base_logic = PlanWeights::for_plan("ロジック");
+        let w_default = weights_for(&s);
+        let w_same = weights_for_with_base(&s, base_logic);
+        assert_eq!(w_default, w_same);
+
+        let mut doubled = base_logic;
+        doubled.imp *= 2.0;
+        let w_doubled = weights_for_with_base(&s, doubled);
+        assert!(
+            (w_doubled.imp - 2.0 * w_default.imp).abs() < 1e-9,
+            "expected proportional imp scaling: {} vs {}",
+            w_doubled.imp,
+            w_default.imp
         );
     }
 }

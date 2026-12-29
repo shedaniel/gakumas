@@ -3,7 +3,7 @@
 use super::*;
 use crate::loadout::plan_allows;
 use crate::pick::{eval_deck, weekly::Midterm};
-use gk_exam::{playout_with_policy, weights_for, RolloutPolicy};
+use gk_exam::{PlanWeights, RolloutPolicy, playout_with_policy, weights_for, weights_for_with_base};
 
 /// Caller supplies only observed options, including Skip iff actually allowed.
 /// Indices always refer to the pre-decision deck. Change is a *known* exchange,
@@ -339,6 +339,7 @@ pub(in crate::sim) fn play(
     mut state: gk_exam::State,
     mut rng: gk_exam::KeyedRng,
     model: Option<&DistillModel>,
+    plan_weights: Option<PlanWeights>,
 ) -> gk_exam::State {
     let map = model.map(|m| m.map_pool(&state.pool));
     let policy = match (model, map.as_ref()) {
@@ -349,7 +350,9 @@ pub(in crate::sim) fn play(
             horizon: 0,
         },
         _ => RolloutPolicy::Heuristic {
-            weights: weights_for(&state),
+            weights: plan_weights
+                .map(|b| weights_for_with_base(&state, b))
+                .unwrap_or_else(|| weights_for(&state)),
             eps: 0.,
             depth: 1,
         },

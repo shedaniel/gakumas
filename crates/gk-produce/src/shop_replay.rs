@@ -5,7 +5,10 @@ use crate::loadout::{
     InvSupport, LoadoutSpec, TriggerKind, build_loadout, plan_allows, resolve_support,
 };
 use crate::pick::{normalize_stage_spec, paired_stats, resolve_drink_slots};
-use gk_exam::{DeckEvalRow, RolloutPolicy, build_keyed_state, playout_with_policy, weights_for};
+use gk_exam::{
+    DeckEvalRow, RolloutPolicy, build_keyed_state, playout_with_policy, resolve_use_heuristic,
+    weights_for, weights_for_with_base,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -202,12 +205,13 @@ fn eval_drink_loadouts(
 
     let deals = opts.deals.max(1);
     let workers = gk_exam::clamp_workers(opts.workers);
-    let model = if crate::pick::should_use_heuristic_for_deck(
+    let default_heur = crate::pick::should_use_heuristic_for_deck(
         Some(state.info.plan.as_str()),
         &norm.deck,
         &state.env.cards,
         &norm.custom_cards,
-    ) {
+    );
+    let model = if resolve_use_heuristic(norm.battle_policy.unwrap_or_default(), default_heur) {
         None
     } else {
         state.model
@@ -256,7 +260,10 @@ fn eval_drink_loadouts(
                         horizon: 0,
                     },
                     _ => RolloutPolicy::Heuristic {
-                        weights: weights_for(&s),
+                        weights: norm
+                            .plan_weights
+                            .map(|b| weights_for_with_base(&s, b))
+                            .unwrap_or_else(|| weights_for(&s)),
                         eps: 0.0,
                         depth: 1,
                     },

@@ -2,7 +2,9 @@
 //! balance and recording the single use belong to the controller.
 use std::{collections::BTreeMap, sync::Arc};
 
-use gk_exam::{build_keyed_state, CardPool, DistillModel, ExamRng, Objective, Rng};
+use gk_exam::{
+    build_keyed_state, resolve_use_heuristic, CardPool, DistillModel, ExamRng, Objective, Rng,
+};
 use gk_rules::{Card, Drink};
 use serde::{Deserialize, Serialize};
 
@@ -326,7 +328,8 @@ pub fn evaluate_final_retry(
     }
     let plan = infer_plan(&norm, &[], cards);
     // POLICY[PICK-03] Align final retry rollouts with live road.py / sim.rs policy routing.
-    let uses_heuristic = should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards);
+    let default_heuristic = should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards);
+    let uses_heuristic = resolve_use_heuristic(spec.battle_policy.unwrap_or_default(), default_heuristic);
     if !uses_heuristic && model.is_none() {
         return Err(invalid(
             "need a final exam, at least two deals and the search policy",
@@ -364,7 +367,16 @@ pub fn evaluate_final_retry(
             let (mut state, rng) = build_keyed_state(Arc::clone(&pool), &ids, &stage, seed, true);
             state.set_drink_slots(slots.clone());
             state.set_utility(Some(util.clone()));
-            play_searched_battle(state, rng, seed, Objective::Mean, SEARCH_ROLLOUTS, battle_model).score
+            play_searched_battle(
+                state,
+                rng,
+                seed,
+                Objective::Mean,
+                SEARCH_ROLLOUTS,
+                battle_model,
+                spec.plan_weights,
+            )
+            .score
         };
         (play(false), play(true))
     };
@@ -537,5 +549,25 @@ mod tests {
         let anom_res =
             evaluate_final_retry(&make_spec("anom_card", "アノマリー"), &observed(), &cards, &drinks, None, opts, None);
         assert!(anom_res.is_err(), "Anomaly final retry must still require a distilled model");
+
+        // Per-loadout battle_policy overrides default routing cleanly.
+        let mut anom_heur = make_spec("anom_card", "アノマリー");
+        anom_heur.battle_policy = Some(gk_exam::BattlePolicyMode::Heuristic);
+        anom_heur.plan_weights = Some(gk_exam::PlanWeights::default_plan());
+        let anom_heur_res =
+            evaluate_final_retry(&anom_heur, &observed(), &cards, &drinks, None, opts, None);
+        assert!(
+            anom_heur_res.is_ok(),
+            "battle_policy=heuristic should bypass distilled model: {anom_heur_res:?}"
+        );
+
+        let mut sense_distilled = make_spec("sense_card", "センス");
+        sense_distilled.battle_policy = Some(gk_exam::BattlePolicyMode::Distilled);
+        let sense_distilled_res =
+            evaluate_final_retry(&sense_distilled, &observed(), &cards, &drinks, None, opts, None);
+        assert!(
+            sense_distilled_res.is_err(),
+            "battle_policy=distilled must fail closed when model is None"
+        );
     }
 }

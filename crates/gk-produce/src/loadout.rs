@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::Path;
 
+use gk_exam::{BattlePolicyMode, PlanWeights};
 use gk_rules::{Card, CardModData, CardType, Effect, Resource, StanceKind};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -1640,6 +1641,10 @@ pub struct SavedLoadoutFile {
     pub rental_support: Option<OwnedSupport>,
     #[serde(default)]
     pub memories: Vec<OwnedMemory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_weights: Option<PlanWeights>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battle_policy: Option<BattlePolicyMode>,
 }
 
 /// Parse a CLI rental support spec `<id>[:level[:limit_break]]` against the support catalog.
@@ -1671,6 +1676,31 @@ pub fn parse_rental_support(cats: &LoadoutCatalogs, spec: &str) -> Result<OwnedS
     .ok_or_else(|| ProduceError::InvalidConfig(format!("rental support `{id}` not in supports.json")))
 }
 
+/// Parse a saved loadout JSON string (`SearchReport` or `LoadoutSpec`), returning both
+/// the built [`SupportLoadout`] and the parsed [`SavedLoadoutFile`] metadata (including
+/// optional per-loadout `plan_weights` and `battle_policy`).
+pub fn load_saved_loadout_json_file(
+    json: &str,
+    cats: &LoadoutCatalogs,
+    plan: &str,
+    rental_override: Option<&OwnedSupport>,
+    account: AccountBonus,
+) -> Result<(SupportLoadout, SavedLoadoutFile), ProduceError> {
+    let saved: SavedLoadoutFile = serde_json::from_str(json).map_err(|e| {
+        ProduceError::InvalidConfig(format!("failed to parse loadout JSON: {e}"))
+    })?;
+    let mut supports = saved.supports.clone();
+    if let Some(r) = rental_override.or(saved.rental_support.as_ref()) {
+        supports.push(r.clone());
+    }
+    let spec = LoadoutSpec {
+        supports,
+        memories: saved.memories.clone(),
+    };
+    let loadout = build_loadout_with_account(cats, &spec, plan, account)?;
+    Ok((loadout, saved))
+}
+
 /// Parse a saved loadout JSON string (`SearchReport` or `LoadoutSpec`) and build a [`SupportLoadout`].
 /// If `rental_override` is `Some`, it attaches/replaces the JSON's `rental_support`.
 pub fn load_saved_loadout_json(
@@ -1680,18 +1710,32 @@ pub fn load_saved_loadout_json(
     rental_override: Option<&OwnedSupport>,
     account: AccountBonus,
 ) -> Result<SupportLoadout, ProduceError> {
-    let saved: SavedLoadoutFile = serde_json::from_str(json).map_err(|e| {
-        ProduceError::InvalidConfig(format!("failed to parse loadout JSON: {e}"))
+    load_saved_loadout_json_file(json, cats, plan, rental_override, account).map(|(lo, _)| lo)
+}
+
+/// Load a saved loadout JSON (`SearchReport` or `LoadoutSpec`), returning both the built
+/// [`SupportLoadout`] and the parsed [`SavedLoadoutFile`] metadata.
+pub fn load_saved_loadout_file(
+    path: impl AsRef<Path>,
+    cats: &LoadoutCatalogs,
+    plan: &str,
+    rental_override: Option<&OwnedSupport>,
+    account: AccountBonus,
+) -> Result<(SupportLoadout, SavedLoadoutFile), ProduceError> {
+    let p = path.as_ref();
+    let text = fs::read_to_string(p).map_err(|e| {
+        ProduceError::InvalidConfig(format!("failed to read loadout {}: {e}", p.display()))
     })?;
-    let mut supports = saved.supports;
-    if let Some(r) = rental_override.or(saved.rental_support.as_ref()) {
-        supports.push(r.clone());
-    }
-    let spec = LoadoutSpec {
-        supports,
-        memories: saved.memories,
-    };
-    build_loadout_with_account(cats, &spec, plan, account)
+    load_saved_loadout_json_file(&text, cats, plan, rental_override, account).map_err(|e| match e {
+        ProduceError::InvalidConfig(msg) if msg.starts_with("failed to parse loadout JSON:") => {
+            ProduceError::InvalidConfig(msg.replacen(
+                "failed to parse loadout JSON:",
+                &format!("failed to parse loadout {}:", p.display()),
+                1,
+            ))
+        }
+        other => other,
+    })
 }
 
 /// Load a saved loadout JSON (`SearchReport` or `LoadoutSpec`) and build a [`SupportLoadout`].
@@ -1703,20 +1747,7 @@ pub fn load_saved_loadout(
     rental_override: Option<&OwnedSupport>,
     account: AccountBonus,
 ) -> Result<SupportLoadout, ProduceError> {
-    let p = path.as_ref();
-    let text = fs::read_to_string(p).map_err(|e| {
-        ProduceError::InvalidConfig(format!("failed to read loadout {}: {e}", p.display()))
-    })?;
-    load_saved_loadout_json(&text, cats, plan, rental_override, account).map_err(|e| match e {
-        ProduceError::InvalidConfig(msg) if msg.starts_with("failed to parse loadout JSON:") => {
-            ProduceError::InvalidConfig(msg.replacen(
-                "failed to parse loadout JSON:",
-                &format!("failed to parse loadout {}:", p.display()),
-                1,
-            ))
-        }
-        other => other,
-    })
+    load_saved_loadout_file(path, cats, plan, rental_override, account).map(|(lo, _)| lo)
 }
 
 /// Attach a rental support card to an existing preset [`SupportLoadout`] without adding
@@ -2501,5 +2532,34 @@ mod tests {
         assert!(raw.para_bonus_pct.vi.abs() < 1e-9);
         assert_eq!(raw.bonus_max_stamina, 0);
         assert_eq!(raw.initial_p_points, 0);
+    }
+
+    #[test]
+    fn saved_loadout_file_roundtrips_plan_weights_and_battle_policy() {
+        let empty = SavedLoadoutFile::default();
+        let empty_json = serde_json::to_string(&empty).unwrap();
+        assert!(!empty_json.contains("plan_weights"));
+        assert!(!empty_json.contains("battle_policy"));
+
+        let custom = SavedLoadoutFile {
+            idol: Some("idol_a".into()),
+            plan: Some("センス".into()),
+            plan_weights: Some(PlanWeights::sense()),
+            battle_policy: Some(BattlePolicyMode::Heuristic),
+            ..Default::default()
+        };
+        let raw = serde_json::to_string(&custom).unwrap();
+        let rt: SavedLoadoutFile = serde_json::from_str(&raw).unwrap();
+        assert_eq!(rt.plan_weights, Some(PlanWeights::sense()));
+        assert_eq!(rt.battle_policy, Some(BattlePolicyMode::Heuristic));
+
+        assert!(
+            serde_json::from_str::<SavedLoadoutFile>(r#"{"battle_policy":"bogus"}"#).is_err(),
+            "malformed battle_policy must fail closed"
+        );
+        assert!(
+            serde_json::from_str::<SavedLoadoutFile>(r#"{"plan_weights":{"bogus":1.0}}"#).is_err(),
+            "malformed plan_weights must fail closed"
+        );
     }
 }

@@ -4010,3 +4010,76 @@ def test_wave69b_dedup_bit_exact_parity_with_rust_produce_terminal(monkeypatch):
         assert dedup_by_idx[i]["paired_se_vs_base"] == full_by_idx[i]["paired_se_vs_base"]
         assert dedup_by_idx[i]["win_rate_vs_base"] == full_by_idx[i]["win_rate_vs_base"]
 
+
+def test_normalize_setup_preserves_and_strips_plan_weights_and_battle_policy():
+    stripped = terminal._normalize_setup({
+        "idol": "idol_a",
+        "supports": [{"id": "s1"}, None],
+        "memories": [],
+        "rental_support": None,
+        "plan_weights": None,
+        "battle_policy": None,
+    })
+    assert "plan_weights" not in stripped
+    assert "battle_policy" not in stripped
+    assert stripped["supports"] == [{"id": "s1"}]
+
+    preserved = terminal._normalize_setup({
+        "idol": "idol_a",
+        "supports": [],
+        "memories": [],
+        "plan_weights": {"focus": 8.5, "timed": True},
+        "battle_policy": "heuristic",
+    })
+    assert preserved["plan_weights"] == {"focus": 8.5, "timed": True}
+    assert preserved["battle_policy"] == "heuristic"
+
+
+def test_attach_loadout_battle_policy_copies_only_present_fields():
+    from gk.agent import produce
+
+    st = ProduceState(
+        "case",
+        terminal_setup={
+            "idol": "idol_a",
+            "plan_weights": {"focus": 8.5, "timed": True},
+            "battle_policy": "heuristic",
+        },
+    )
+    spec: dict = {"kind": "final"}
+    produce._attach_loadout_battle_policy(spec, st)
+    assert spec["plan_weights"] == {"focus": 8.5, "timed": True}
+    assert spec["battle_policy"] == "heuristic"
+
+    st_empty = ProduceState("case", terminal_setup={"idol": "idol_a", "plan_weights": None, "battle_policy": None})
+    spec_empty: dict = {"kind": "final"}
+    produce._attach_loadout_battle_policy(spec_empty, st_empty)
+    assert "plan_weights" not in spec_empty
+    assert "battle_policy" not in spec_empty
+
+
+def test_to_state_cfg_preserves_plan_weights_and_battle_policy():
+    st = ProduceState(
+        "case",
+        plan="センス",
+        week=5,
+        stamina=25,
+        max_stamina=30,
+        deck=["眠気"],
+        terminal_setup={
+            "idol": "idol_a",
+            "plan_weights": {"focus": 8.5, "timed": True},
+            "battle_policy": "heuristic",
+        },
+    )
+    cfg = st.to_state_cfg()
+    assert cfg["plan_weights"] == {"focus": 8.5, "timed": True}
+    assert cfg["battle_policy"] == "heuristic"
+    # Mutating returned cfg must not alias terminal_setup.
+    cfg["plan_weights"]["focus"] = 1.0
+    assert st.terminal_setup["plan_weights"]["focus"] == 8.5
+
+    st_none = ProduceState("case", plan="センス", week=5, stamina=25, max_stamina=30, deck=["眠気"])
+    cfg_none = st_none.to_state_cfg()
+    assert "plan_weights" not in cfg_none
+    assert "battle_policy" not in cfg_none

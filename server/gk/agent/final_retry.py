@@ -555,6 +555,8 @@ def capture(state, stage, result, started):
         return
     cfg = dict(copy.deepcopy(stage), exam_kind="final", week=state.total_weeks, plan=state.plan,
                max_stamina=max(stage["stamina"], state.max_stamina))
+    from gk.agent.produce import _attach_loadout_battle_policy
+    _attach_loadout_battle_policy(cfg, state)
     missing = []
     for name in cfg["drinks"]:
         drink = sim.load_drinks().get(resolve.rules_canonical("drink", name) or name)

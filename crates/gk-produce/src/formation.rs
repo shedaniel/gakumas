@@ -4,6 +4,7 @@ use crate::loadout::{
 };
 use crate::sim::{ChallengeLoadout, ProduceSimConfig, ProduceSimEnv, StartChoice, SupportLoadout};
 use crate::ProduceError::{self, InvalidConfig};
+use gk_exam::{BattlePolicyMode, PlanWeights};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -128,6 +129,33 @@ pub fn second(env: &ProduceSimEnv) -> Result<ProduceSimConfig, ProduceError> {
     load(env, include_str!("../fixtures/agitato/second.json"))
 }
 
+#[derive(Deserialize)]
+struct SetupMemory {
+    idx: u32,
+    card: crate::loadout::MemoryCard,
+}
+
+fn default_producer_level() -> u32 {
+    crate::sim::DEFAULT_PRODUCER_LEVEL
+}
+
+#[derive(Deserialize)]
+struct Setup {
+    idol: String,
+    supports: [InvSupport; 5],
+    #[serde(default)]
+    rental_support: Option<InvSupport>,
+    memories: [SetupMemory; 4],
+    #[serde(default)]
+    challenge: Vec<String>,
+    #[serde(default = "default_producer_level")]
+    producer_level: u32,
+    #[serde(default)]
+    plan_weights: Option<PlanWeights>,
+    #[serde(default)]
+    battle_policy: Option<BattlePolicyMode>,
+}
+
 /// Restore a recorded setup using its original support levels and memory identities
 /// from an already-loaded [`crate::loadout::Inventory`].
 pub fn restore_setup_with_inventory(
@@ -136,26 +164,6 @@ pub fn restore_setup_with_inventory(
     config: &mut ProduceSimConfig,
     json: &str,
 ) -> Result<(), ProduceError> {
-    #[derive(Deserialize)]
-    struct Memory {
-        idx: u32,
-        card: crate::loadout::MemoryCard,
-    }
-    fn default_producer_level() -> u32 {
-        crate::sim::DEFAULT_PRODUCER_LEVEL
-    }
-    #[derive(Deserialize)]
-    struct Setup {
-        idol: String,
-        supports: [InvSupport; 5],
-        #[serde(default)]
-        rental_support: Option<InvSupport>,
-        memories: [Memory; 4],
-        #[serde(default)]
-        challenge: Vec<String>,
-        #[serde(default = "default_producer_level")]
-        producer_level: u32,
-    }
     let setup: Setup = parse(json)?;
     let info = env
         .master
@@ -201,6 +209,8 @@ pub fn restore_setup_with_inventory(
         Some(ChallengeLoadout::from_items(setup.challenge, info))
     };
     config.producer_level = setup.producer_level;
+    config.plan_weights = setup.plan_weights;
+    config.battle_policy = setup.battle_policy;
     Ok(())
 }
 
@@ -213,4 +223,55 @@ pub fn restore_setup(
 ) -> Result<(), ProduceError> {
     let inv = crate::loadout::Inventory::load(inventory)?;
     restore_setup_with_inventory(env, &inv, config, json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_schema_parses_and_validates_plan_weights_and_battle_policy() {
+        let valid = serde_json::json!({
+            "idol": "idol_a",
+            "supports": [{}, {}, {}, {}, {}],
+            "memories": [
+                {"idx": 0, "card": {"name": "a"}},
+                {"idx": 1, "card": {"name": "b"}},
+                {"idx": 2, "card": {"name": "c"}},
+                {"idx": 3, "card": {"name": "d"}}
+            ],
+            "plan_weights": {"focus": 11.5, "timed": true},
+            "battle_policy": "heuristic"
+        });
+        let parsed: Setup = parse(&valid.to_string()).expect("valid setup");
+        assert_eq!(parsed.battle_policy, Some(BattlePolicyMode::Heuristic));
+        assert_eq!(parsed.plan_weights.unwrap().focus, 11.5);
+        assert!(parsed.plan_weights.unwrap().timed);
+
+        let bad_policy = serde_json::json!({
+            "idol": "idol_a",
+            "supports": [{}, {}, {}, {}, {}],
+            "memories": [
+                {"idx": 0, "card": {"name": "a"}},
+                {"idx": 1, "card": {"name": "b"}},
+                {"idx": 2, "card": {"name": "c"}},
+                {"idx": 3, "card": {"name": "d"}}
+            ],
+            "battle_policy": "invalid_mode"
+        });
+        assert!(parse::<Setup>(&bad_policy.to_string()).is_err());
+
+        let bad_weights = serde_json::json!({
+            "idol": "idol_a",
+            "supports": [{}, {}, {}, {}, {}],
+            "memories": [
+                {"idx": 0, "card": {"name": "a"}},
+                {"idx": 1, "card": {"name": "b"}},
+                {"idx": 2, "card": {"name": "c"}},
+                {"idx": 3, "card": {"name": "d"}}
+            ],
+            "plan_weights": {"unknown_field": 1.0}
+        });
+        assert!(parse::<Setup>(&bad_weights.to_string()).is_err());
+    }
 }

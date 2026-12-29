@@ -149,6 +149,10 @@ struct FlexibleProduceStageJson {
     exam_kind: Option<String>,
     #[serde(default)]
     forecast: Option<serde_json::Value>,
+    #[serde(default)]
+    plan_weights: Option<gk_exam::PlanWeights>,
+    #[serde(default)]
+    battle_policy: Option<gk_exam::BattlePolicyMode>,
 }
 
 fn map_to_stat_map(m: &HashMap<String, f64>, default: f64) -> StatMap {
@@ -282,6 +286,8 @@ fn parse_produce_stage_json(spec_json: &str) -> PyResult<ProduceStageSpec> {
             }
             other => other.and_then(|v| serde_json::from_value(v).ok()),
         },
+        plan_weights: raw.plan_weights,
+        battle_policy: raw.battle_policy,
     })
 }
 
@@ -2370,6 +2376,14 @@ mod terminal_shared_cache_tests {
         let mut cfg_level = cfg.clone();
         cfg_level.producer_level += 1;
         assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg_level, 0).unwrap());
+
+        let mut cfg_weights = cfg.clone();
+        cfg_weights.plan_weights = Some(gk_exam::PlanWeights::sense());
+        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg_weights, 0).unwrap());
+
+        let mut cfg_policy = cfg.clone();
+        cfg_policy.battle_policy = Some(gk_exam::BattlePolicyMode::Heuristic);
+        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg_policy, 0).unwrap());
 
         assert_ne!(k0, terminal_shared_cache_key("/m2", "/r", &cfg, 0).unwrap());
         assert_ne!(k0, terminal_shared_cache_key("/m", "/r2", &cfg, 0).unwrap());

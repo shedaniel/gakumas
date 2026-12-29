@@ -29,6 +29,7 @@ use crate::rng::{ExamRng, Rng};
 use crate::search::{
     ActionStats, Objective, PlanWeights, SearchConfig, SearchResult, VariantStats, evaluate,
     lesson_outcome, quantile_sorted, terminal_utility, value, variants, weights_for,
+    weights_for_with_base,
 };
 use crate::state::{Action, DRAW_PER_TURN, ForcedChoice, HAND_MAX, OptionKey, PctKind, State};
 
@@ -1226,6 +1227,24 @@ struct RootCand {
 /// Evaluate all legal root actions from `s` using the exact / near-exact expectimax endgame solver.
 ///
 /// Returns the exact same [`SearchResult`] shape as [`crate::evaluate`] and [`crate::nested2_evaluate`].
+/// Build the [`SearchConfig`] used when [`endgame_evaluate`] falls back to CRN racing on timeout.
+/// Preserves raw `cfg.weights` so `evaluate` applies `weights_for_with_base` exactly once.
+fn fallback_race_config(cfg: &EndgameConfig) -> SearchConfig {
+    SearchConfig {
+        budget_s: 0.0,
+        max_rollouts: Some(256),
+        objective: cfg.objective,
+        target: cfg.target,
+        expand: cfg.expand,
+        only: cfg.only,
+        workers: crate::clamp_workers(cfg.workers),
+        seed: cfg.seed,
+        weights: cfg.weights,
+        collect_traces: cfg.collect_traces,
+        ..Default::default()
+    }
+}
+
 /// Strictly non-clairvoyant: hidden deck order in `s` is canonicalized before any inspection.
 pub fn endgame_evaluate(s: &State, cfg: &EndgameConfig) -> SearchResult {
     let mut root = s.clone();
@@ -1370,7 +1389,10 @@ pub fn endgame_evaluate(s: &State, cfg: &EndgameConfig) -> SearchResult {
     };
     let lesson_mode =
         cfg.objective == Objective::Lesson || (root.is_lesson && solver_target.is_none());
-    let weights = cfg.weights.unwrap_or_else(|| weights_for(&root));
+    let weights = cfg
+        .weights
+        .map(|b| weights_for_with_base(&root, b))
+        .unwrap_or_else(|| weights_for(&root));
     let max_turn_worlds = cfg
         .worlds_t2
         .max(cfg.worlds_t3)
@@ -1398,22 +1420,7 @@ pub fn endgame_evaluate(s: &State, cfg: &EndgameConfig) -> SearchResult {
         .filter_map(|(i, c)| c.dup_of.is_none().then_some(i))
         .collect();
 
-    let fallback_race = || -> SearchResult {
-        let rcfg = SearchConfig {
-            budget_s: 0.0,
-            max_rollouts: Some(256),
-            objective: cfg.objective,
-            target: cfg.target,
-            expand: cfg.expand,
-            only: cfg.only,
-            workers: crate::clamp_workers(cfg.workers),
-            seed: cfg.seed,
-            weights: Some(weights),
-            collect_traces: cfg.collect_traces,
-            ..Default::default()
-        };
-        evaluate(&root, &rcfg, None)
-    };
+    let fallback_race = || -> SearchResult { evaluate(&root, &fallback_race_config(cfg), None) };
 
     let mut per_cand: Vec<Option<(EvalVal, Vec<f64>, usize)>> = vec![None; cands.len()];
     let mut total_nodes = 0usize;
@@ -2625,5 +2632,90 @@ mod tests {
             (ma2 - mb2).abs() < 1e-6,
             "SymA vs SymB CRN bias under max_ms=15: {ma2} vs {mb2}"
         );
+    }
+
+    #[test]
+    fn fallback_race_does_not_double_scale_weights() {
+        // Use distinct Logic cards so there are no duplicate-copy tie-breaks and
+        // weights_for_with_base scales imp/imp_rate non-trivially.
+        let mut deck = Vec::new();
+        for i in 0..4 {
+            let mut imp_c = make_card(
+                &format!("imp_card_{i}"),
+                CardType::Mental,
+                2,
+                vec![
+                    Effect::Gain {
+                        res: Resource::Impression,
+                        amount: 5.0 + i as f64,
+                        mot_mult: 0.0,
+                        fixed: false,
+                        turns: None,
+                        per_used: None,
+                    },
+                    Effect::ExtraPlay { n: 1 },
+                ],
+            );
+            imp_c.plan = "ロジック".into();
+            let mut hit_c = make_card(
+                &format!("hit_card_{i}"),
+                CardType::Active,
+                2,
+                vec![score_eff(14 + i, 1)],
+            );
+            hit_c.plan = "ロジック".into();
+            deck.push(imp_c);
+            deck.push(hit_c);
+        }
+        let mut rng = Rng::seed_from_u64(77);
+        let s = new_state(&deck, &[2.0, 3.0], 30, &mut rng, None, None, true);
+        let base = PlanWeights::logic();
+        let once = weights_for_with_base(&s, base);
+        let twice = weights_for_with_base(&s, once);
+        assert_ne!(
+            once, twice,
+            "test setup requires weights_for_with_base to be non-idempotent on Logic deck"
+        );
+
+        let eg_cfg = EndgameConfig {
+            max_rem_turns: 2,
+            seed: 12345,
+            workers: 1,
+            weights: Some(base),
+            ..Default::default()
+        };
+        // fallback_race_config must forward raw `cfg.weights` (not pre-scaled `once`)
+        // so `evaluate()` applies `weights_for_with_base` exactly once.
+        let rcfg = fallback_race_config(&eg_cfg);
+        assert_eq!(rcfg.weights, Some(base));
+        assert_ne!(rcfg.weights, Some(once));
+
+        let mut canon = s.clone();
+        canonicalize_hidden_deck(&mut canon);
+        let fb_res = evaluate(&canon, &rcfg, None);
+        let direct_res = evaluate(
+            &canon,
+            &SearchConfig {
+                budget_s: 0.0,
+                max_rollouts: Some(256),
+                objective: eg_cfg.objective,
+                target: eg_cfg.target,
+                expand: eg_cfg.expand,
+                only: eg_cfg.only,
+                workers: 1,
+                seed: eg_cfg.seed,
+                weights: Some(base),
+                collect_traces: eg_cfg.collect_traces,
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(fb_res.best_action, direct_res.best_action);
+        assert_eq!(fb_res.actions.len(), direct_res.actions.len());
+        for (a, b) in fb_res.actions.iter().zip(direct_res.actions.iter()) {
+            assert_eq!(a.action, b.action);
+            assert_eq!(a.mean.to_bits(), b.mean.to_bits());
+            assert_eq!(a.rollouts, b.rollouts);
+        }
     }
 }

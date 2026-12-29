@@ -14,7 +14,7 @@ use gk_exam::{
     infer_logic_specialty_for_state, legal_actions, nested2_evaluate, new_state,
     new_state_with_pool, playable, playout_with_policy, projection, rollout_decks,
     should_use_heuristic_for_state, shuffle_pile, sleepy_card, stamina_cost, step, upgrade_inst,
-    value, variants, weights_for,
+    value, variants, weights_for, weights_for_with_base,
 };
 use gk_rules::{
     Card, CardFlag, CardRule, CardType, Cost, Drink, DrinkRule, Effect, ItemRule, StanceKind,
@@ -1581,6 +1581,42 @@ impl PyDistillModel {
     fn emb_dim(&self) -> usize {
         self.inner.emb_dim()
     }
+}
+
+/// Extract optional `plan_weights` from Python (`None`, `str` plan name, or `dict` of `PlanWeights`).
+/// Fails closed with `PyValueError` on unknown fields, non-finite floats, or invalid types.
+fn extract_plan_weights(
+    py: Python<'_>,
+    obj: Option<Bound<'_, PyAny>>,
+) -> PyResult<Option<PlanWeights>> {
+    let Some(val) = obj else {
+        return Ok(None);
+    };
+    if val.is_none() {
+        return Ok(None);
+    }
+    if let Ok(s) = val.extract::<String>() {
+        return match s.as_str() {
+            "" | "センス" | "sense" | "センス-timed" | "sense-timed" | "ロジック" | "logic"
+            | "アノマリー" | "anomaly" => Ok(Some(PlanWeights::for_plan(&s))),
+            _ => Err(PyValueError::new_err(format!("unknown plan weights: {s:?}"))),
+        };
+    }
+    if val.is_instance_of::<PyDict>() {
+        let json_mod = py.import("json")?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("allow_nan", false)?;
+        let dumped: String = json_mod
+            .call_method("dumps", (val,), Some(&kwargs))
+            .map_err(|e| PyValueError::new_err(format!("invalid plan_weights dict: {e}")))?
+            .extract()?;
+        let weights: PlanWeights = serde_json::from_str(&dumped)
+            .map_err(|e| PyValueError::new_err(format!("invalid plan_weights: {e}")))?;
+        return Ok(Some(weights));
+    }
+    Err(PyValueError::new_err(
+        "plan_weights must be str, dict, or None",
+    ))
 }
 
 /// Stateful Rust exam battle simulator & CRN search handle exposed to Python.
@@ -3241,14 +3277,14 @@ impl PyExam {
         eps: f64,
         depth: usize,
         collect_trace: bool,
-        plan_weights: Option<&str>,
-    ) -> (f64, Vec<i64>) {
+        plan_weights: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<(f64, Vec<i64>)> {
         let state_clone = self.state.clone();
         let model_arc = model.map(|m| Arc::clone(&m.inner));
-        let weights = plan_weights
-            .map(PlanWeights::for_plan)
+        let weights = extract_plan_weights(py, plan_weights)?
+            .map(|b| weights_for_with_base(&state_clone, b))
             .unwrap_or_else(|| weights_for(&state_clone));
-        py.allow_threads(move || {
+        Ok(py.allow_threads(move || {
             let mut s = state_clone;
             let mut r = Rng::seed_from_u64(seed);
             let mut tr = Vec::new();
@@ -3274,7 +3310,7 @@ impl PyExam {
                 if collect_trace { Some(&mut tr) } else { None },
             );
             (v, tr)
-        })
+        }))
     }
 
     #[pyo3(signature = (
@@ -3321,11 +3357,12 @@ impl PyExam {
         only: Option<i32>,
         collect_traces: bool,
         horizon: usize,
-        plan_weights: Option<&str>,
+        plan_weights: Option<Bound<'_, PyAny>>,
         battle_utility: Option<Bound<'_, PyDict>>,
         intra_turn_expand: bool,
     ) -> PyResult<Py<PyDict>> {
         let obj = self.resolve_objective(objective, target)?;
+        let weights = extract_plan_weights(py, plan_weights)?;
         let cfg = SearchConfig {
             budget_s: budget,
             max_rollouts,
@@ -3341,7 +3378,7 @@ impl PyExam {
             only: only.map(Action::from_i32),
             workers: workers.max(1),
             seed,
-            weights: plan_weights.map(PlanWeights::for_plan),
+            weights,
             collect_traces,
             horizon,
             intra_turn_expand,
@@ -3391,11 +3428,12 @@ impl PyExam {
         collect_traces: bool,
         rollout_depth: usize,
         mode: &str,
-        plan_weights: Option<&str>,
+        plan_weights: Option<Bound<'_, PyAny>>,
         battle_utility: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyDict>> {
         let obj = self.resolve_objective(objective, target)?;
         let beam_mode = BeamMode::from_name(mode).map_err(PyValueError::new_err)?;
+        let weights = extract_plan_weights(py, plan_weights)?;
         let cfg = BeamConfig {
             budget_s: budget,
             max_rollouts,
@@ -3408,7 +3446,7 @@ impl PyExam {
             only: only.map(Action::from_i32),
             workers: workers.max(1),
             seed,
-            weights: plan_weights.map(PlanWeights::for_plan),
+            weights,
             collect_traces,
             rollout_depth: rollout_depth.max(1),
             mode: beam_mode,
@@ -3451,7 +3489,7 @@ impl PyExam {
         only: Option<i32>,
         collect_traces: bool,
         rollout_depth: usize,
-        plan_weights: Option<&str>,
+        plan_weights: Option<Bound<'_, PyAny>>,
         battle_utility: Option<Bound<'_, PyDict>>,
         model: Option<&PyDistillModel>,
         stage1_rollouts: usize,
@@ -3459,6 +3497,7 @@ impl PyExam {
         stage1_z: f64,
     ) -> PyResult<Py<PyDict>> {
         let obj = self.resolve_objective(objective, target)?;
+        let weights = extract_plan_weights(py, plan_weights)?;
         let cfg = Nested2Config {
             worlds: worlds.max(1),
             leaf_rollouts: leaf_rollouts.max(1),
@@ -3475,7 +3514,7 @@ impl PyExam {
             only: only.map(Action::from_i32),
             workers: workers.max(1),
             seed,
-            weights: plan_weights.map(PlanWeights::for_plan),
+            weights,
             collect_traces,
             rollout_depth: rollout_depth.max(1),
         };
@@ -3533,10 +3572,11 @@ impl PyExam {
         expand: bool,
         only: Option<i32>,
         collect_traces: bool,
-        plan_weights: Option<&str>,
+        plan_weights: Option<Bound<'_, PyAny>>,
         battle_utility: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyDict>> {
         let obj = self.resolve_objective(objective, target)?;
+        let weights = extract_plan_weights(py, plan_weights)?;
         let cfg = EndgameConfig {
             max_rem_turns: max_turns,
             worlds_t2: worlds_t2.max(1),
@@ -3554,7 +3594,7 @@ impl PyExam {
             only: only.map(Action::from_i32),
             workers: workers.max(1),
             seed,
-            weights: plan_weights.map(PlanWeights::for_plan),
+            weights,
             collect_traces,
         };
         let state_clone = self.state_with_utility(battle_utility.as_ref())?;
@@ -3586,9 +3626,10 @@ impl PyExam {
         eps: f64,
         depth: usize,
         collect_traces: bool,
-        plan_weights: Option<&str>,
+        plan_weights: Option<Bound<'_, PyAny>>,
         battle_utility: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyDict>> {
+        let weights = extract_plan_weights(py, plan_weights)?;
         let cfg = SearchConfig {
             budget_s: budget,
             max_rollouts,
@@ -3597,7 +3638,7 @@ impl PyExam {
             eps,
             depth,
             collect_traces,
-            weights: plan_weights.map(PlanWeights::for_plan),
+            weights,
             ..Default::default()
         };
         let state_clone = self.state_with_utility(battle_utility.as_ref())?;
@@ -3671,7 +3712,8 @@ impl PyExam {
         workers=1,
         seed=0,
         model=None,
-        battle_utility=None
+        battle_utility=None,
+        plan_weights=None
     ))]
     #[allow(clippy::too_many_arguments)]
     fn evaluate_choices<'py>(
@@ -3686,8 +3728,10 @@ impl PyExam {
         seed: u64,
         model: Option<&PyDistillModel>,
         battle_utility: Option<Bound<'_, PyDict>>,
+        plan_weights: Option<Bound<'_, PyAny>>,
     ) -> PyResult<Vec<(Py<PyTuple>, f64, usize, f64)>> {
         let obj = self.resolve_objective(objective, target)?;
+        let weights = extract_plan_weights(py, plan_weights)?;
         let cfg = SearchConfig {
             budget_s: budget,
             max_rollouts,
@@ -3695,6 +3739,7 @@ impl PyExam {
             target,
             workers: workers.max(1),
             seed,
+            weights,
             ..Default::default()
         };
         let state_clone = self.state_with_utility(battle_utility.as_ref())?;
@@ -3753,7 +3798,7 @@ impl PyExam {
         depth: usize,
         z: f64,
         expand: bool,
-        plan_weights: Option<&str>,
+        plan_weights: Option<Bound<'_, PyAny>>,
         solver: &str,
         beam_width: usize,
         beam_depth: usize,
@@ -3775,7 +3820,7 @@ impl PyExam {
         };
         let bmode = BeamMode::from_name(beam_mode).map_err(PyValueError::new_err)?;
         let model_arc = model.map(|m| Arc::clone(&m.inner));
-        let weights = plan_weights.map(PlanWeights::for_plan);
+        let weights = extract_plan_weights(py, plan_weights)?;
 
         let mut s = self.state.clone();
         let mut game_rng = self.rng;

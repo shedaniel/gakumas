@@ -38,11 +38,12 @@ use std::sync::{Arc, Mutex};
 use web_time::Instant;
 
 use gk_exam::{
-    Action as ExamAction, AdaptiveRaceConfig, BattleUtility, CardPool, DistillModel,
-    DistillScratch, ExamRng, ForcedChoice, Objective, OptionKey, Rng, SearchConfig,
-    SearchWorkspace, StageSetup, SupportUpgrade, apply as exam_apply, build_keyed_state_with,
-    legal_actions, lesson_effective_end_hp, lesson_outcome, quantile_sorted, shuffle_pile, step,
-    value as exam_value, weights_for as exam_weights_for,
+    Action as ExamAction, AdaptiveRaceConfig, BattlePolicyMode, BattleUtility, CardPool,
+    DistillModel, DistillScratch, ExamRng, ForcedChoice, Objective, OptionKey, PlanWeights, Rng,
+    SearchConfig, SearchWorkspace, StageSetup, SupportUpgrade, apply as exam_apply,
+    build_keyed_state_with, legal_actions, lesson_effective_end_hp, lesson_outcome,
+    quantile_sorted, resolve_use_heuristic, shuffle_pile, step, value as exam_value,
+    weights_for as exam_weights_for, weights_for_with_base,
 };
 use gk_rules::{
     Card, CardFlag, CardModData, CardRule, CardType, CmpOp, Cond, Drink, Effect, ItemRule,
@@ -1489,6 +1490,12 @@ pub struct ProduceSimConfig {
     /// offered (e.g. 天賦の才 70, 精神統一 74). Default `DEFAULT_PRODUCER_LEVEL`.
     #[serde(default = "default_producer_level")]
     pub producer_level: u32,
+    /// Optional per-loadout base heuristic weights (`None` uses plan/deck defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_weights: Option<PlanWeights>,
+    /// Optional per-loadout battle rollout policy mode (`None` / `Auto` uses plan/deck routing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battle_policy: Option<BattlePolicyMode>,
 }
 
 /// Default base SP lesson occurrence probability before support SP bonuses.
@@ -1553,6 +1560,8 @@ impl Default for ProduceSimConfig {
             exam_rollouts: Some(128),
             lesson_rollouts: None,
             producer_level: DEFAULT_PRODUCER_LEVEL,
+            plan_weights: None,
+            battle_policy: None,
         }
     }
 }
@@ -2370,6 +2379,8 @@ struct SimState<'a> {
     activity_decision: Option<activity::Decision>,
     exam_rollouts: Option<usize>,
     lesson_rollouts: Option<usize>,
+    plan_weights: Option<PlanWeights>,
+    battle_policy: Option<BattlePolicyMode>,
     pub(super) inner_policy: InnerPolicy,
 
     stats: [i32; 3],
@@ -3042,6 +3053,8 @@ impl<'a> SimState<'a> {
                         .dynamic_stat_plan_k
                         .then(|| self.calibrated_week_params(week).stat_plan_final_k),
                 }),
+            plan_weights: self.plan_weights,
+            battle_policy: self.battle_policy,
         }
     }
 
@@ -3445,25 +3458,29 @@ impl<'a> SimState<'a> {
                         .max(1),
                 }
             };
-            let battle_model = if crate::pick::should_use_heuristic_for_deck(
+            let default_heur = crate::pick::should_use_heuristic_for_deck(
                 Some(self.info.plan.as_str()),
                 &self.deck,
                 &self.env.cards,
                 &BTreeMap::new(),
+            );
+            let battle_model = if resolve_use_heuristic(
+                self.battle_policy.unwrap_or_default(),
+                default_heur,
             ) {
                 None
             } else {
                 self.model
             };
             let s = if self.projecting && !self.activity_validation {
-                early_shop::future_deck::play(s, brng, battle_model)
+                early_shop::future_deck::play(s, brng, battle_model, self.plan_weights)
             } else {
                 let probe = self
                     .battle_probe
                     .as_deref()
                     .filter(|p| !self.projecting && p.week == self.week);
                 if rollouts_per_decision == 0 {
-                    play_greedy_battle(s, brng, battle_seed, battle_model, probe)
+                    play_greedy_battle(s, brng, battle_seed, battle_model, self.plan_weights, probe)
                 } else {
                     let adaptive = match self.inner_policy {
                         InnerPolicy::FastInner => AdaptiveRaceConfig::enabled(),
@@ -3476,6 +3493,7 @@ impl<'a> SimState<'a> {
                         obj,
                         rollouts_per_decision,
                         battle_model,
+                        self.plan_weights,
                         probe,
                         adaptive,
                     )
@@ -5001,6 +5019,7 @@ pub(crate) fn play_searched_battle(
     obj: Objective,
     rollouts_per_decision: usize,
     model: Option<&DistillModel>,
+    plan_weights: Option<PlanWeights>,
 ) -> gk_exam::State {
     play_with_probe(
         s,
@@ -5009,6 +5028,7 @@ pub(crate) fn play_searched_battle(
         obj,
         rollouts_per_decision,
         model,
+        plan_weights,
         None,
         AdaptiveRaceConfig::default(),
     )
@@ -5023,13 +5043,16 @@ fn play_greedy_battle(
     mut brng: gk_exam::KeyedRng,
     battle_seed: u64,
     model: Option<&DistillModel>,
+    plan_weights: Option<PlanWeights>,
     probe: Option<&battle_terminal::Probe>,
 ) -> gk_exam::State {
     let mut hide_rng = Rng::seed_from_u64(battle_seed ^ 0x686964655f736565);
     let mut eval_rng_stream = Rng::seed_from_u64(battle_seed ^ 0x7365617263685f30);
     let map = model.map(|m| m.map_pool_for_state(&s));
     let mut scratch = model.map(DistillScratch::new);
-    let weights = exam_weights_for(&s);
+    let weights = plan_weights
+        .map(|b| weights_for_with_base(&s, b))
+        .unwrap_or_else(|| exam_weights_for(&s));
     let mut view = s.clone();
     let mut cand = s.clone();
 
@@ -5116,6 +5139,7 @@ fn play_with_probe(
     obj: Objective,
     rollouts_per_decision: usize,
     model: Option<&DistillModel>,
+    plan_weights: Option<PlanWeights>,
     probe: Option<&battle_terminal::Probe>,
     adaptive: AdaptiveRaceConfig,
 ) -> gk_exam::State {
@@ -5141,6 +5165,7 @@ fn play_with_probe(
                 objective: obj,
                 workers: 1,
                 seed: search_rng.next_u64(),
+                weights: plan_weights,
                 collect_traces: false,
                 ..Default::default()
             };
@@ -5381,6 +5406,8 @@ fn initial_state<'a>(
         activity_decision: None,
         exam_rollouts: config.exam_rollouts,
         lesson_rollouts: config.lesson_rollouts,
+        plan_weights: config.plan_weights,
+        battle_policy: config.battle_policy,
         inner_policy: InnerPolicy::Full,
         stats: initial_stats,
         stamina: max_stamina,

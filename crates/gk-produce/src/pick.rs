@@ -14,9 +14,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use gk_exam::{
-    BattleUtility, DeckEvalRow, DistillModel, DistillScratch, Objective, RolloutPolicy, ScoreCurve,
-    StageSetup, build_keyed_state, playout_with_policy, quantile_sorted, rollout_decks,
-    weights_for,
+    BattlePolicyMode, BattleUtility, DeckEvalRow, DistillModel, DistillScratch, Objective,
+    PlanWeights, RolloutPolicy, ScoreCurve, StageSetup, build_keyed_state, playout_with_policy,
+    quantile_sorted, resolve_use_heuristic, rollout_decks_with_weights, weights_for,
+    weights_for_with_base,
 };
 use gk_rules::{Card, CardRule, CardType, Drink, Effect, Resource, TurnType};
 use serde::{Deserialize, Serialize};
@@ -183,6 +184,10 @@ pub struct ProduceStageSpec {
     pub exam_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forecast: Option<forecast::ForecastInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_weights: Option<PlanWeights>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battle_policy: Option<BattlePolicyMode>,
 }
 
 /// Resolved stage parameters returned by `normalize_stage_spec`.
@@ -202,6 +207,8 @@ pub struct NormalizedStage {
     pub is_lesson: bool,
     pub clear_score: Option<i64>,
     pub perfect_score: Option<i64>,
+    pub plan_weights: Option<PlanWeights>,
+    pub battle_policy: Option<BattlePolicyMode>,
 }
 
 // ───────────────────────────── config normalisation ─────────────────────────────
@@ -497,6 +504,8 @@ pub fn normalize_stage_spec(
         is_lesson,
         clear_score: spec.clear_score,
         perfect_score: spec.perfect_score,
+        plan_weights: spec.plan_weights,
+        battle_policy: spec.battle_policy,
     })
 }
 
@@ -682,19 +691,20 @@ pub(crate) fn rollout_resolved_decks_coupled(
     };
 
     let plan = infer_plan(norm, &[], cards);
-    let model = if should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards) {
+    let default_heur = should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards);
+    let model = if resolve_use_heuristic(norm.battle_policy.unwrap_or_default(), default_heur) {
         None
     } else {
         model
     };
 
-    // Fast direct delegation to `gk_exam::rollout_decks` when no drinks or lesson flags apply.
+    // Fast direct delegation to `gk_exam::rollout_decks_with_weights` when no drinks or lesson flags apply.
     if crate::sim::memo::active().is_none()
         && norm.drinks.is_empty()
         && !norm.is_lesson
         && norm.after_acquisition.is_none()
     {
-        return Ok(rollout_decks(
+        return Ok(rollout_decks_with_weights(
             effective_lib,
             resolved_decks,
             &norm.setup,
@@ -703,6 +713,8 @@ pub(crate) fn rollout_resolved_decks_coupled(
             true,
             workers,
             model,
+            None,
+            norm.plan_weights,
         ));
     }
 
@@ -764,7 +776,10 @@ pub(crate) fn rollout_resolved_decks_coupled(
                         horizon: 0,
                     },
                     _ => RolloutPolicy::Heuristic {
-                        weights: weights_for(&s),
+                        weights: norm
+                            .plan_weights
+                            .map(|b| weights_for_with_base(&s, b))
+                            .unwrap_or_else(|| weights_for(&s)),
                         eps: 0.0,
                         depth: 1,
                     },
@@ -1158,7 +1173,8 @@ fn rollout_drinks_coupled(
     };
 
     let plan = infer_plan(norm, &[], cards);
-    let model = if should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards) {
+    let default_heur = should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards);
+    let model = if resolve_use_heuristic(norm.battle_policy.unwrap_or_default(), default_heur) {
         None
     } else {
         model
@@ -1212,7 +1228,10 @@ fn rollout_drinks_coupled(
                         horizon: 0,
                     },
                     _ => RolloutPolicy::Heuristic {
-                        weights: weights_for(&s),
+                        weights: norm
+                            .plan_weights
+                            .map(|b| weights_for_with_base(&s, b))
+                            .unwrap_or_else(|| weights_for(&s)),
                         eps: 0.0,
                         depth: 1,
                     },
@@ -3767,6 +3786,8 @@ pub(crate) fn calibrate_exam_k_with_extra_draw(
         midterm_week: Some(master.midterm_week()),
         exam_kind: Some(input.exam_kind.to_string()),
         forecast: None,
+        plan_weights: None,
+        battle_policy: None,
     };
 
     let norm = normalize_stage_spec(&spec, Some(master)).ok()?;
@@ -3841,6 +3862,7 @@ pub(crate) fn calibrate_exam_k_with_extra_draw(
                     Objective::Mean,
                     search_rollouts,
                     model,
+                    stage.plan_weights,
                 );
                 done.score.max(0) as f64
             };
