@@ -21,7 +21,8 @@ FREE = "本日あと1回無料"
 FAILED_EXIT_FREE_RETRY_REASON_PREFIX = "verified free final retry on 再挑戦確認"
 BLOCK = ("ガシャ", "ガチャ", "購入", "不足", "チャージ", "補充", "ショップ", "交換", "ジュエル",
          "マニー", "コイン", "有償", "無償", "課金", "AP", "回復する", "同じ編成", "中間試験", "レッスン終了",
-         "アイドルへの道", "一覧に戻る", "あきらめる", "リタイア", "￥", "¥", "円", "あと0回")
+         "アイドルへの道", "一覧に戻る", "あきらめる", "リタイア", "￥", "¥", "あと0回")
+_JPY_PRICE_RE = re.compile(r"(?:[0-9][0-9,]*\s*円|^円$|円(?:/|税込|税抜|相当))")
 TICKET_LINE = re.compile(r"再挑戦チケット(?:を)?(?:[x×]1|1枚)(?:消費(?:して再挑戦しますか[?]?)?)?[?。]?")
 TICKET_BALANCE = re.compile(r"(?:所持(?:数|枚数)?[:：]?|所持チケット[:：]?)([0-9]+)枚?")
 RETRY_REMAINING = re.compile(r"^あと[1-9]回$")
@@ -42,10 +43,12 @@ def _texts(view):
 
 
 def _has_blocked_text(labels: list[str]) -> bool:
-    """True when any blocked word appears in `labels`, ignoring stamina-advice
-    `'体力不足'` within an element so it does not false-trigger the `'不足'` guard."""
+    """True when any blocked word or JPY currency price appears in `labels`, ignoring
+    stamina-advice `'体力不足'` within an element so it does not false-trigger the `'不足'`
+    guard, and requiring currency context for `'円'` so proper nouns like `'高円寺レイ'`
+    do not false-trigger the real-money guard."""
     joined = "".join(t.replace("体力不足", "") for t in labels)
-    return any(word in joined for word in BLOCK)
+    return any(word in joined for word in BLOCK) or any(_JPY_PRICE_RE.search(t) for t in labels)
 
 
 def _ticket_confirm_dialog(view: View):
@@ -168,10 +171,29 @@ def _payment(view):
                 "balance": balances[0] if balances else None}
     if view.dialog or any("確認" in t or "終了" in t for t in labels):
         return None
-    remaining = [t for t in labels if RETRY_REMAINING.fullmatch(t)]
-    if len(remaining) == 1:
-        return {"currency": "retry_allowance", "amount": 1, "display": remaining[0]}
+    badge = _attached_remaining_badge(view)
+    if badge is not None:
+        return {"currency": "retry_allowance", "amount": 1, "display": norm(badge.text)}
     return None
+
+
+def _attached_remaining_badge(view: View):
+    """Return the unique `あと[1-9]回` element only when it is attached directly above
+    the unique enabled `再挑戦` button on an unmodalized ranking screen."""
+    remaining = [e for e in view.elements if e.text and RETRY_REMAINING.fullmatch(norm(e.text))]
+    if len(remaining) != 1:
+        return None
+    btn = _control(view, False)
+    if btn is None:
+        return None
+    badge = remaining[0]
+    bx, by, bw, bh = btn.box
+    rx, ry, rw, rh = badge.box
+    x_tol = max(bw * 0.25, 0.05)
+    horiz_ok = (rx <= bx + bw + x_tol) and (rx + rw >= bx - x_tol)
+    dy = btn.centre[1] - badge.centre[1]
+    vert_ok = 0.0 < dy <= max(bh * 2.5, 0.12)
+    return badge if (horiz_ok and vert_ok) else None
 
 
 def _control(view, modal):

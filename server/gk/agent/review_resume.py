@@ -108,7 +108,7 @@ def free_dialog(view):
     text="".join(labels)
     if ("再挑戦チケットを消費して、試験に再挑戦しますか?" not in text or "再挑戦チケット" not in labels
             or not any("スキルカードを引く順番やライバルの行動が再抽選" in t for t in labels)
-            or any(q in text for q in retry.BLOCK if q!="プロデュース終了")
+            or retry._has_blocked_text(labels)
             or sum("無料" in t for t in labels)!=1 or sum("消費" in t for t in labels)!=1):
         return None
     numbers=sorted([e for e in view.elements if inventory.centre[0]<e.centre[0]

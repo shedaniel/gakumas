@@ -1418,3 +1418,127 @@ def test_wave61o_retry_allowance_and_confirmation_modal_flow(monkeypatch, tmp_pa
         rep_bad, _ = plan(st_bad, tmp_path, bad_modal, bad_modal)
         assert rep_bad["recommendation"]["action"] == "stop_final_retry"
         assert rep_bad["planned_tap"] is None
+
+
+def test_wave67n_rival_name_with_yen_kanji_does_not_block_retry_and_prices_stay_blocked(monkeypatch, tmp_path):
+    """Run #26 W18 Final (`20261229-101534-初-legend-氷渡香名江_メタモルフォーゼ_`, step 52):
+    Rival NPC name `高円寺レイ` contains the kanji `円` and must NOT false-trigger the
+    real-money currency guard in `final_retry._has_blocked_text`, while actual JPY prices,
+    jewel/shop cues, `あと0回`, missing/detached `あとN回` badges, and disabled `再挑戦`
+    buttons remain strictly fail-closed."""
+    import copy
+    from pathlib import Path
+    from gk.agent import review_resume
+    from gk.agent.scene import El, View
+    from gk.config import CONFIG
+
+    saved_scene = Path("/tmp/run26_meta_paused11_scene.json")
+    if saved_scene.exists():
+        base_payload = json.loads(saved_scene.read_text())["payload"]
+    else:
+        base_payload = {
+            "ms": 379, "size": [540, 960], "misses": 17,
+            "elements": [
+                {"kind": "button", "box": [0.037, 0.3177, 0.9259, 0.1042], "text": "氷渡 香名江 nd 282,792pt ログ", "score": 0.935, "state": "dim"},
+                {"kind": "button", "box": [0.037, 0.4302, 0.2074, 0.1042], "text": "3rd", "score": 0.947, "state": "dim"},
+                {"kind": "button", "box": [0.2444, 0.4302, 0.7185, 0.1042], "text": "前原まりな 263,993Pt", "score": 1.0, "state": "dim"},
+                {"kind": "button", "box": [0.037, 0.5427, 0.9259, 0.1042], "text": "赤羽カオリ fth 138,129Pt", "score": 0.989, "state": "dim"},
+                {"kind": "button", "box": [0.0222, 0.6469, 0.2204, 0.1208], "text": "5th", "score": 0.969, "state": "dim"},
+                {"kind": "button", "box": [0.2426, 0.6469, 0.2796, 0.1208], "text": "春野 しおり 129,855Pt", "score": 0.938, "state": "dim"},
+                {"kind": "button", "box": [0.037, 0.7677, 0.9259, 0.0656], "text": "蓮田なな", "score": 1.0, "state": "dim"},
+                {"kind": "button", "box": [0.0278, 0.8615, 0.2556, 0.0448], "text": "再挑戦", "score": 0.924, "state": "secondary"},
+                {"kind": "button", "box": [0.3259, 0.8562, 0.3519, 0.0583], "text": "次", "score": 1.0, "state": "primary"},
+                {"kind": "text", "box": [0.1759, 0.1292, 0.0389, 0.0156], "text": "位", "score": 1.0},
+                {"kind": "text", "box": [0.2926, 0.2198, 0.2056, 0.0375], "text": "高円寺レイ", "score": 1.0},
+                {"kind": "text", "box": [0.0463, 0.2344, 0.1426, 0.0563], "text": "1st", "score": 0.967},
+                {"kind": "text", "box": [0.2963, 0.2635, 0.1963, 0.025], "text": "396,912Pt", "score": 0.981},
+                {"kind": "text", "box": [0.0278, 0.8375, 0.1241, 0.026], "text": "あと3回", "score": 0.994},
+            ],
+        }
+
+    def run26_view(*extra, badge="あと3回", badge_box=None, retry_state="secondary"):
+        payload = copy.deepcopy(base_payload)
+        payload["ts"] = time.time()
+        els = []
+        for e in payload["elements"]:
+            if e.get("text") == "あと3回":
+                if badge is None:
+                    continue
+                e = dict(e, text=badge)
+                if badge_box is not None:
+                    e["box"] = list(badge_box)
+            elif e.get("text") == "再挑戦":
+                e = dict(e, state=retry_state)
+            els.append(e)
+        for ex in extra:
+            els.append({
+                "kind": ex.kind, "box": list(ex.box), "text": ex.text,
+                "score": 1.0, **({"state": ex.state} if ex.state else {}),
+            })
+        payload["elements"] = els
+        return produce._as_view(payload)
+
+    guard = ProduceGuard()
+    v_ok = run26_view()
+    assert guard.classify(v_ok).dangerous is False
+    assert retry._payment(v_ok) == {"currency": "retry_allowance", "amount": 1, "display": "あと3回"}
+    btn = retry._control(v_ok, False)
+    assert btn is not None and btn.text == "再挑戦"
+
+    # Negative fail-closed checks:
+    # 1) `あと0回` or missing badge or detached badge not above `再挑戦`.
+    assert retry._payment(run26_view(badge="あと0回")) is None
+    assert retry._payment(run26_view(badge=None)) is None
+    assert retry._payment(run26_view(badge_box=[0.70, 0.12, 0.1241, 0.026])) is None
+    assert retry._payment(run26_view(badge_box=[0.0278, 0.92, 0.1241, 0.026])) is None
+
+    # 2) Disabled `再挑戦` button fails closed in both `_control` and `_payment`.
+    for bad_state in ("dim", "disabled"):
+        v_dis = run26_view(retry_state=bad_state)
+        assert retry._control(v_dis, False) is None
+        assert retry._payment(v_dis) is None
+
+    # 3) Jewel / shop / billing / JPY price cues remain strictly blocked.
+    for bad_cue in ("ジュエル50", "ジュエル", "購入", "ショップ", "課金",
+                    "120円", "1,200円", "0円", "円", "¥120", "￥500", "円税込"):
+        v_bad = run26_view(El("text", (0.2, 0.72, 0.3, 0.03), bad_cue))
+        assert retry._payment(v_bad) is None, bad_cue
+
+    # 4) Positive synthetic replay (works in any environment without live data):
+    #    plans `retry_final` tapping `再挑戦` and authorizes cleanly.
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st_syn = setup()
+    st_syn.idol = "氷渡香名江【メタモルフォーゼ】"
+    st_syn.retry_context["idol"] = st_syn.idol
+    st_syn.retry_context["character"] = "氷渡香名江"
+    rep_syn, fresh_syn = plan(st_syn, tmp_path, run26_view(), run26_view())
+    assert rep_syn["recommendation"]["action"] == "retry_final"
+    assert rep_syn["planned_tap"]["label"] == "再挑戦"
+    assert rep_syn["planned_tap"]["final_retry"] is True
+    audit_syn = authorize(st_syn, tmp_path, rep_syn, fresh_syn, guard=guard)
+    assert audit_syn["decision"] == "allow"
+    assert audit_syn["payment"] == {"currency": "retry_allowance", "amount": 1, "display": "あと3回"}
+
+    # 5) Real Run #26 W18 archived review resume in isolated `tmp_path` when local data exists:
+    root = CONFIG.data
+    run_id = "20261229-101534-初-legend-氷渡香名江_メタモルフォーゼ_"
+    source = root / "produce/runs" / f"{run_id}.json"
+    if not source.exists():
+        return
+    saved = json.loads(source.read_text())
+    claim_unused = tmp_path / "unused-claim-run26.json"
+    monkeypatch.setattr(retry, "_claim_path", lambda *_: claim_unused)
+    st = produce.ProduceState.from_dict(saved)
+    st.campaign_parent = run_id
+    st.post_produce = False
+    run = Fresh([run26_view(), run26_view()])
+    later = asyncio.run(review_resume.recover(run, root, st, run_id, run26_view(), guard))
+    assert st.retry_context is not None and st.retry_context.get("restriction") is None
+    report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh = asyncio.run(retry.review(run, root, st, guard, later, report))
+    assert report["recommendation"]["action"] == "retry_final"
+    assert report["planned_tap"]["label"] == "再挑戦"
+    assert report["retry_review"]["payment"] == {"currency": "retry_allowance", "amount": 1, "display": "あと3回"}
+    audit = authorize(st, tmp_path, report, fresh, guard=guard)
+    assert audit["decision"] == "allow"
+    assert claim_unused.exists()
