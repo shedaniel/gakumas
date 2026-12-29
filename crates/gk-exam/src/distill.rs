@@ -1020,6 +1020,16 @@ unsafe fn collect_dense_deltas_from_slot(
 }
 
 impl DistillModel {
+    /// Load a model from raw bytes, dispatching on ZIP magic (`PK\x03\x04`) to `.npz`
+    /// and falling back to JSON (`DistillWeightsJson`).
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, DistillError> {
+        if bytes.starts_with(b"PK\x03\x04") {
+            Self::from_npz_bytes(bytes)
+        } else {
+            Self::from_json_bytes(bytes)
+        }
+    }
+
     /// Load a model from either an `.npz` file (NumPy uncompressed archive) or a `.json` file.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, DistillError> {
         let path = path.as_ref();
@@ -1027,15 +1037,15 @@ impl DistillModel {
             path: path.display().to_string(),
             source,
         })?;
-        if bytes.starts_with(b"PK\x03\x04")
-            || path
+        if !bytes.starts_with(b"PK\x03\x04")
+            && path
                 .extension()
                 .and_then(|s| s.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("npz"))
         {
             Self::from_npz_bytes(&bytes)
         } else {
-            Self::from_json_bytes(&bytes)
+            Self::from_bytes(&bytes)
         }
     }
 

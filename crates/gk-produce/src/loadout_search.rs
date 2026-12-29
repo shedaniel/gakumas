@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use web_time::Instant;
 
 use gk_exam::{DistillModel, quantile_sorted};
 use serde::{Deserialize, Serialize};
@@ -323,7 +323,19 @@ pub fn run_jobs(
         return Ok(Vec::new());
     }
     let avail = std::thread::available_parallelism().map(|p| p.get()).unwrap_or(1);
-    let w = (if workers == 0 { avail } else { workers }).clamp(1, n);
+    let w = gk_exam::clamp_workers(if workers == 0 { avail } else { workers }).min(n);
+    if w <= 1 {
+        return jobs
+            .iter()
+            .map(|(lo, seed)| {
+                let mut cfg = base.clone();
+                cfg.support = Some((**lo).clone());
+                cfg.inner_workers = 1;
+                cfg.record_trace = false;
+                simulate_produce_run(env, &cfg, model, *seed)
+            })
+            .collect();
+    }
     let next = AtomicUsize::new(0);
     let slots: Mutex<Vec<Option<Result<ProduceRunResult, ProduceError>>>> =
         Mutex::new((0..n).map(|_| None).collect());

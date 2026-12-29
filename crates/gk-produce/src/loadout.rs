@@ -1104,6 +1104,28 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    /// Parse `supports.json` and `memories.json` from optional JSON strings.
+    pub fn from_json(supports: Option<&str>, memories: Option<&str>) -> Result<Self, ProduceError> {
+        let supports: SupportInventory = match supports {
+            Some(s) => serde_json::from_str(s).map_err(|e| {
+                ProduceError::InvalidConfig(format!("inventory supports.json: {e}"))
+            })?,
+            None => SupportInventory::default(),
+        };
+        let memories: MemoryInventory = match memories {
+            Some(s) => serde_json::from_str(s).map_err(|e| {
+                ProduceError::InvalidConfig(format!("inventory memories.json: {e}"))
+            })?,
+            None => MemoryInventory::default(),
+        };
+        if supports.supports.is_empty() && memories.memories.is_empty() {
+            return Err(ProduceError::InvalidConfig(
+                "no inventory in supports.json / memories.json".into(),
+            ));
+        }
+        Ok(Self { supports, memories })
+    }
+
     /// Load `supports.json` and `memories.json` from `dir` (a missing file is an empty list).
     pub fn load(dir: impl AsRef<Path>) -> Result<Self, ProduceError> {
         let d = dir.as_ref();
@@ -1116,25 +1138,17 @@ impl Inventory {
                 .map(Some)
                 .map_err(|e| ProduceError::InvalidConfig(format!("failed to read {}: {e}", p.display())))
         };
-        let supports = match read("supports.json")? {
-            Some(s) => serde_json::from_str(&s).map_err(|e| {
-                ProduceError::InvalidConfig(format!("inventory supports.json: {e}"))
-            })?,
-            None => SupportInventory::default(),
-        };
-        let memories = match read("memories.json")? {
-            Some(s) => serde_json::from_str(&s).map_err(|e| {
-                ProduceError::InvalidConfig(format!("inventory memories.json: {e}"))
-            })?,
-            None => MemoryInventory::default(),
-        };
-        if supports.supports.is_empty() && memories.memories.is_empty() {
-            return Err(ProduceError::InvalidConfig(format!(
-                "no inventory in {} (supports.json / memories.json)",
-                d.display()
-            )));
-        }
-        Ok(Self { supports, memories })
+        let supports = read("supports.json")?;
+        let memories = read("memories.json")?;
+        Self::from_json(supports.as_deref(), memories.as_deref()).map_err(|e| match e {
+            ProduceError::InvalidConfig(msg) if msg.starts_with("no inventory in ") => {
+                ProduceError::InvalidConfig(format!(
+                    "no inventory in {} (supports.json / memories.json)",
+                    d.display()
+                ))
+            }
+            other => other,
+        })
     }
 }
 
@@ -1657,6 +1671,29 @@ pub fn parse_rental_support(cats: &LoadoutCatalogs, spec: &str) -> Result<OwnedS
     .ok_or_else(|| ProduceError::InvalidConfig(format!("rental support `{id}` not in supports.json")))
 }
 
+/// Parse a saved loadout JSON string (`SearchReport` or `LoadoutSpec`) and build a [`SupportLoadout`].
+/// If `rental_override` is `Some`, it attaches/replaces the JSON's `rental_support`.
+pub fn load_saved_loadout_json(
+    json: &str,
+    cats: &LoadoutCatalogs,
+    plan: &str,
+    rental_override: Option<&OwnedSupport>,
+    account: AccountBonus,
+) -> Result<SupportLoadout, ProduceError> {
+    let saved: SavedLoadoutFile = serde_json::from_str(json).map_err(|e| {
+        ProduceError::InvalidConfig(format!("failed to parse loadout JSON: {e}"))
+    })?;
+    let mut supports = saved.supports;
+    if let Some(r) = rental_override.or(saved.rental_support.as_ref()) {
+        supports.push(r.clone());
+    }
+    let spec = LoadoutSpec {
+        supports,
+        memories: saved.memories,
+    };
+    build_loadout_with_account(cats, &spec, plan, account)
+}
+
 /// Load a saved loadout JSON (`SearchReport` or `LoadoutSpec`) and build a [`SupportLoadout`].
 /// If `rental_override` is `Some`, it attaches/replaces the file's `rental_support`.
 pub fn load_saved_loadout(
@@ -1670,18 +1707,16 @@ pub fn load_saved_loadout(
     let text = fs::read_to_string(p).map_err(|e| {
         ProduceError::InvalidConfig(format!("failed to read loadout {}: {e}", p.display()))
     })?;
-    let saved: SavedLoadoutFile = serde_json::from_str(&text).map_err(|e| {
-        ProduceError::InvalidConfig(format!("failed to parse loadout {}: {e}", p.display()))
-    })?;
-    let mut supports = saved.supports;
-    if let Some(r) = rental_override.or(saved.rental_support.as_ref()) {
-        supports.push(r.clone());
-    }
-    let spec = LoadoutSpec {
-        supports,
-        memories: saved.memories,
-    };
-    build_loadout_with_account(cats, &spec, plan, account)
+    load_saved_loadout_json(&text, cats, plan, rental_override, account).map_err(|e| match e {
+        ProduceError::InvalidConfig(msg) if msg.starts_with("failed to parse loadout JSON:") => {
+            ProduceError::InvalidConfig(msg.replacen(
+                "failed to parse loadout JSON:",
+                &format!("failed to parse loadout {}:", p.display()),
+                1,
+            ))
+        }
+        other => other,
+    })
 }
 
 /// Attach a rental support card to an existing preset [`SupportLoadout`] without adding

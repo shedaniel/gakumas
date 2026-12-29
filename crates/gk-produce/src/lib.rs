@@ -64,11 +64,11 @@ pub use rating::{
 };
 pub use reroll::{RerollDecision, RerollParams, decide_offer_reroll, decide_from_values};
 pub use resolve::{
-    CatalogEntry, CatalogKind, Constraints, LOW_CONFIDENCE, ListEntry, ListRole, MasterResolver,
-    MatchedBy, Resolution, ResolveQuery,
+    CatalogEntry, CatalogKind, Constraints, LOW_CONFIDENCE, ListEntry, ListRole, MasterJsonBundle,
+    MasterResolver, MatchedBy, Resolution, ResolveQuery,
 };
 pub use sim::{
-    BatchSummary, ChallengeExamBuff, ChallengeLoadout, ChallengeTriggers, CustomCatalog, ProduceRunResult,
-    ProduceSimConfig, ProduceSimEnv, StartChoice, SupportLoadout, WeekTrace, compile_gimmicks,
-    run_batch, simulate_produce_run, summarize_batch,
+    BatchSummary, ChallengeExamBuff, ChallengeLoadout, ChallengeTriggers, CustomCatalog,
+    ProduceRunResult, ProduceSimConfig, ProduceSimEnv, SimEnvJsonBundle, StartChoice,
+    SupportLoadout, WeekTrace, compile_gimmicks, run_batch, simulate_produce_run, summarize_batch,
 };

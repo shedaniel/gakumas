@@ -17,7 +17,8 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use gk_rules::TriggerEvent;
 use smallvec::SmallVec;
@@ -1405,7 +1406,7 @@ pub fn endgame_evaluate(s: &State, cfg: &EndgameConfig) -> SearchResult {
             target: cfg.target,
             expand: cfg.expand,
             only: cfg.only,
-            workers: cfg.workers.max(1),
+            workers: crate::clamp_workers(cfg.workers),
             seed: cfg.seed,
             weights: Some(weights),
             collect_traces: cfg.collect_traces,
@@ -1492,7 +1493,7 @@ pub fn endgame_evaluate(s: &State, cfg: &EndgameConfig) -> SearchResult {
                 )
             };
 
-            let workers = cfg.workers.max(1).min(active.len().max(1));
+            let workers = crate::clamp_workers(cfg.workers).min(active.len().max(1));
             let round_res: Vec<(usize, EvalVal, Vec<f64>, usize, bool, bool)> = if workers <= 1 {
                 active.iter().map(|&u| eval_slice(u)).collect()
             } else {
@@ -1593,7 +1594,7 @@ pub fn endgame_evaluate(s: &State, cfg: &EndgameConfig) -> SearchResult {
             (ci, val, samples, ctx.nodes.max(1), ctx.timed_out)
         };
 
-        let workers = cfg.workers.max(1).min(unique_indices.len().max(1));
+        let workers = crate::clamp_workers(cfg.workers).min(unique_indices.len().max(1));
         let evaluated: Vec<(usize, EvalVal, Vec<f64>, usize, bool)> = if workers <= 1 {
             unique_indices.iter().map(|&ci| eval_one(ci)).collect()
         } else {

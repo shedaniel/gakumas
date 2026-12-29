@@ -1271,10 +1271,10 @@ fn pre_solve_w17_training(
     probe.begin_week(r.week);
     probe.deals = probe.deals.max(W17_TRAINING_SOLVE_MIN_DEALS);
     probe.inner_policy = InnerPolicy::Full;
-    probe.inner_workers = r
-        .workers
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
-        .max(1);
+    probe.inner_workers = gk_exam::clamp_workers(
+        r.workers
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from)),
+    );
     let cache = Arc::new(memo::Memo::with_shared(shared.clone()));
     memo::enter(cache, || {
         probe.finish_training(r.week, HashSet::new());
@@ -1305,9 +1305,11 @@ fn run_batch<'a>(
     if jobs == 0 {
         return Ok(vec![Vec::new(); m]);
     }
-    let workers = workers_limit
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
-        .clamp(1, jobs);
+    let workers = gk_exam::clamp_workers(
+        workers_limit
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from)),
+    )
+    .min(jobs);
     let seed_offset = seed_range.start;
     // Order choices by Longest-Processing-Time-First (LPT): lowest spend / highest
     // remaining-P branches start first so workers avoid single-worker tail stalls.
@@ -1351,33 +1353,41 @@ fn run_batch<'a>(
         })
     };
 
-    let next = AtomicUsize::new(0);
-    let slots: Vec<_> = (0..jobs).map(|_| OnceLock::new()).collect();
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    loop {
-                        let j = next.fetch_add(1, Ordering::Relaxed);
-                        if j >= jobs {
-                            break;
+    let results: Vec<Result<(i32, bool), ProduceError>> = if workers <= 1 {
+        (0..jobs).map(&run).collect()
+    } else {
+        let next = AtomicUsize::new(0);
+        let slots: Vec<_> = (0..jobs).map(|_| OnceLock::new()).collect();
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        loop {
+                            let j = next.fetch_add(1, Ordering::Relaxed);
+                            if j >= jobs {
+                                break;
+                            }
+                            slots[j].set(run(j)).unwrap();
                         }
-                        slots[j].set(run(j)).unwrap();
-                    }
+                    })
                 })
-            })
-            .collect();
-        for handle in handles {
-            handle.join().map_err(|_| invalid("worker panicked"))?;
-        }
-        Ok::<_, ProduceError>(())
-    })?;
+                .collect();
+            for handle in handles {
+                handle.join().map_err(|_| invalid("worker panicked"))?;
+            }
+            Ok::<_, ProduceError>(())
+        })?;
+        slots
+            .into_iter()
+            .map(|slot| slot.into_inner().unwrap())
+            .collect()
+    };
 
     let mut out = vec![vec![(0i32, false); batch_seeds]; m];
-    for (job, slot) in slots.into_iter().enumerate() {
+    for (job, res) in results.into_iter().enumerate() {
         let local_seed = job / m;
         let (orig_pos, _choice_idx) = ordered[job % m];
-        out[orig_pos][local_seed] = slot.into_inner().unwrap()?;
+        out[orig_pos][local_seed] = res?;
     }
     Ok(out)
 }

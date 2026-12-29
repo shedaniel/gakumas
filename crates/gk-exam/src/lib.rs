@@ -6,6 +6,23 @@ pub mod rng;
 pub mod search;
 pub mod state;
 
+/// Clamp a requested worker count to a safe runtime value for the current target.
+///
+/// Returns `1` on `wasm32` (where `std::thread::scope` panics at runtime) and
+/// `workers.max(1)` on native targets.
+#[inline]
+pub fn clamp_workers(workers: usize) -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = workers;
+        1
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        workers.max(1)
+    }
+}
+
 pub use distill::{
     AHEAD, DistillError, DistillModel, DistillScratch, DistillWeightsJson, N_DENSE, PoolVocabMap,
     encode_dense, m_left,

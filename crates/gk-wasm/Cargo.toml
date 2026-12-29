@@ -1,0 +1,18 @@
+[package]
+name = "gk-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WebAssembly (wasm-bindgen) entry point for the shared Rust Gakuen Idolmaster engine"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gk-rules.workspace = true
+gk-exam.workspace = true
+gk-produce.workspace = true
+gk-produce-ui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true

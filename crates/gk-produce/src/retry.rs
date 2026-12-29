@@ -359,22 +359,27 @@ pub fn evaluate_final_retry(
         };
         (play(false), play(true))
     };
-    let workers = opts
-        .workers
-        .max(1)
-        .min(opts.deals)
-        .min(std::thread::available_parallelism().map_or(1, usize::from));
-    let results = std::thread::scope(|scope| {
-        let mut jobs = Vec::new();
-        for chunk in (0..opts.deals).step_by(opts.deals.div_ceil(workers)) {
-            let end = opts.deals.min(chunk + opts.deals.div_ceil(workers));
-            let f = &deal;
-            jobs.push(scope.spawn(move || (chunk..end).map(f).collect::<Vec<_>>()));
-        }
-        jobs.into_iter()
-            .flat_map(|j| j.join().unwrap())
-            .collect::<Vec<_>>()
-    });
+    let workers = gk_exam::clamp_workers(
+        opts.workers
+            .max(1)
+            .min(opts.deals)
+            .min(std::thread::available_parallelism().map_or(1, usize::from)),
+    );
+    let results = if workers <= 1 {
+        (0..opts.deals).map(&deal).collect::<Vec<_>>()
+    } else {
+        std::thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            for chunk in (0..opts.deals).step_by(opts.deals.div_ceil(workers)) {
+                let end = opts.deals.min(chunk + opts.deals.div_ceil(workers));
+                let f = &deal;
+                jobs.push(scope.spawn(move || (chunk..end).map(f).collect::<Vec<_>>()));
+            }
+            jobs.into_iter()
+                .flat_map(|j| j.join().unwrap())
+                .collect::<Vec<_>>()
+        })
+    };
     let (same, shuffled): (Vec<_>, Vec<_>) = results.into_iter().unzip();
     let fresh = master
         .and_then(|m| m.exam_spec("final", spec.idol.as_deref(), None, None))

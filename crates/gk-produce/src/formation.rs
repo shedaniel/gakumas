@@ -128,10 +128,11 @@ pub fn second(env: &ProduceSimEnv) -> Result<ProduceSimConfig, ProduceError> {
     load(env, include_str!("../fixtures/agitato/second.json"))
 }
 
-/// Restore a recorded setup using its original support levels and memory identities.
-pub fn restore_setup(
+/// Restore a recorded setup using its original support levels and memory identities
+/// from an already-loaded [`crate::loadout::Inventory`].
+pub fn restore_setup_with_inventory(
     env: &ProduceSimEnv,
-    inventory: &std::path::Path,
+    inv: &crate::loadout::Inventory,
     config: &mut ProduceSimConfig,
     json: &str,
 ) -> Result<(), ProduceError> {
@@ -165,8 +166,7 @@ pub fn restore_setup(
         .catalogs
         .as_ref()
         .ok_or_else(|| InvalidConfig("missing catalogs".into()))?;
-    let inv = crate::loadout::Inventory::load(inventory)?;
-    let pool = crate::loadout_search::candidates(env, cats, &inv, &info.plan);
+    let pool = crate::loadout_search::candidates(env, cats, inv, &info.plan);
     let inferred = inferred_memories()?;
     let mut spec = LoadoutSpec::default();
     for slot in setup.supports.iter().chain(setup.rental_support.as_ref()) {
@@ -202,4 +202,15 @@ pub fn restore_setup(
     };
     config.producer_level = setup.producer_level;
     Ok(())
+}
+
+/// Restore a recorded setup using its original support levels and memory identities.
+pub fn restore_setup(
+    env: &ProduceSimEnv,
+    inventory: &std::path::Path,
+    config: &mut ProduceSimConfig,
+    json: &str,
+) -> Result<(), ProduceError> {
+    let inv = crate::loadout::Inventory::load(inventory)?;
+    restore_setup_with_inventory(env, &inv, config, json)
 }

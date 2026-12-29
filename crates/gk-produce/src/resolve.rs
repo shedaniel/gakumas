@@ -505,17 +505,6 @@ struct IdolRow {
     rarity: String,
 }
 
-fn read_json(path: &Path) -> Result<Option<serde_json::Value>, MasterError> {
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let raw = fs::read_to_string(path).map_err(|source| MasterError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
-    Ok(Some(serde_json::from_str(&raw)?))
-}
-
 fn rows_from_value(v: serde_json::Value) -> Result<Vec<CatalogEntry>, MasterError> {
     let rows: Vec<MasterRow> = match v {
         serde_json::Value::Array(_) => serde_json::from_value(v)?,
@@ -545,9 +534,70 @@ fn rows_from_value(v: serde_json::Value) -> Result<Vec<CatalogEntry>, MasterErro
         .collect())
 }
 
+/// In-memory JSON slices matching the masterdata files under `$GK_DATA/master`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MasterJsonBundle<'a> {
+    pub cards: Option<&'a str>,
+    pub items: Option<&'a str>,
+    pub drinks: Option<&'a str>,
+    pub legend: Option<&'a str>,
+    pub supports: Option<&'a str>,
+    pub memories: Option<&'a str>,
+}
+
+fn read_opt_text(path: &Path) -> Result<Option<String>, MasterError> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    fs::read_to_string(path)
+        .map(Some)
+        .map_err(|source| MasterError::Io {
+            path: path.display().to_string(),
+            source,
+        })
+}
+
 impl MasterResolver {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Build from in-memory masterdata JSON slices (portable across native and `wasm32`).
+    /// `None` fields leave the corresponding catalog empty.
+    pub fn from_json_bundle(bundle: &MasterJsonBundle<'_>) -> Result<Self, MasterError> {
+        let mut r = Self::new();
+        for (kind, raw) in [
+            (CatalogKind::Card, bundle.cards),
+            (CatalogKind::Item, bundle.items),
+            (CatalogKind::Drink, bundle.drinks),
+        ] {
+            if let Some(raw) = raw {
+                let v: serde_json::Value = serde_json::from_str(raw)?;
+                r.set_catalog(kind, rows_from_value(v)?);
+            }
+        }
+        if let Some(raw) = bundle.legend {
+            let v: serde_json::Value = serde_json::from_str(raw)?;
+            r.set_catalog(CatalogKind::Idol, idols_from_legend(&v)?);
+        }
+        if let Some(raw) = bundle.supports {
+            let mut v: serde_json::Value = serde_json::from_str(raw)?;
+            if let Some(rows) = v.get_mut("supports").map(serde_json::Value::take) {
+                r.set_catalog(CatalogKind::Support, rows_from_value(rows)?);
+            }
+        }
+        if let Some(raw) = bundle.memories {
+            let mut v: serde_json::Value = serde_json::from_str(raw)?;
+            for (key, kind) in [
+                ("gifts", CatalogKind::Memory),
+                ("abilities", CatalogKind::MemoryAbility),
+            ] {
+                if let Some(rows) = v.get_mut(key).map(serde_json::Value::take) {
+                    r.set_catalog(kind, rows_from_value(rows)?);
+                }
+            }
+        }
+        Ok(r)
     }
 
     /// Load the masterdata extract written by `tools/exam/masterdata.py`: `cards.json`,
@@ -556,32 +606,20 @@ impl MasterResolver {
     /// (`$GK_DATA/master`). Missing files leave that catalog empty.
     pub fn from_dir(dir: impl AsRef<Path>) -> Result<Self, MasterError> {
         let dir = dir.as_ref();
-        let mut r = Self::new();
-        for (kind, file) in [
-            (CatalogKind::Card, "cards.json"),
-            (CatalogKind::Item, "items.json"),
-            (CatalogKind::Drink, "drinks.json"),
-        ] {
-            if let Some(v) = read_json(&dir.join(file))? {
-                r.set_catalog(kind, rows_from_value(v)?);
-            }
-        }
-        if let Some(v) = read_json(&dir.join("produce_hajime_legend.json"))? {
-            r.set_catalog(CatalogKind::Idol, idols_from_legend(&v)?);
-        }
-        // supports.json {supports: [..]} and memories.json {gifts: [..], abilities: [..]}: rows carry
-        // id / name / plan / rarity / lines (docs/architecture.md, "Support card and memory catalogs").
-        for (file, key, kind) in [
-            ("supports.json", "supports", CatalogKind::Support),
-            ("memories.json", "gifts", CatalogKind::Memory),
-            ("memories.json", "abilities", CatalogKind::MemoryAbility),
-        ] {
-            let rows = read_json(&dir.join(file))?.and_then(|mut v| v.get_mut(key).map(serde_json::Value::take));
-            if let Some(rows) = rows {
-                r.set_catalog(kind, rows_from_value(rows)?);
-            }
-        }
-        Ok(r)
+        let cards = read_opt_text(&dir.join("cards.json"))?;
+        let items = read_opt_text(&dir.join("items.json"))?;
+        let drinks = read_opt_text(&dir.join("drinks.json"))?;
+        let legend = read_opt_text(&dir.join("produce_hajime_legend.json"))?;
+        let supports = read_opt_text(&dir.join("supports.json"))?;
+        let memories = read_opt_text(&dir.join("memories.json"))?;
+        Self::from_json_bundle(&MasterJsonBundle {
+            cards: cards.as_deref(),
+            items: items.as_deref(),
+            drinks: drinks.as_deref(),
+            legend: legend.as_deref(),
+            supports: supports.as_deref(),
+            memories: memories.as_deref(),
+        })
     }
 
     /// Replace one catalog (also how memory / support / event catalogs are registered).

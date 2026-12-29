@@ -665,7 +665,7 @@ pub(crate) fn rollout_resolved_decks_coupled(
         return Ok(Vec::new());
     }
     let deals = opts.deals.max(1);
-    let workers = opts.workers.max(1);
+    let workers = gk_exam::clamp_workers(opts.workers);
 
     let merged_lib;
     let effective_lib = if norm.custom_cards.is_empty() {
@@ -1139,7 +1139,7 @@ fn rollout_drinks_coupled(
         return Ok(Vec::new());
     }
     let deals = opts.deals.max(1);
-    let workers = opts.workers.max(1);
+    let workers = gk_exam::clamp_workers(opts.workers);
 
     let deck_cards = norm.resolve_deck(&norm.deck, cards)?;
 
@@ -3777,7 +3777,7 @@ pub(crate) fn calibrate_exam_k_with_extra_draw(
 
     let deals = input.deals.max(4);
     let search_rollouts = input.search_rollouts;
-    let workers = input.workers.clamp(1, deals);
+    let workers = gk_exam::clamp_workers(input.workers).min(deals);
     let total_weeks = master.total_weeks() as i32;
     let exam_week_i = exam.week as i32;
     let fail_score = exam

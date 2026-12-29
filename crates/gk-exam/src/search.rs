@@ -5,7 +5,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use gk_rules::{Card, CardType, CmpOp, Cond, Effect, Resource, TriggerEvent, TurnType, ValueSource};
 use serde::{Deserialize, Serialize};
@@ -5052,7 +5053,7 @@ fn evaluate_inner(
     let (eff_max_rollouts, eff_elim0) =
         adaptive.resolve(cfg.max_rollouts, cfg.elim0, acts.len(), s.turns_left());
 
-    let workers = cfg.workers.max(1);
+    let workers = crate::clamp_workers(cfg.workers);
     let deadline = Instant::now() + Duration::from_secs_f64(cfg.budget_s.max(0.0));
 
     let parts: Vec<WorkerPart> = if workers == 1 {
@@ -6144,6 +6145,7 @@ fn beam_single_world(
     rollout_cap: Option<usize>,
     inner_workers: usize,
 ) -> WorldBeamOut {
+    let inner_workers = crate::clamp_workers(inner_workers);
     let nc = cands.len();
     let lesson_mode = cfg.objective == Objective::Lesson
         || (base_state.is_lesson && !matches!(cfg.objective, Objective::Target(_)));
@@ -6727,7 +6729,7 @@ fn beam_shared_tree(
     let nc = cands.len();
     let orig_u = s.reshuffle_u.as_deref();
     let root_known = s.known.min(s.deck.len());
-    let workers = cfg.workers.max(1);
+    let workers = crate::clamp_workers(cfg.workers);
 
     // Phase 1 gets up to 45% of time budget (or 50% of rollout_cap) for tree expansion so
     // Phase 2 can re-evaluate the top frontier states over many additional coupled CRN worlds.
@@ -7518,7 +7520,7 @@ pub fn beam_evaluate(s: &State, cfg: &BeamConfig, model: Option<&DistillModel>) 
     };
 
     let mut master_rng = Rng::seed_from_u64(cfg.seed);
-    let workers = cfg.workers.max(1);
+    let workers = crate::clamp_workers(cfg.workers);
 
     // In `Auto` mode, when neither opening draws (`s.known >= 3`) nor active `reshuffle_u`
     // intervals remain, delegate directly to unbiased CRN racing (`evaluate`) so unknown states
@@ -8179,7 +8181,7 @@ pub fn rollout_decks_with_utility(
         }
     };
 
-    let workers = workers.max(1).min(decks.len());
+    let workers = crate::clamp_workers(workers).min(decks.len());
     if workers <= 1 {
         return deck_id_slices.into_iter().map(eval_one).collect();
     }
@@ -8482,7 +8484,7 @@ pub fn nested2_evaluate(
                     out
                 };
 
-            let s1_workers = cfg.workers.max(1).min(batch_worlds);
+            let s1_workers = crate::clamp_workers(cfg.workers).min(batch_worlds);
             let batch_res: Vec<Vec<(f64, f64, Vec<i64>)>> = if s1_workers <= 1 {
                 let mut c = s.clone();
                 let mut sc = model.map(DistillScratch::new);
@@ -8910,7 +8912,7 @@ pub fn nested2_evaluate(
         (per_cand, world_rollouts)
     };
 
-    let workers = cfg.workers.max(1).min(worlds);
+    let workers = crate::clamp_workers(cfg.workers).min(worlds);
     let world_results: Vec<(Vec<(f64, f64, f64, Vec<i64>)>, usize)> = if workers <= 1 {
         let mut s1 = s.clone();
         let mut s2 = s.clone();

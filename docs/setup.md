@@ -152,6 +152,16 @@ server/.venv/bin/python tools/exam/build_rust.py                 # --profile rel
 ~/.local/bin/sccache --show-stats                                # verify cache hits & zero errors
 ```
 
+### WebAssembly (`wasm32-unknown-unknown`) engine build
+
+The portable Rust core (`gk-rules`, `gk-exam`, `gk-produce`, `gk-produce-ui`, `gk-wasm`) compiles directly to `wasm32-unknown-unknown` with zero filesystem I/O or thread spawning at runtime (`web-time::Instant` + single-thread `gk_exam::clamp_workers`):
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo check --target wasm32-unknown-unknown -p gk-rules -p gk-exam -p gk-produce -p gk-produce-ui -p gk-wasm
+cargo build --target wasm32-unknown-unknown --release -p gk-wasm   # emits target/wasm32-unknown-unknown/release/gk_wasm.wasm
+```
+
 `gk.exam._rust` resolves `libgk_py.so` deterministically in this order:
 1. `GK_PY_SO=/path/to/libgk_py.so` (explicit override; highest precedence).
 2. `GK_PY_PROFILE=dev-release` (or `release`) → `target/<profile>/` only.

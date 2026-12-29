@@ -35,7 +35,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use web_time::Instant;
 
 use gk_exam::{
     Action as ExamAction, AdaptiveRaceConfig, BattleUtility, CardPool, DistillModel,
@@ -2149,40 +2149,55 @@ pub struct ProduceSimEnv {
     k_cache: Mutex<HashMap<u64, (f64, f64)>>,
 }
 
+/// In-memory JSON slices matching `$GK_DATA/master` + `$GK_DATA/rules` for [`ProduceSimEnv`].
+#[derive(Debug, Clone, Copy)]
+pub struct SimEnvJsonBundle<'a> {
+    pub legend: &'a str,
+    pub rules_cards: &'a str,
+    pub rules_overrides: Option<&'a str>,
+    pub rules_drinks: Option<&'a str>,
+    pub rules_items: Option<&'a str>,
+    pub customs: Option<&'a str>,
+    pub master_cards: Option<&'a str>,
+    pub master_supports: Option<&'a str>,
+    pub master_memories: Option<&'a str>,
+}
+
 impl ProduceSimEnv {
-    /// Load static data from `master_dir` (`produce_hajime_legend.json` + optional `customs.json`)
-    /// and `rules_dir` (`cards.json`, `overrides.json`, `drinks.json`, `items.json`).
-    pub fn load(
-        master_dir: impl AsRef<Path>,
-        rules_dir: impl AsRef<Path>,
-    ) -> Result<Self, ProduceError> {
-        let mdir = master_dir.as_ref();
-        let rdir = rules_dir.as_ref();
-        let master = ProduceMaster::from_file(mdir.join("produce_hajime_legend.json"))
+    /// Build from in-memory JSON slices (portable across native and `wasm32`).
+    pub fn from_json_bundle(bundle: &SimEnvJsonBundle<'_>) -> Result<Self, ProduceError> {
+        let master = ProduceMaster::from_json(bundle.legend)
             .map_err(|e| ProduceError::InvalidConfig(e.to_string()))?;
-        let card_rules = gk_rules::load_card_db(rdir)
-            .map_err(|e| ProduceError::InvalidConfig(e.to_string()))?;
+        let card_rules =
+            gk_rules::load_card_db_from_json(bundle.rules_cards, bundle.rules_overrides)
+                .map_err(|e| ProduceError::InvalidConfig(e.to_string()))?;
         let cards: BTreeMap<String, Card> = card_rules
             .iter()
             .map(|(n, r)| (n.clone(), r.to_card(n.clone())))
             .collect();
-        let drinks = gk_rules::load_drinks(rdir)
-            .map_err(|e| ProduceError::InvalidConfig(e.to_string()))?;
-        let items = gk_rules::load_item_db(rdir)
-            .map_err(|e| ProduceError::InvalidConfig(e.to_string()))?;
-        let customs_path = mdir.join("customs.json");
-        let customs = if customs_path.is_file() {
-            Some(CustomCatalog::from_file(customs_path)?)
-        } else {
-            None
+        let drinks = match bundle.rules_drinks {
+            Some(s) => gk_rules::load_drinks_from_json(s)
+                .map_err(|e| ProduceError::InvalidConfig(e.to_string()))?,
+            None => BTreeMap::new(),
         };
-        let card_index = fs::read_to_string(mdir.join("cards.json"))
-            .ok()
-            .and_then(|raw| MasterCardIndex::from_json(&raw).ok());
-        let catalogs = if mdir.join("supports.json").is_file() && mdir.join("memories.json").is_file() {
-            Some(LoadoutCatalogs::load(mdir)?)
-        } else {
-            None
+        let items = match bundle.rules_items {
+            Some(s) => gk_rules::parse_items_json(s)
+                .map_err(|e| ProduceError::InvalidConfig(e.to_string()))?,
+            None => BTreeMap::new(),
+        };
+        let customs = match bundle.customs {
+            Some(s) => Some(
+                CustomCatalog::from_json(s)
+                    .map_err(|e| ProduceError::InvalidConfig(format!("failed to parse customs.json: {e}")))?,
+            ),
+            None => None,
+        };
+        let card_index = bundle
+            .master_cards
+            .and_then(|raw| MasterCardIndex::from_json(raw).ok());
+        let catalogs = match (bundle.master_supports, bundle.master_memories, bundle.master_cards) {
+            (Some(s), Some(m), Some(c)) => Some(LoadoutCatalogs::from_json(s, m, c)?),
+            _ => None,
         };
         let offer_pool = card_index.as_ref().map(|ix| ix.offer_pool_names());
         Ok(Self {
@@ -2196,6 +2211,53 @@ impl ProduceSimEnv {
             catalogs,
             offer_pool,
             k_cache: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Load static data from `master_dir` (`produce_hajime_legend.json` + optional `customs.json`)
+    /// and `rules_dir` (`cards.json`, `overrides.json`, `drinks.json`, `items.json`).
+    pub fn load(
+        master_dir: impl AsRef<Path>,
+        rules_dir: impl AsRef<Path>,
+    ) -> Result<Self, ProduceError> {
+        let mdir = master_dir.as_ref();
+        let rdir = rules_dir.as_ref();
+        let read_req = |p: std::path::PathBuf| -> Result<String, ProduceError> {
+            fs::read_to_string(&p)
+                .map_err(|e| ProduceError::InvalidConfig(format!("failed to read {}: {e}", p.display())))
+        };
+        let read_opt = |p: std::path::PathBuf| -> Result<Option<String>, ProduceError> {
+            if !p.is_file() {
+                return Ok(None);
+            }
+            read_req(p).map(Some)
+        };
+        let legend = read_req(mdir.join("produce_hajime_legend.json"))?;
+        let rules_cards = read_req(rdir.join("cards.json"))?;
+        let rules_overrides = read_opt(rdir.join("overrides.json"))?;
+        let rules_drinks = read_opt(rdir.join("drinks.json"))?;
+        let rules_items = read_opt(rdir.join("items.json"))?;
+        let customs = read_opt(mdir.join("customs.json"))?;
+        let master_cards = fs::read_to_string(mdir.join("cards.json")).ok();
+        let (master_supports, master_memories) =
+            if mdir.join("supports.json").is_file() && mdir.join("memories.json").is_file() {
+                (
+                    Some(read_req(mdir.join("supports.json"))?),
+                    Some(read_req(mdir.join("memories.json"))?),
+                )
+            } else {
+                (None, None)
+            };
+        Self::from_json_bundle(&SimEnvJsonBundle {
+            legend: &legend,
+            rules_cards: &rules_cards,
+            rules_overrides: rules_overrides.as_deref(),
+            rules_drinks: rules_drinks.as_deref(),
+            rules_items: rules_items.as_deref(),
+            customs: customs.as_deref(),
+            master_cards: master_cards.as_deref(),
+            master_supports: master_supports.as_deref(),
+            master_memories: master_memories.as_deref(),
         })
     }
 }
@@ -5828,7 +5890,7 @@ pub fn run_batch(
     let avail = std::thread::available_parallelism()
         .map(|p| p.get())
         .unwrap_or(1);
-    let eff_workers = (if workers == 0 { avail } else { workers }).clamp(1, n);
+    let eff_workers = gk_exam::clamp_workers(if workers == 0 { avail } else { workers }).min(n);
 
     let mut run_cfg = config.clone();
     // Avoid oversubscribing threads if caller runs many outer workers.

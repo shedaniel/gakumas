@@ -93,7 +93,7 @@ flowchart LR
 
 ### Crate Portability Invariant
 
-All four core crates (`gk-rules`, `gk-exam`, `gk-produce`, `gk-produce-ui`) already depend exclusively on pure-Rust crates (`serde`, `serde_json`, `smallvec`, `thiserror`) with zero native C/system libraries. The only prerequisite for `wasm32-unknown-unknown` and sandboxed Android execution (milestone **PR1**) is exposing `&[u8]` / `&str` constructors alongside the existing `std::fs::read_to_string(path)` loaders in `gk-rules`, `gk-produce::master`, `gk-produce::loadout`, and `gk-produce::resolve`.
+All five portable crates (`gk-rules`, `gk-exam`, `gk-produce`, `gk-produce-ui`, `gk-wasm`) depend exclusively on pure-Rust crates (`serde`, `serde_json`, `smallvec`, `thiserror`, `web-time`, `wasm-bindgen`) with zero native C/system libraries. Wave 68A landed `wasm32-unknown-unknown` runtime safety (`web_time::Instant` + single-thread `gk_exam::clamp_workers` + sequential fast paths avoiding `std::thread::scope`), portable `&[u8]` / `&str` bundle loaders across `gk-rules`, `gk-exam`, and `gk-produce`, and the `crates/gk-wasm` `GkEngine` crate (`cargo check --target wasm32-unknown-unknown` and `--release` `.wasm` build green).
 
 ---
 

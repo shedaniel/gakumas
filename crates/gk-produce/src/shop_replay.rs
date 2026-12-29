@@ -201,7 +201,7 @@ fn eval_drink_loadouts(
     }
 
     let deals = opts.deals.max(1);
-    let workers = opts.workers.max(1);
+    let workers = gk_exam::clamp_workers(opts.workers);
     let model = if crate::pick::should_use_heuristic_for_deck(
         Some(state.info.plan.as_str()),
         &norm.deck,

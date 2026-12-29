@@ -254,9 +254,11 @@ pub fn project_with_context(
         let max_hp = obs.max_stamina.unwrap_or(idol.stamina.max(30));
         let hp = obs.stamina.unwrap_or(max_hp);
         let extra_draw = obs.extra_draw.max(0);
-        let workers = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .clamp(1, 6);
+        let workers = gk_exam::clamp_workers(
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(6),
+        );
         let late_week = obs.week + 1 >= master.final_week();
         let blend_unfinished = |k_deck: f64, k_prior: f64, week: u32, exam_week: u32| -> f64 {
             if week >= exam_week {
