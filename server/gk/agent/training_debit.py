@@ -425,9 +425,13 @@ def receipt_lines(view):
                     and ph >= 0.08
                 ):
                     edits[id(p_el)] = []
-    if (base.startswith("一") and norm(tile.text) == base[1:] and not training.card_title(tile.text)
+    if (base.startswith("一") and norm(tile.text) == base[1:]
+            and training.card_title(tile.text) in (None, base)
             and norm(title.text) == norm(name)):
         edits[id(tile)] = [replace(tile, text=base)]
+    for e in text:
+        if e is not title and id(e) not in edits and training.is_stat_pictogram(e, [title], tile):
+            edits[id(e)] = []
     stamina_costs = training._entry_stamina_costs(entry)
     tile_stamina = [
         e for e in view.elements
