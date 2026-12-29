@@ -8850,11 +8850,19 @@ async def _reread_week_p_points(r: Run, v: View, state: ProduceState | None = No
     return v
 
 
+def _is_week_schedule_view(v: View) -> bool:
+    """True when `v` is an active weekly schedule map, even if white `行動を選択` text is occluded."""
+    return (
+        any(w in e.text for e in v.elements for w in ("行動を選択", "選んでください"))
+        or inspect_produce_screen(v).kind == "week_schedule"
+    )
+
+
 async def _reread_week_banner(r: Run, v: View, state: ProduceState) -> View:
     """Re-read the top-left week countdown box (`中間まで N週` / `最終まで N週`) when OCR drops the digit."""
     reader = getattr(getattr(r, "service", None), "reader", None)
     if (v.dialog or not hasattr(r, "frame") or not reader
-            or not any(w in e.text for e in v.elements for w in ("行動を選択", "選んでください"))):
+            or not _is_week_schedule_view(v)):
         return v
     ws = parse_week_status(v, total_weeks=state.total_weeks, midterm_week=state.midterm_week)
     if ws.week is not None:
@@ -8928,7 +8936,7 @@ async def _schedule_sp_view(r: Run, v: View) -> View:
     """Attach measured icons only when the shared parser assigns them to the same tiles."""
     from gk.agent.lesson_hud import schedule_sp_badges
 
-    if v.dialog or not hasattr(r, "frame") or not any("行動を選択" in e.text for e in v.elements):
+    if v.dialog or not hasattr(r, "frame") or not _is_week_schedule_view(v):
         return v
     labels = [e for e in v.elements if re.fullmatch(r"(?:Vo|Da|Vi)\.?レッスン", norm(e.text), re.I)]
     if not labels:

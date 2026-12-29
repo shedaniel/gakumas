@@ -23178,3 +23178,189 @@ def test_wave67j_clipped_stamina_hud_negative_fail_closed():
             rep = produce.scout_scene(base, st_bad_hp, deals=0, guard=guard)
             assert rep["planned_tap"] is None
             assert rep["recommendation"] == {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+
+
+def _wave67l_run26_paused9_view(ts: float = 1798537514.1747563) -> View:
+    """Exact Run #26 W16 `week_schedule` scene: merged `"11863957"` stat box and occluded `"行動を選択"`."""
+    return View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "最終まで 2週", state="secondary"),
+            El("button", (0.3852, 0.0635, 0.2315, 0.0458), "145", state="secondary"),
+            El("button", (0.3204, 0.126, 0.5833, 0.0542), "ビジュアルが少し足りないみたいですね ビジュアルレッスンがおすすめです", state="secondary"),
+            El("icon", (0.5796, 0.4583, 0.2111, 0.1052), "1402"),
+            El("icon", (0.8222, 0.4844, 0.1296, 0.0896), "P手帳"),
+            El("icon", (0.2296, 0.5104, 0.1296, 0.0958), "21.1%"),
+            El("icon", (0.6278, 0.751, 0.1907, 0.1073), "Vi.レッスン"),
+            El("text", (0.7815, 0.025, 0.1241, 0.024), "審查基准"),
+            El("text", (0.4463, 0.0385, 0.1556, 0.0312), "22/30"),
+            El("text", (0.7463, 0.0667, 0.0648, 0.0198), "950"),
+            El("text", (0.2333, 0.5302, 0.3444, 0.0344), "11863957"),
+            El("text", (0.2463, 0.5604, 0.1444, 0.025), "/3000"),
+            El("text", (0.4537, 0.5604, 0.1037, 0.0219), "/3000"),
+            El("text", (0.6463, 0.5604, 0.113, 0.0219), "13000"),
+            El("text", (0.4333, 0.5896, 0.0315, 0.0125), "へ"),
+            El("text", (0.4537, 0.5833, 0.1074, 0.024), "17.6%"),
+            El("text", (0.6259, 0.5833, 0.1315, 0.0219), "33.5%"),
+            El("text", (0.1759, 0.8313, 0.1944, 0.025), "Vo.レッスン"),
+            El("text", (0.3981, 0.8302, 0.2, 0.0271), "Da.レッスン"),
+            El("tile", (0.1796, 0.7271, 0.1889, 0.1062), ""),
+            El("tile", (0.4056, 0.7271, 0.1889, 0.1062), ""),
+        ],
+        ts=ts,
+    )
+
+
+def test_wave67l_merged_stat_box_run26_paused9_replay(tmp_path: Path, monkeypatch):
+    """Wave 67L: Run #26 W16 `week_schedule` with merged `"11863957"` and occluded `"行動を選択"`
+    recovers live `Vo=1186, Da=957, Vi=1402` via anchor-derived crop OCR instead of stale `Da=757`."""
+    import numpy as np
+    from gk.agent import road, terminal
+
+    guard = ProduceGuard()
+    paused_v = _wave67l_run26_paused9_view()
+    saved_path = Path("/tmp/run26_meta_paused9_scene.json")
+    if saved_path.is_file():
+        paused_v = produce._as_view(json.loads(saved_path.read_text(encoding="utf-8"))["payload"])
+
+    st = produce.ProduceState(
+        run_id="wave67l-run26-direct",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        known_plan="センス",
+        week=16,
+        stamina=22,
+        max_stamina=30,
+        p_points=145,
+        stats={"vo": 1186, "da": 757, "vi": 1402},
+        growth_reading={
+            "source": "week_schedule",
+            "idol_id": "i_card-hkne-3-000",
+            "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+        },
+        terminal_version=1,
+    )
+
+    seen_regions: dict[str, tuple[int, ...]] = {}
+
+    async def fake_ocr_regions(run, img, regions):
+        seen_regions.update(regions)
+        out: dict[str, list[dict[str, str]]] = {}
+        for key in regions:
+            if key.startswith("0-"):
+                out[key] = [{"text": "1186"}]
+            elif key.startswith("1-"):
+                out[key] = [{"text": "9571" if key == "1-2-0" else "957"}]
+        return out
+
+    seen_activity_stats: list[dict[str, int]] = []
+
+    def fake_activity(state, options, deals):
+        seen_activity_stats.append(dict(state.stats))
+        chosen = next(o for o in options if o.get("stat") == "vi")
+        score = produce_pick.WeekActionScore(chosen, "lesson", "vi", False, 18617.25, "best w16 lesson")
+        return (
+            produce_pick.WeekRecommendation(chosen, "lesson", "vi", 18617.25, "best w16 lesson", (score,)),
+            {"best_index": 0, "choices": [{"kind": "lesson", "stat": "vi"}]},
+        )
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(terminal, "activity", fake_activity)
+    frame = np.full((960, 540, 3), 240, dtype=np.uint8)
+    run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        service=SimpleNamespace(reader=lambda img, **kw: {"elements": []}, cfg=SimpleNamespace(data=tmp_path)),
+    )
+
+    rep = asyncio.run(produce._scout_live_scene(run, paused_v, st, deals=4, guard=guard))
+    assert seen_regions
+    assert {k.split("-")[0] for k in seen_regions} == {"0", "1"}
+    assert rep["screen"] == "week_schedule"
+    assert rep["parsed"]["stats"] == {"vo": 1186, "da": 957, "vi": 1402}
+    assert st.stats == {"vo": 1186, "da": 957, "vi": 1402}
+    assert seen_activity_stats == [{"vo": 1186, "da": 957, "vi": 1402}]
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "Vi.レッスン"
+    assert guard.check_tap(paused_v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_wave67l_apply_map_stats_drops_wide_merged_box_between_columns():
+    """Wave 67L: `apply_map_stats()` drops a wide merged stat box (`11863957`) even when its center
+    lies in the horizontal gap between tight `rates[0]` and `rates[1]` boxes."""
+    from gk.agent import growth
+
+    tight_v = View(
+        [
+            El("text", (0.24, 0.5833, 0.105, 0.024), "21.1%") if e.text == "21.1%" else e
+            for e in _wave67l_run26_paused9_view().elements
+        ],
+        ts=1798537514.1747563,
+    )
+    updated = growth.apply_map_stats(tight_v, {"vo": 1186, "da": 957})
+    assert all(e.text != "11863957" for e in updated.elements)
+    ws = produce.parse_week_status(updated, total_weeks=18, midterm_week=10)
+    assert ws.stats == {"vo": 1186, "da": 957, "vi": 1402}
+
+
+def test_wave67l_merged_stat_box_negative_fail_closed(monkeypatch):
+    """Wave 67L: missing frame, missing stat-row anchors, dialog, non-numeric/ambiguous crop OCR,
+    out-of-range stats, and decreasing stats stay strictly fail-closed."""
+    import numpy as np
+    from gk.agent import growth, road
+
+    base_v = _wave67l_run26_paused9_view()
+    frame = np.full((960, 540, 3), 240, dtype=np.uint8)
+
+    def _state() -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id="wave67l-neg",
+            idol="氷渡香名江【メタモルフォーゼ】",
+            plan="センス",
+            known_plan="センス",
+            week=16,
+            stamina=22,
+            max_stamina=30,
+            p_points=145,
+            stats={"vo": 1186, "da": 757, "vi": 1402},
+            growth_reading={
+                "source": "week_schedule",
+                "idol_id": "i_card-hkne-3-000",
+                "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+            },
+            terminal_version=1,
+        )
+
+    # 1. No frame attribute / `frame()` returning None -> fail closed.
+    assert asyncio.run(growth.missing_map_stats(SimpleNamespace(), base_v, _state())) == {}
+    none_frame_run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=None))
+    assert asyncio.run(growth.missing_map_stats(none_frame_run, base_v, _state())) == {}
+
+    # 2. Missing stat-row cap anchors or dialog -> fail closed without invoking OCR.
+    called = False
+
+    async def should_not_call(r, img, regions):
+        nonlocal called
+        called = True
+        return {}
+
+    monkeypatch.setattr(road, "ocr_regions", should_not_call)
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frame))
+    v_no_caps = View([e for e in base_v.elements if e.text not in ("/3000", "13000")], ts=base_v.ts)
+    assert asyncio.run(growth.missing_map_stats(run, v_no_caps, _state())) == {}
+    v_dialog = View([*base_v.elements, El("dialog", (0.1, 0.3, 0.8, 0.4), "確認")], ts=base_v.ts)
+    assert v_dialog.dialog
+    assert asyncio.run(growth.missing_map_stats(run, v_dialog, _state())) == {}
+    assert not called
+
+    # 3. Non-numeric, ambiguous/disagreeing, out-of-range, or decreasing crop OCR -> fail closed.
+    for payload in (
+        lambda regions: {k: [{"text": "abc"}] for k in regions},
+        lambda regions: {k: [{"text": str(900 + i)}] for i, k in enumerate(regions)},
+        lambda regions: {k: [{"text": "3501"}] for k in regions},
+        lambda regions: {k: [{"text": "700"}] for k in regions},
+    ):
+        monkeypatch.setattr(
+            road,
+            "ocr_regions",
+            lambda r, img, regions, _p=payload: asyncio.sleep(0, result=_p(regions)),
+        )
+        assert asyncio.run(growth.missing_map_stats(run, base_v, _state())) == {}

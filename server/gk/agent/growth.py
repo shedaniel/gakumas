@@ -113,8 +113,8 @@ async def missing_map_stats(run, view, state):
     from statistics import median
     from gk.agent import produce, road
 
-    if (view.dialog or not hasattr(run, "frame") or not view.find("行動を選択")
-            or not view.find("P手帳")):
+    if (view.dialog or not hasattr(run, "frame") or not view.find("P手帳")
+            or not produce._is_week_schedule_view(view)):
         return {}
     rates = sorted([e for e in view.elements if ocr_norm.parse_pct_with_icon(e.text) is not None],
                    key=lambda e: e.centre[0])
@@ -142,6 +142,8 @@ async def missing_map_stats(run, view, state):
     if not absent or not has_week_banner:
         return {}
     frame = await run.frame()
+    if frame is None or getattr(frame, "ndim", 0) < 2:
+        return {}
     height, width = frame.shape[:2]
     xs = [e.centre[0] * width for e in rates]
     gap = (xs[2] - xs[0]) / 2
@@ -218,9 +220,20 @@ def apply_map_stats(view: View, recovered: Mapping[str, int]) -> View:
         has_val = False
         has_cap = False
         for idx, e in enumerate(view.elements):
-            if not (rx0 <= e.centre[0] <= rx1 and top - 0.14 <= e.centre[1] <= top + 0.04):
+            if not (top - 0.14 <= e.centre[1] <= top + 0.04):
                 continue
+            in_col = rx0 <= e.centre[0] <= rx1
             t = norm(e.text)
+            if not in_col:
+                if (
+                    t.isdigit()
+                    and int(t) > cap
+                    and e.centre[1] < top + 0.01
+                    and e.box[0] < rx1
+                    and e.box[0] + e.box[2] > rx0
+                ):
+                    drop.add(idx)
+                continue
             if t.isdigit() and e.centre[1] < top + 0.01:
                 if int(t) == recovered[key]:
                     has_val = True
