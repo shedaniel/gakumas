@@ -2826,3 +2826,209 @@ def test_day_reset_interruption_accepts_recovered_secondary_title_pill(label):
     btn = reset.interruption(v)
     assert btn is not None and btn.text == label and btn.state == "secondary"
     assert produce.ProduceGuard().check_tap(v, btn.text, "daily reset return to title")["decision"] == "allow"
+
+
+def test_wave70i_wednesday_gacha_ticket_login_bonus_recovery_and_fail_closed(tmp_path, monkeypatch):
+    """Wave 70I: exact Run #28 `seq: 34776` 「学マ水曜日」(毎週水曜日は学マスの日 + 学マ水曜日ガシャチケット)
+    free login-bonus banner is safely recognized and dismissed via its OCR-anchored header in both
+    `day_reset.recover` and `produce_play(resume_campaign=...)`, while tapping the ticket text itself
+    and any gacha/spend/purchase/nav/button/dialog screen remain strictly blocked."""
+    import asyncio
+    from gk.agent import produce_guard
+    from gk.agent.scene import El, View
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(reset.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(reset, "_POLL_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce.asyncio, "sleep", _fast_sleep)
+
+    def _wed_ticket_view(ts: float = 1.0, *, header: str = "每週水曜日は学マスの日", ticket: str = "学マ水曜日ガシャチケット") -> View:
+        return View(
+            [
+                El("text", (0.1407, 0.0292, 0.4352, 0.1375), "学冰"),
+                El("text", (0.5019, 0.0771, 0.3463, 0.0896), "曜日"),
+                El("text", (0.5667, 0.0708, 0.2444, 0.0208), header),
+                El("text", (0.2352, 0.1677, 0.5315, 0.024), "開催期間:2027/01/0604:59まで"),
+                El("text", (0.2963, 0.5938, 0.3926, 0.024), ticket),
+            ],
+            ts=ts,
+        )
+
+    guard = produce.ProduceGuard()
+    for header, ticket in (
+        ("每週水曜日は学マスの日", "学マ水曜日ガシャチケット"),
+        ("毎週水曜日は学マスの日", "学マ水曜日ガチャチケット"),
+        ("毎週水曜日は学マスの日", "学マ水曜日 ガシャ チケット"),
+    ):
+        v = _wed_ticket_view(1.0, header=header, ticket=ticket)
+        assert not guard.classify(v).dangerous
+        ev = reset.step(v)
+        assert ev is not None and ev[0] == "login" and ev[1].text == header
+        assert guard.check_tap(v, ev[1].text, "return from daily reset to Produce")["decision"] == "allow"
+        # Tapping any gacha-labeled element itself remains strictly blocked by Rust forbidden-label check.
+        with pytest.raises(produce_guard.GuardBlocked) as exc_info:
+            guard.check_tap(v, ticket, "should never tap ticket label")
+        assert exc_info.value.category == "gacha"
+
+    # Missing required anchor (`毎週水曜日は学マスの日` or `開催期間`) fails closed.
+    base_v = _wed_ticket_view(2.0)
+    no_header = View([e for e in base_v.elements if "学マスの日" not in e.text], ts=2.1)
+    assert reset.step(no_header) is None
+    assert guard.classify(no_header).dangerous
+
+    no_period = View([e for e in base_v.elements if "開催期間" not in e.text], ts=2.2)
+    assert reset.step(no_period) is None
+    assert guard.classify(no_period).dangerous
+
+    # Fail-closed negative checks: real gacha / spend / purchase / nav cues stay strictly blocked.
+    for blocked_word in (
+        "10回引く",
+        "1回引く",
+        "ジュエル消費",
+        "購入する",
+        "ガシャへ",
+        "プラチナガシャ",
+        "ピックアップガシャ",
+        "提供割合",
+        "ガシャ詳細",
+        "交換",
+        "チケット消費",
+        "120円",
+        "ショップ",
+        "決定",
+        "有償ジュエル",
+    ):
+        spoofed = View(list(base_v.elements) + [El("text", (0.25, 0.78, 0.50, 0.04), blocked_word)], ts=3.0)
+        assert reset.step(spoofed) is None
+        assert guard.classify(spoofed).dangerous
+
+    for btn_label in ("閉じる", "ガシャへ", "10回引く", "購入する", "OK"):
+        with_btn = View(list(base_v.elements) + [El("button", (0.30, 0.84, 0.40, 0.06), btn_label, "secondary")], ts=3.5)
+        assert reset.step(with_btn) is None
+        assert guard.classify(with_btn).dangerous
+
+    with_dialog = View(list(base_v.elements) + [El("dialog", (0.05, 0.20, 0.90, 0.60), "確認")], ts=3.6)
+    assert reset.step(with_dialog) is None
+    assert guard.classify(with_dialog).dangerous
+
+    # End-to-end isolated `produce_play(resume_campaign=...)` parked directly on the Wednesday gacha-ticket banner:
+    # dismisses banner via `毎週水曜日は学マスの日`, lands on Home `プロデュース中 12週目`, opens `プロデュース再開`,
+    # taps `再開する`, and reaches Week 12 `week_schedule` cleanly.
+    from gk.config import CONFIG
+
+    root = tmp_path / "wave70i_resume"
+    seg_id = "20261229-201207-初-legend-葛城リーリヤ_Agitato_"
+    runs = root / "produce" / "runs"
+    runs.mkdir(parents=True)
+    if (CONFIG.data / "master").is_dir():
+        (root / "master").symlink_to(CONFIG.data / "master")
+    seg_doc = {
+        "run_id": seg_id,
+        "scenario": "初",
+        "difficulty": "legend",
+        "idol": "葛城リーリヤ【Agitato】",
+        "plan": "センス",
+        "known_plan": "センス",
+        "dry_run": False,
+        "status": "stopped",
+        "started_at": 100.0,
+        "updated_at": 150.0,
+        "week": 11,
+        "total_weeks": 18,
+        "midterm_week": 10,
+        "stamina": 24,
+        "max_stamina": 30,
+        "p_points": 0,
+        "stats": {"vo": 770, "da": 395, "vi": 1022},
+        "deck": ["パフォーマンスの基本"],
+        "items": [],
+        "drinks": [],
+        "post_produce": False,
+        "memory_generated": False,
+        "campaign_origin": seg_id,
+        "campaign_parent": None,
+        "campaign_sources": [],
+        "history": [
+            {
+                "ts": 149.0,
+                "step": 1,
+                "screen": "unknown",
+                "week": 11,
+                "planned_tap": None,
+                "reason": "return-to-title recovery failed: unsafe transition",
+            }
+        ],
+    }
+    (runs / f"{seg_id}.json").write_text(json.dumps(seg_doc, ensure_ascii=False))
+    assert reset.can_resume_entry(root, seg_id, _wed_ticket_view(1.0)) is True
+
+    home_reopen = View(
+        [
+            El("icon", (0.8296, 0.3271, 0.1426, 0.0729), "プレゼント"),
+            El("icon", (0.8389, 0.4146, 0.1333, 0.0792), "ミッション"),
+            El("button", (0.2519, 0.7406, 0.4963, 0.1031), "プロデュース中 12週目", "secondary"),
+        ],
+        ts=10.0,
+    )
+    reopen_modal = View(
+        [
+            El("dialog", (0.04, 0.30, 0.92, 0.40), "プロデュース再開"),
+            El("text", (0.12, 0.40, 0.76, 0.04), "中断しているプロデュースを再開しますか？"),
+            El("button", (0.10, 0.62, 0.36, 0.06), "キャンセル", "secondary"),
+            El("button", (0.54, 0.62, 0.36, 0.06), "再開する", "primary"),
+        ],
+        ts=12.0,
+    )
+    w12_schedule = View(
+        [
+            El("text", (0.05, 0.03, 0.25, 0.04), "12/18週目"),
+            El("text", (0.10, 0.08, 0.20, 0.03), "30/30"),
+            El("button", (0.83, 0.62, 0.11, 0.08), "休む", "secondary"),
+        ],
+        ts=15.0,
+    )
+
+    class _ResumeStub:
+        def __init__(self, views, *, args):
+            self.views = list(views)
+            self.taps = []
+            self.args = dict(args)
+            self.steps = []
+
+        async def scene(self, pred=None, what="", timeout=15):
+            while self.views:
+                cand = self.views.pop(0)
+                if pred is None or pred(cand):
+                    return cand
+            raise AssertionError(f"no scene left for {what}")
+
+        async def tap(self, el, reason, point=None):
+            self.taps.append((el.text, reason))
+
+        async def step(self, msg, status="ok"):
+            self.steps.append((msg, status))
+
+    monkeypatch.setenv("GK_DATA", str(root))
+    stub = _ResumeStub(
+        [
+            _wed_ticket_view(1.0, header="每週水曜日は学マスの日"),
+            _wed_ticket_view(2.0, header="毎週水曜日は学マスの日"),
+            home_reopen,
+            reopen_modal,
+            w12_schedule,
+        ],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【Agitato】",
+            "plan": "センス",
+            "resume_campaign": seg_id,
+            "dry_run": "0",
+            "max_steps": "2",
+        },
+    )
+    res = asyncio.run(produce.produce_play(stub))
+    assert "stopped safely" not in res
+    assert [t[0] for t in stub.taps] == ["毎週水曜日は学マスの日", "プロデュース中 12週目", "再開する"]

@@ -243,14 +243,17 @@ def is_title(v):
 _POPUP_BLOCKED = ("購入", "消費", "交換", "ガシャ", "ジュエル", "課金", "決定", "削除", "破棄", "リタイア")
 _POPUP_NOTICE = ("お知らせ", "開催期間", "キャンペーン", "ログインボーナス", "イベント", "受け取りました", "獲得")
 _WEDNESDAY_LOGIN_BLOCKED = (
-    "購入", "消費", "交換", "引く", "ガシャ", "ガチャ", "ショップ", "実行",
+    "購入", "消費", "交換", "引く", "10回引く", "1回引く", "提供割合", "ガシャ詳細",
+    "プラチナガシャ", "ピックアップガシャ", "ステップアップガシャ", "スカウトガシャ",
+    "ショップ", "実行",
     "AP回復", "課金", "決定", "削除", "破棄", "リタイア", "キャンセル", "確認",
     "有償", "無償ジュエル", "有償ジュエル", "ジュエル購入", "ジュエル消費",
     "ジュエル交換", "ジュエル回復", "ジュエル不足", "ジュエル使用", "ジュエルで",
     "決済", "パス", "パック", "DMMポイント", "DMMPOINT",
     "特定商取引法", "特商法", "資金決済法", "年齢確認", "メモリー",
-    "円", "¥", "￥",
+    "円", "¥", "￥", "短縮",
 )
+_GACHA_TICKET_RE = re.compile(r"ガ\s*[シチ]\s*ャ\s*チ\s*ケ\s*ッ\s*ト")
 
 
 _LOGIN_BONUS_BLOCKED = (
@@ -387,13 +390,61 @@ def _campaign_login_bonus_anchor(v, guard=None):
     return headers[0]
 
 
+def _wednesday_login_items_valid(items) -> bool:
+    """Return True only for a verified buttonless, dialogless `学マ水曜日`
+    (`毎週水曜日は学マスの日` + `開催期間`) free login-bonus overlay (including free
+    `ガシャチケット`/`ガチャチケット` rewards) with zero spend, pull, purchase, shop,
+    billing, destructive, modal-control, or non-ticket gacha cues anywhere on screen."""
+    has_period = False
+    wednesday_headers = 0
+    for text, kind, _state, _box in items:
+        if kind in ("dialog", "button"):
+            return False
+        t = norm(text)
+        if not t:
+            continue
+        tu = t.upper()
+        if tu in ("OK", "はい", "いいえ", "閉じる", "開始する"):
+            return False
+        if any(w in tu for w in _WEDNESDAY_LOGIN_BLOCKED):
+            return False
+        if _has_non_ticket_gacha(t):
+            return False
+        if kind in ("text", "icon"):
+            if "開催期間" in t:
+                has_period = True
+            if "毎週水曜日は学マスの日" in _norm_wednesday(t):
+                wednesday_headers += 1
+    return has_period and wednesday_headers == 1
+
+
+def sanitize_wednesday_ticket_items(items):
+    """Rewrite verified `学マ水曜日` free `ガシャチケット`/`ガチャチケット` reward labels
+    to `チケット` before Rust guard evaluation, strictly fail-closed on any disqualifier."""
+    if not any(
+        kind in ("text", "icon")
+        and ("ガシャチケット" in norm(text) or "ガチャチケット" in norm(text))
+        for text, kind, _state, _box in items
+    ):
+        return items
+    if not _wednesday_login_items_valid(items):
+        return items
+    return [
+        (
+            _GACHA_TICKET_RE.sub("チケット", text) if kind in ("text", "icon") else text,
+            kind,
+            state,
+            box,
+        )
+        for text, kind, state, box in items
+    ]
+
+
 def _wednesday_login_anchor(v):
-    if v.dialog or v.all("button"):
+    if v.dialog:
         return None
-    labels = [norm(e.text) for e in v.elements]
-    if any(w in t for t in labels for w in _WEDNESDAY_LOGIN_BLOCKED):
-        return None
-    if not any("開催期間" in t for t in labels):
+    items = [(e.text or "", e.kind, e.state or "", e.box) for e in v.elements]
+    if not _wednesday_login_items_valid(items):
         return None
     headers = [
         e for e in v.elements

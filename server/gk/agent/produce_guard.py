@@ -194,6 +194,15 @@ def _report_from_rust(raw: Mapping[str, Any]) -> DangerReport:
     )
 
 
+def _guard_items(scene: Any) -> list[_SceneTuple]:
+    """Prepare scene items for Rust guard checks, applying fail-closed Wednesday ticket-reward normalization."""
+    items = _scene_to_items(scene)
+    if any(kind in ("text", "icon") and "チケット" in text for text, kind, _state, _box in items):
+        from gk.agent.day_reset import sanitize_wednesday_ticket_items
+        return sanitize_wednesday_ticket_items(items)
+    return items
+
+
 # ───────────────────────────── public API ─────────────────────────────
 
 def classify_danger(scene: Any) -> DangerReport:
@@ -202,7 +211,7 @@ def classify_danger(scene: Any) -> DangerReport:
     Never mutates state or throws. Returns a `DangerReport` with every matched rule,
     categories, whether the screen is verified in-produce 相談 (Pポイント), and a short summary.
     """
-    raw = _rust.load().guard_classify_danger(_scene_to_items(scene))
+    raw = _rust.load().guard_classify_danger(_guard_items(scene))
     return _report_from_rust(raw)
 
 
@@ -263,7 +272,7 @@ def check_tap(
                 audit_log.append(entry)
             return entry
     raw = _rust.load().guard_check_tap(
-        _scene_to_items(scene),
+        _guard_items(scene),
         label_raw,
         reason_str,
         bool(allow_cancel),
