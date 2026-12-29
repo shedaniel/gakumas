@@ -2127,6 +2127,50 @@ def occluded_customizing_card(v: View, tile: El, base_name: str, slot: list[int]
     return upgraded if has_customizing_badge(v, tile) else None
 
 
+def _maxed_menu_verified(view: View, header: El, entry: dict, grid_top: float) -> bool:
+    """Verify a maxed card's horizontal menu strip on the 特別指導 grid.
+
+    Accepts either all `カスタマイズ上限` badges OCR'd (`cap_count == len(options)`) or,
+    when OCR drops one or more badges on dimmed option pills, at least one `カスタマイズ上限`
+    badge plus every master option matched by a distinct dimmed button in the menu strip.
+    Always fails closed if any active/primary button or `あとN回` label appears in the strip.
+    """
+    options = entry.get("options") or ()
+    if not options:
+        return False
+    menu_els = [e for e in view.elements if header.centre[1] < e.centre[1] < grid_top]
+    if any(e.kind == "button" and e.state not in ("dim", "disabled") for e in menu_els):
+        return False
+    if any(re.fullmatch(r"あと\d+回", norm(e.text)) for e in menu_els):
+        return False
+    cap_count = sum(norm(e.text).count("カスタマイズ上限") for e in view.elements)
+    if cap_count == len(options):
+        return True
+    if cap_count <= 0 or cap_count > len(options):
+        return False
+    all_labels = [opt["label"] for opt in options if opt.get("label")]
+    if len(all_labels) != len(options):
+        return False
+    dim_buttons = [e for e in menu_els if e.kind == "button" and e.state in ("dim", "disabled")]
+    matched_buttons: set[int] = set()
+    for opt in options:
+        label = opt["label"]
+        hits = [
+            idx
+            for idx, btn in enumerate(dim_buttons)
+            if idx not in matched_buttons
+            and _option_label_matches(
+                option_label(ocr_norm.strip_icon_glyphs(btn.text)),
+                label,
+                all_labels,
+            )
+        ]
+        if len(hits) != 1:
+            return False
+        matched_buttons.add(hits[0])
+    return len(matched_buttons) == len(options)
+
+
 def completed_grid(view, cs, st, *, frame=None):
     """After returning via 一覧に戻る, the previous card's preview stays visible above other tiles."""
     from gk.agent import produce
@@ -2161,6 +2205,11 @@ def completed_grid(view, cs, st, *, frame=None):
     headers = [e for e in view.elements if norm(e.text) == "カスタマイズメニュー"]
     if not entry or len(headers) != 1:
         return False
+    grid_tiles = [
+        e for e in view.all("tile")
+        if e.tile_class == "card" and headers[0].centre[1] < e.centre[1] < cs.customize_el.box[1]
+    ]
+    grid_top = min((t.box[1] for t in grid_tiles), default=cs.customize_el.box[1])
     if name in st.custom_cards:
         if not confirmed_copy(st, name):
             return False
@@ -2168,7 +2217,7 @@ def completed_grid(view, cs, st, *, frame=None):
         maxed = sum(record["pick_counts"]) == entry["max"]
         if maxed and (
             cs.customize_el.state != "dim"
-            or sum(norm(e.text).count("カスタマイズ上限") for e in view.elements) != len(entry["options"])
+            or not _maxed_menu_verified(view, headers[0], entry, grid_top)
         ):
             return False
         expected = next((v["lines"] for v in entry["variants"] if v["picks"] == record["pick_counts"]), None)

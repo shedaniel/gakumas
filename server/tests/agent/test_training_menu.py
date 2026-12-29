@@ -1183,3 +1183,201 @@ def test_wave70g_training_zero_balance_grid_exits_and_rereads_truncated_stamina(
     assert training.corroborated_zero_balance_grid(v_dialog, cs_dialog, _make_state(verified_hist)) is False
     rep_dlg = produce.scout_scene(v_dialog, _make_state(verified_hist), guard=guard)
     assert rep_dlg["planned_tap"] is None
+
+
+def test_wave70q_maxed_grid_with_dropped_cap_badge_verifies_and_fails_closed(monkeypatch, tmp_path):
+    """Wave 70Q (Live Run #29 W9 step 23): After returning via 一覧に戻る from a maxed 3-option
+    card (深呼吸+ 好調+ Lv3, 510P, あと1枚), PP-OCR dropped 1 of 3 `カスタマイズ上限` badges on the
+    rightmost dimmed pill (`好調+`). `completed_grid` must corroborate the dropped badge via the
+    3 dimmed option buttons and plan an anchored next-card tap (or 終了), while failing closed
+    on active buttons, `あとN回`, zero cap badges, missing/mismatched dimmed buttons, dialogs,
+    or missing `cancel_custom_picker` history."""
+    from gk.agent import training
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _make_view(
+        *,
+        cap_count: int = 2,
+        customize_state: str = "dim",
+        third_btn_state: str = "dim",
+        third_btn_text: str = "好調+",
+        include_third_btn: bool = True,
+        extra_els: list[El] | None = None,
+    ) -> View:
+        els = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 300", "secondary"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "510", "dim"),
+            El("button", (0.0593, 0.3865, 0.2741, 0.0708), "パラメータ追加 P 70", "dim"),
+            El("button", (0.363, 0.3865, 0.2741, 0.0708), "集中+ P 40", "dim"),
+            El("button", (0.3222, 0.8167, 0.3556, 0.0625), "カスタマイズ", customize_state),
+            El("button", (0.7852, 0.8167, 0.2148, 0.0625), "終了", "secondary"),
+            El("text", (0.4537, 0.0406, 0.1481, 0.0281), "24/30"),
+            El("text", (0.263, 0.1365, 0.1537, 0.0292), "深呼吸+"),
+            El("text", (0.3963, 0.176, 0.1222, 0.026), "集中+3"),
+            El("text", (0.3944, 0.2021, 0.313, 0.0292), "集中が3以上の場合、"),
+            El("text", (0.7759, 0.201, 0.0889, 0.0302), "好調"),
+            El("text", (0.2685, 0.2333, 0.1185, 0.0219), "7ターン"),
+            El("text", (0.3519, 0.3573, 0.2944, 0.0177), "カスタマイズメニュー"),
+            El("text", (0.2463, 0.7854, 0.5111, 0.0177), "カスタマイズ可能スキルカードあと1枚"),
+            El("tile", (0.05, 0.1417, 0.2037, 0.1146), "深呼吸", tile_class="card"),
+            El("tile", (0.0667, 0.4958, 0.2, 0.1125), "奥義、受け流し!", tile_class="card"),
+            El("tile", (0.2889, 0.4958, 0.2, 0.1125), "トークタイム", tile_class="card"),
+            El("tile", (0.5111, 0.4958, 0.2, 0.1125), "勢い任せ", tile_class="card"),
+            El("tile", (0.7333, 0.4958, 0.2, 0.1125), "エキサイト", tile_class="card"),
+            El("tile", (0.0667, 0.6208, 0.2, 0.1125), "ひと呼吸", tile_class="card"),
+            El("tile", (0.2889, 0.6208, 0.2, 0.1125), "深呼吸", tile_class="card"),
+            El("tile", (0.5111, 0.6208, 0.2, 0.1125), "スリリング", tile_class="card"),
+            El("tile", (0.7333, 0.6208, 0.2, 0.1125), "柔らかな光の中で", tile_class="card"),
+        ]
+        if include_third_btn:
+            els.append(El("button", (0.6667, 0.3865, 0.2741, 0.0708), third_btn_text, third_btn_state))
+        cap_boxes = [
+            (0.0704, 0.4573, 0.2537, 0.0177),
+            (0.3741, 0.4573, 0.2519, 0.0177),
+            (0.6778, 0.4573, 0.2519, 0.0177),
+        ]
+        for box in cap_boxes[:cap_count]:
+            els.append(El("text", box, "カスタマイズ上限"))
+        if extra_els:
+            els.extend(extra_els)
+        return View(els, 1798585290.5, size=(540, 960))
+
+    variant = {
+        "effects": [{"kind": "value", "line": "集中が3以上の場合、好調3ターン", "to": "集中が3以上の場合、好調7ターン"}],
+        "source": "master",
+        "picks": ["好調+ Lv3"],
+        "pick_counts": [0, 0, 3],
+    }
+
+    def _make_state(*, with_cancel: bool = True) -> produce.ProduceState:
+        history = [
+            {
+                "ts": 1798585207.2,
+                "week": 9,
+                "screen": "consult",
+                "p_points": 510,
+                "recommendation": {"best": {"kind": "ack_custom_receipt", "target": "深呼吸+", "cost": 70, "balance": 510}},
+                "planned_tap": {"label": "深呼吸+をカスタマイズしました", "point": [0.437, 0.772]},
+            },
+        ]
+        if with_cancel:
+            history.append({
+                "ts": 1798585209.7,
+                "week": 9,
+                "screen": "consult",
+                "p_points": 510,
+                "recommendation": {"best": {"kind": "cancel_custom_picker", "target": "深呼吸+", "reason": "verified maximum levels on this card"}},
+                "planned_tap": {"label": "一覧に戻る", "point": [0.297, 0.848]},
+            })
+        return produce.ProduceState(
+            run_id="t-wave70q",
+            idol="氷渡香名江【メタモルフォーゼ】",
+            plan="センス",
+            week=9,
+            p_points=510,
+            deck=[
+                "パフォーマンスの基本+",
+                "奥義、受け流し！+",
+                "トークタイム+",
+                "勢い任せ+",
+                "エキサイト+",
+                "ひと呼吸+",
+                "深呼吸+",
+                "スリリング+",
+                "柔らかな光の中で",
+            ],
+            custom_cards={"深呼吸+": variant},
+            custom_card_slots={"深呼吸+": [4, 6]},
+            custom_receipts={"深呼吸+": {"variant": variant, "slot": [4, 6], "copies": 1}},
+            tokubetsu_customize_count=1,
+            history=history,
+        )
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "missing_peer", lambda _f, _t: False)
+    monkeypatch.setattr(
+        training,
+        "tile_evidence",
+        lambda _f, tile: (False, True) if tile.text == "柔らかな光の中で" else (True, False),
+    )
+
+    def _fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        if card_name == "エキサイト+" and steps:
+            s = steps[0]
+            audit["ranked"].append({
+                "target": card_name,
+                "candidate": s["step_label"],
+                "mean_score": 16200.0,
+                "delta_vs_base": 350.0,
+                "win_rate_vs_base": 0.75,
+                "se": 80.0,
+                "cost": s["cost"],
+                "effects": s["record"]["effects"],
+            })
+            return (s, 350.0)
+        return None
+
+    monkeypatch.setattr(produce, "_rank_training", _fake_rank)
+
+    # 1. Positive: 2 of 3 `カスタマイズ上限` badges + all 3 dimmed option buttons -> selects next card.
+    v_ok = _make_view(cap_count=2)
+    st_ok = _make_state()
+    cs_ok = produce.parse_consult_screen(v_ok)
+    assert training.completed_grid(v_ok, cs_ok, st_ok, frame=frame) is True
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v_ok, st_ok, deals=16, guard=guard, training_frame=frame)
+    assert rep["screen"] == "consult"
+    assert rep["recommendation"]["best"]["kind"] == "select_custom_card"
+    assert rep["recommendation"]["best"]["target"] == "エキサイト+"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "エキサイト"
+    assert guard.check_tap(v_ok, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Fail-closed negatives:
+    neg_views = [
+        _make_view(cap_count=2, customize_state="primary"),
+        _make_view(cap_count=2, third_btn_state="primary"),
+        _make_view(cap_count=2, extra_els=[El("text", (0.7, 0.4573, 0.15, 0.018), "あと1回")]),
+        _make_view(cap_count=0),
+        _make_view(cap_count=2, include_third_btn=False),
+        _make_view(cap_count=2, third_btn_text="元気+"),
+        _make_view(cap_count=2, extra_els=[El("dialog", (0.1, 0.2, 0.8, 0.6), "カスタマイズ実行確認")]),
+    ]
+    for v_bad in neg_views:
+        cs_bad = produce.parse_consult_screen(v_bad)
+        assert training.completed_grid(v_bad, cs_bad, _make_state(), frame=frame) is False
+        rep_bad = produce.scout_scene(v_bad, _make_state(), deals=16, guard=guard, training_frame=frame)
+        assert rep_bad["planned_tap"] is None
+
+    # Missing prior cancel_custom_picker history also fails closed.
+    assert training.completed_grid(v_ok, cs_ok, _make_state(with_cancel=False), frame=frame) is False
+    rep_no_cancel = produce.scout_scene(v_ok, _make_state(with_cancel=False), deals=16, guard=guard, training_frame=frame)
+    assert rep_no_cancel["planned_tap"] is None
+    assert rep_no_cancel["recommendation"]["best"] == {
+        "kind": "wait_training_grid",
+        "reason": "unverified training menu context",
+    }
+
+    # 3. Isolated saved-frame replay of Live Run #29 paused3 (read-only inputs, tmp_path isolation).
+    from pathlib import Path
+
+    scene_path = Path("/tmp/run29_meta_paused3_scene.json")
+    frame_path = Path("/tmp/run29_meta_paused3.jpg")
+    state_path = Path("/media/gakumas/data/produce/runs/20261229-225840-初-legend-氷渡香名江_メタモルフォーゼ_.json")
+    if scene_path.is_file() and frame_path.is_file() and state_path.is_file():
+        import cv2
+        import json
+
+        iso_state = tmp_path / state_path.name
+        iso_state.write_text(state_path.read_text(encoding="utf-8"), encoding="utf-8")
+        v_live = View.parse(json.loads(scene_path.read_text(encoding="utf-8"))["payload"])
+        f_live = cv2.imread(str(frame_path))
+        st_live = produce.ProduceState.from_dict(json.loads(iso_state.read_text(encoding="utf-8")))
+        cs_live = produce.parse_consult_screen(v_live)
+        assert training.completed_grid(v_live, cs_live, st_live, frame=f_live) is True
+        rep_live = produce.scout_scene(v_live, st_live, deals=16, guard=guard, training_frame=f_live)
+        assert rep_live["screen"] == "consult"
+        assert rep_live["recommendation"]["best"]["kind"] in ("select_custom_card", "exit")
+        assert rep_live["planned_tap"] is not None
+        assert guard.check_tap(v_live, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
