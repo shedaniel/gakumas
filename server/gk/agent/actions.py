@@ -676,6 +676,59 @@ async def _stage_ranking_target(run: Run, v: View) -> El | None:
     return primaries[0] if len(primaries) == 1 else None
 
 
+_STAGE_CLEAR_CUE_RE = re.compile(r"(?<![A-Z])(?:PERFECT|CLEAR|FAIL)(?![A-Z])")
+_STAGE_CLEAR_BLOCKED_BUTTONS: tuple[str, ...] = ("決定", "実行する", "はい")
+
+
+def _stage_clear_return_button(v: View) -> El | None:
+    """Return the unique bottom-center primary `一覧に戻る` button on an Idol Road stage-clear
+    celebration screen (`PERFECT` / `CLEAR` / `FAIL` or bottom secondary `再挑戦`), or None.
+
+    Strictly fail-closed: rejects open dialogs, `produce_guard.classify_danger()`, in-battle
+    views, real-currency prices, purchase/gacha/jewel/destructive/confirm cues, and never selects
+    `再挑戦`. Zero hardcoded coordinates or idol names.
+    """
+    if v.dialog:
+        return None
+    if produce_guard.classify_danger(v).dangerous:
+        return None
+    if road.in_battle(v):
+        return None
+    raw_joined = " ".join(e.text for e in v.elements if e.text)
+    if _EVENT_PT_PRICE_RE.search(raw_joined):
+        return None
+    joined_up = "".join(norm(e.text) for e in v.elements if e.text).upper()
+    if any(cue.upper() in joined_up for cue in _RANKING_PT_FORBIDDEN_CUES):
+        return None
+    if any(
+        cue in norm(b.text)
+        for b in v.all("button")
+        for cue in _STAGE_CLEAR_BLOCKED_BUTTONS
+    ):
+        return None
+    has_result_cue = any(
+        e.kind in ("text", "button") and e.text and _STAGE_CLEAR_CUE_RE.search(norm(e.text).upper())
+        for e in v.elements
+    )
+    has_retry_secondary = any(
+        b.state != "primary" and b.centre[1] >= 0.80 and "再挑戦" in norm(b.text)
+        for b in v.all("button")
+    )
+    if not (has_result_cue or has_retry_secondary):
+        return None
+    cands = [
+        b
+        for b in v.all("button")
+        if b.state == "primary"
+        and b.centre[1] >= 0.80
+        and 0.30 <= b.centre[0] <= 0.70
+        and "一覧に戻る" in norm(b.text)
+        and "再挑戦" not in norm(b.text)
+        and not produce_guard.is_forbidden_tap_label(b.text)
+    ]
+    return cands[0] if len(cands) == 1 else None
+
+
 async def _call_request_read(service, *, settled_locally: bool = False) -> bool | None:
     if settled_locally:
         try:
@@ -1268,6 +1321,11 @@ class Run:
                 else:
                     waits += 1
                     self.tapped_at = v.ts
+                continue
+            if return_btn := _stage_clear_return_button(v):
+                transient_waits = 0
+                steps += 1
+                await self.tap(return_btn, f"return to stage list from {v.name}")
                 continue
             if ok_btn := _ranking_pt_update_ok_button(v):
                 transient_waits = 0

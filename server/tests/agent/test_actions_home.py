@@ -11,6 +11,7 @@ from gk.agent.actions import (
     Failed,
     Run,
     _is_stage_ranking_result_screen,
+    _stage_clear_return_button,
     _stage_ranking_target,
 )
 from gk.agent.scene import El, View, norm
@@ -272,3 +273,104 @@ def test_stage_ranking_rejects_in_battle_screen():
         ts=1.0,
     )
     assert not _is_stage_ranking_result_screen(battle)
+
+
+def _stage24_perfect_clear_elements(
+    *,
+    return_btn: El | None = El("button", (0.3222, 0.875, 0.3556, 0.0625), "→ 一覧に戻る", "primary"),
+    retry_btn: El | None = El("button", (0.0296, 0.8802, 0.2593, 0.0531), "再挑戦", "secondary"),
+    banner: str | None = "PERFECT",
+    extra: list[El] | None = None,
+) -> list[El]:
+    els: list[El] = [El("text", (0.41, 0.30, 0.18, 0.06), "24")]
+    if banner is not None:
+        els.append(El("text", (0.19, 0.14, 0.62, 0.06), banner))
+    if retry_btn is not None:
+        els.append(retry_btn)
+    if return_btn is not None:
+        els.append(return_btn)
+    if extra:
+        els.extend(extra)
+    return els
+
+
+def test_home_taps_return_to_list_on_stage_perfect_clear_never_retry():
+    perfect = View(_stage24_perfect_clear_elements(), ts=1.0)
+    target = _stage_clear_return_button(perfect)
+    assert target is not None
+    assert "一覧に戻る" in norm(target.text)
+    assert "再挑戦" not in norm(target.text)
+
+    stage_list = View([El("icon", (0.08, 0.925, 0.08, 0.046), "home")], ts=2.0)
+    run = FakeHomeRun(
+        {
+            "perfect": perfect,
+            "stage_list": stage_list,
+            "home": View(_home_elements(), ts=3.0),
+        },
+        {
+            ("perfect", "→一覧に戻る"): "stage_list",
+            ("stage_list", "home"): "home",
+        },
+    )
+    end = asyncio.run(run.home())
+    assert end.is_home
+    assert [label for label, _ in run.taps] == ["→一覧に戻る", "home"]
+    assert all("再挑戦" not in label for label, _ in run.taps)
+
+
+@pytest.mark.parametrize("banner", ["CLEAR", "FAIL", None])
+def test_stage_clear_return_accepts_clear_fail_or_retry_corroboration(banner: str | None):
+    view = View(_stage24_perfect_clear_elements(banner=banner), ts=1.0)
+    target = _stage_clear_return_button(view)
+    assert target is not None
+    assert "一覧に戻る" in norm(target.text)
+
+
+def test_stage_clear_return_rejects_open_dialog():
+    with_dialog = View(
+        _stage24_perfect_clear_elements(
+            extra=[El("dialog", (0.1, 0.3, 0.8, 0.4), "確認")],
+        ),
+        ts=1.0,
+    )
+    assert _stage_clear_return_button(with_dialog) is None
+
+
+@pytest.mark.parametrize("danger_text", ["ジュエルを消費", "購入確認", "ガシャを引く", "データ削除", "¥1,500"])
+def test_stage_clear_return_rejects_danger_cues(danger_text: str):
+    dangerous = View(
+        _stage24_perfect_clear_elements(
+            extra=[El("text", (0.2, 0.12, 0.6, 0.04), danger_text)],
+        ),
+        ts=1.0,
+    )
+    assert _stage_clear_return_button(dangerous) is None
+    run = FakeHomeRun({"perfect": dangerous}, {})
+    with pytest.raises(Failed):
+        asyncio.run(run.home())
+    assert run.taps == []
+
+
+def test_stage_clear_return_does_not_tap_when_return_button_missing():
+    missing_return = View(_stage24_perfect_clear_elements(return_btn=None), ts=1.0)
+    assert _stage_clear_return_button(missing_return) is None
+    run = FakeHomeRun({"perfect": missing_return}, {})
+    with pytest.raises(Failed):
+        asyncio.run(run.home())
+    assert run.taps == []
+
+
+def test_stage_clear_return_rejects_non_primary_or_uncorroborated_return_button():
+    non_primary = View(
+        _stage24_perfect_clear_elements(
+            return_btn=El("button", (0.3222, 0.875, 0.3556, 0.0625), "一覧に戻る", "secondary"),
+        ),
+        ts=1.0,
+    )
+    uncorroborated = View(
+        _stage24_perfect_clear_elements(banner=None, retry_btn=None),
+        ts=1.0,
+    )
+    assert _stage_clear_return_button(non_primary) is None
+    assert _stage_clear_return_button(uncorroborated) is None
