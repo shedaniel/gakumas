@@ -11363,8 +11363,9 @@ def test_post_final_exam_mv_uses_240_retry_budget_without_setting_persisted_post
 
 def test_keep_final_arms_post_final_mv_budget_normal_and_review_resume(tmp_path: Path, monkeypatch):
     """Passing Final Exam `keep_final` (both on a normal run after battle handoff AND after
-    `review_resume.recover`) arms `post_final_mv_budget` past 85 empty and `960x540` landscape MV
-    frames (including stray stage-text OCR frames), while a failed `keep_final` stays bounded at 85."""
+    `review_resume.recover`) arms `post_final_mv_budget` past `UNKNOWN_LOADING_MAX_RETRIES` empty
+    and `960x540` landscape MV frames (including stray stage-text OCR frames), while a failed
+    `keep_final` stays bounded at `UNKNOWN_LOADING_MAX_RETRIES`."""
     from gk.agent import final_retry, review_resume
 
     async def fake_sleep(seconds: float) -> None:
@@ -11452,8 +11453,12 @@ def test_keep_final_arms_post_final_mv_budget_normal_and_review_resume(tmp_path:
 
     monkeypatch.setattr(final_retry, "review", _make_fake_review(rank=2))
 
+    over_loading_budget = produce.UNKNOWN_LOADING_MAX_RETRIES + 10
+    assert over_loading_budget < produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES
+    mv_max_steps = str(over_loading_budget + 30)
+
     # 1. `review_resume.recover` path (Run #4 exact bug: `retry_context` armed at startup,
-    #    then `keep_final` taps `次へ` on W18 `exam_ranking` -> 95 empty/landscape 960x540 MV frames).
+    #    then `keep_final` taps `次へ` on W18 `exam_ranking` -> >UNKNOWN_LOADING_MAX_RETRIES MV frames).
     d1 = tmp_path / "keep_final_review_resume"
     prior1 = produce.ProduceState(
         run_id="prior-keep-resume",
@@ -11475,17 +11480,17 @@ def test_keep_final_arms_post_final_mv_budget_normal_and_review_resume(tmp_path:
         return first
 
     monkeypatch.setattr(review_resume, "recover", fake_recover)
-    mv1, ts1 = _mv_frames(5000.0, 95)
+    mv1, ts1 = _mv_frames(5000.0, over_loading_budget)
     views1 = [_exam_ranking(5000.0), *mv1, _story(ts1 + 1.0), _result_eval(ts1 + 2.0), _result_done(ts1 + 3.0)]
     run1 = FakeProduceRun(
         views1,
-        args={"dry_run": "0", "idol": idol, "resume_campaign": prior1.run_id, "max_steps": "120"},
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior1.run_id, "max_steps": mv_max_steps},
         data_dir=d1,
     )
     summary1 = asyncio.run(produce.produce_play(run1))
     assert "produce complete: rank SS, score 17,128" in summary1
     assert [lbl for lbl, _, _ in run1.taps] == ["次へ", "MV画面", "MV画面", "SKIP", "TAPで次へ", "完了"]
-    assert any(f"(95/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run1.steps)
+    assert any(f"({over_loading_budget}/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run1.steps)
 
     # 2. Normal in-run path (battle handoff sets `state.retry_context`, then W18 `exam_ranking`
     #    `keep_final` taps `次へ` -> 95 empty/landscape 960x540 MV frames -> result).
@@ -11521,19 +11526,20 @@ def test_keep_final_arms_post_final_mv_budget_normal_and_review_resume(tmp_path:
         ts=6000.0,
         size=(540, 960),
     )
-    mv2, ts2 = _mv_frames(6005.0, 95)
+    mv2, ts2 = _mv_frames(6005.0, over_loading_budget)
     views2 = [_story(5999.0), battle_view, _exam_ranking(6005.0), *mv2, _story(ts2 + 1.0), _result_eval(ts2 + 2.0), _result_done(ts2 + 3.0)]
     run2 = FakeProduceRun(
         views2,
-        args={"dry_run": "0", "idol": idol, "resume_campaign": prior2.run_id, "max_steps": "125"},
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior2.run_id, "max_steps": mv_max_steps},
         data_dir=d2,
     )
     summary2 = asyncio.run(produce.produce_play(run2))
     assert "produce complete: rank SS, score 17,128" in summary2
     assert [lbl for lbl, _, _ in run2.taps] == ["SKIP", "次へ", "MV画面", "MV画面", "SKIP", "TAPで次へ", "完了"]
-    assert any(f"(95/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run2.steps)
+    assert any(f"({over_loading_budget}/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run2.steps)
 
-    # 3. Negative check: failed W18 `keep_final` (rank 4) on portrait empty frames stays bounded at 85.
+    # 3. Negative check: failed W18 `keep_final` (rank 4) on portrait empty frames stays bounded
+    #    at `UNKNOWN_LOADING_MAX_RETRIES`.
     monkeypatch.setattr(final_retry, "review", _make_fake_review(rank=4))
     d3 = tmp_path / "keep_final_failed"
     prior3 = produce.ProduceState(
@@ -11552,12 +11558,12 @@ def test_keep_final_arms_post_final_mv_budget_normal_and_review_resume(tmp_path:
     produce.save_run(d3, prior3)
     ts3 = 7000.0
     views3: list[View] = [_exam_ranking(ts3, failed=True)]
-    for _ in range(95):
+    for _ in range(over_loading_budget):
         ts3 += 1.0
         views3.append(View([], ts=ts3, size=(540, 960)))
     run3 = FakeProduceRun(
         views3,
-        args={"dry_run": "0", "idol": idol, "resume_campaign": prior3.run_id, "max_steps": "120"},
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior3.run_id, "max_steps": mv_max_steps},
         data_dir=d3,
     )
     summary3 = asyncio.run(produce.produce_play(run3))

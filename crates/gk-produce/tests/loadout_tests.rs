@@ -304,26 +304,46 @@ fn live_inventory_recovers_logic_memories_without_false_positives() {
         logic_count >= 100,
         "expected >= 100 Logic memories recovered from live inventory, got {logic_count}"
     );
-    // All 葛城リーリヤ【白線】 memories with もう怖くないから+ recover their true idol & ロジック plan.
-    for idx in [0u32, 1, 3, 18, 37] {
-        let m = &by_idx[&idx];
-        assert_eq!(m.plan, "ロジック", "memory #{idx} should be ロジック");
-        assert_eq!(
-            m.idol_name.as_deref(),
-            Some("葛城リーリヤ【白線】"),
-            "memory #{idx} should resolve to 葛城リーリヤ【白線】"
-        );
+    // Select live memories by signature card rather than fragile array indices (which shift
+    // whenever new memories are scraped at the front of `memories.json`).
+    let mut hakusen_checked = 0usize;
+    let mut kotone_checked = 0usize;
+    for (i, raw) in inv.memories.memories.iter().enumerate() {
+        let idx = raw.idx.unwrap_or(i as u32);
+        let has_card = |prefix: &str| {
+            raw.cards
+                .iter()
+                .any(|c| c.name.as_deref().is_some_and(|n| n.starts_with(prefix)))
+        };
+        if has_card("もう怖くないから") {
+            let m = &by_idx[&idx];
+            assert_eq!(m.plan, "ロジック", "memory #{idx} with もう怖くないから should be ロジック");
+            assert_eq!(
+                m.idol_name.as_deref(),
+                Some("葛城リーリヤ【白線】"),
+                "memory #{idx} with もう怖くないから should resolve to 葛城リーリヤ【白線】"
+            );
+            hakusen_checked += 1;
+        }
+        if has_card("アルバイター") {
+            let m = &by_idx[&idx];
+            assert_eq!(m.plan, "ロジック", "memory #{idx} with アルバイター should be ロジック");
+            assert!(
+                m.idol_name.as_deref().unwrap_or("").starts_with("藤田ことね"),
+                "memory #{idx} with アルバイター should resolve to 藤田ことね, got {:?}",
+                m.idol_name
+            );
+            kotone_checked += 1;
+        }
     }
-    // 藤田ことね Logic memories with アルバイター also recover ロジック.
-    for idx in [112u32, 113] {
-        let m = &by_idx[&idx];
-        assert_eq!(m.plan, "ロジック", "memory #{idx} should be ロジック");
-        assert!(
-            m.idol_name.as_deref().unwrap_or("").starts_with("藤田ことね"),
-            "memory #{idx} should resolve to 藤田ことね, got {:?}",
-            m.idol_name
-        );
-    }
+    assert!(
+        hakusen_checked >= 5,
+        "expected >= 5 葛城リーリヤ【白線】 memories with もう怖くないから in live inventory, found {hakusen_checked}"
+    );
+    assert!(
+        kotone_checked >= 2,
+        "expected >= 2 藤田ことね Logic memories with アルバイター in live inventory, found {kotone_checked}"
+    );
 }
 
 #[test]

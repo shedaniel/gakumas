@@ -6,6 +6,60 @@ from gk.agent import terminal
 from gk.agent.produce import ProduceState
 
 
+def _stub_rust(**overrides):
+    """Delegate all non-overridden attributes (e.g. `rust_strip_icon_glyphs`,
+    `rust_fold_jp_ocr`) to the real `gk_py` extension module."""
+    real = terminal._rust.load()
+
+    class _RustStub:
+        def __getattr__(self, name):
+            if name in overrides:
+                return overrides[name]
+            return getattr(real, name)
+
+    return _RustStub()
+
+
+def _live_plan_memories(plan: str, count: int = 4) -> list[dict]:
+    """Select `count` valid memories for `plan` from `$GK_DATA/inventory/memories.json`
+    so live Rust `produce_terminal` tests stay immune to inventory index shifts."""
+    from gk.exam import master
+
+    prefix = {"センス": "p_card-01-", "ロジック": "p_card-02-", "アノマリー": "p_card-03-"}[plan]
+    other_prefixes = tuple(
+        p for k, p in (("センス", "p_card-01-"), ("ロジック", "p_card-02-"), ("アノマリー", "p_card-03-")) if k != plan
+    )
+    inv_path = master.master_dir().parent / "inventory" / "memories.json"
+    data = json.loads(inv_path.read_text())
+    picked: list[dict] = []
+    for i, m in enumerate(data.get("memories", [])):
+        if m.get("plan") != plan:
+            continue
+        cards = m.get("cards") or []
+        if not cards:
+            continue
+        if any((c.get("id") or "").startswith(other_prefixes) for c in cards):
+            continue
+        prod = next((c for c in cards if c.get("produce")), cards[0])
+        cid = prod.get("id") or ""
+        cname = prod.get("name") or ""
+        if not cid.startswith(prefix) or not cname or prod.get("custom") is not None:
+            continue
+        picked.append({
+            "idx": m.get("idx", i),
+            "plan": plan,
+            "idol_card_id": m.get("idol_card_id"),
+            "card": {
+                "id": cid,
+                "name": cname,
+                "after_midterm": m.get("phase") == "EndAuditionMid",
+            },
+        })
+        if len(picked) == count:
+            return picked
+    raise AssertionError(f"need {count} {plan} memories in {inv_path}, found {len(picked)}")
+
+
 def test_shop_prices_all_cards_and_hold():
     st = ProduceState("case", deck=["眠気"], p_points=100)
     cs = NS(upgrade_el=None, delete_el=None, delete_cost=None, upgrade_cost=None)
@@ -30,14 +84,14 @@ def test_no_exam_healing_in_live_state():
         assert req["config"]["exam_rollouts"] == 128
         return {}
     with patch.object(terminal,"setup_for",return_value={}), patch.object(terminal._rust, "resolve_policy_model", return_value=object()), patch.object(terminal._rust,"load",
-            return_value=NS(produce_terminal=run)):
+            return_value=_stub_rust(produce_terminal=run)):
         assert terminal.evaluate(st,[{"kind":"save"}],32)["horizon"] == 18
 
 
 def test_verified_migration_persists_and_rejects_other_campaigns():
     state = ProduceState("resume", campaign_parent="parent", campaign_origin="start")
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
-            terminal._rust, "load", return_value=NS(produce_terminal=object())):
+            terminal._rust, "load", return_value=_stub_rust(produce_terminal=object())):
         try:
             terminal.migrate(state, "other")
         except ValueError:
@@ -90,7 +144,7 @@ def test_slow_decision_rebinds_fresh_target_and_never_recalculates_changed_balan
     old = NS(ts=1, x=.2, label="削除 ©100", drift=0)
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
-            terminal._rust, "load", return_value=NS(produce_terminal=calculate)), patch.object(
+            terminal._rust, "load", return_value=_stub_rust(produce_terminal=calculate)), patch.object(
             produce, "_scout_live_scene", scout):
         # Minor box shift (<=0.03) and P-coin glyph jitter (`©100` vs `100`) rebind the fresh target.
         run = NS(scene=make_reader(.22, "削除 100"), step=step, change=False)
@@ -622,6 +676,8 @@ def test_terminal_training_adlib_accepts_lesson_add_and_focus_add(monkeypatch):
 
     root = Path(__file__).resolve().parents[3]
     setup = json.loads((root / "tools/exam/agitato_dance_early.json").read_text())
+    # Rebind memories from live inventory so this test stays immune to inventory index shifts.
+    setup["memories"] = _live_plan_memories("センス")
     st = ProduceState(
         "adlib-case",
         idol="葛城リーリヤ【Agitato】",
@@ -706,7 +762,7 @@ def test_subset_projection_cache_reuses_hub_report_and_respects_guards():
     with (
         patch.object(terminal, "setup_for", return_value={}),
         patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
-        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)),
     ):
         # 1. Hub caches full multi-card report.
         sess = {"cache": cache, "keys": [], "fresh": False, "miss": False}
@@ -800,7 +856,7 @@ def test_scout_fast_static_screen_check_and_fallbacks():
     with (
         patch.object(terminal, "setup_for", return_value={}),
         patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
-        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=calculate)),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=calculate)),
     ):
         # 1. Static screen (thumb_diff < 1.2) + safe guard reuses view with zero run.scene or second parse!
         frames = [img_a, img_a.copy()]
@@ -943,7 +999,7 @@ def test_project_cached_report_alias_and_scout_hub_to_menu_skips_recheck():
     with (
         patch.object(terminal, "setup_for", return_value={}),
         patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
-        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)),
         patch.object(produce, "_scout_live_scene", fake_scout),
     ):
         v1, _ = asyncio.run(terminal.scout(run, NS(ts=1.0), st, 32, guard))
@@ -985,7 +1041,7 @@ def test_scout_returns_wait_offer_changed_without_mutating_state_on_transition_o
     with (
         patch.object(terminal, "setup_for", return_value={}),
         patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
-        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=calculate)),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=calculate)),
     ):
         # 1. Screen transition during slow simulation (`card_pick` -> `popup_reward`) returns
         #    `wait_offer_changed` (`planned_tap=None`) without raising `Failed` or copying `trial` mutations.
@@ -1227,16 +1283,8 @@ def test_terminal_setup_null_rental_support_and_missing_optional_fields(tmp_path
             None,
         ],
         "rental_support": None,
-        "memories": [
-            {"idx": 44, "plan": "ロジック", "idol_card_id": "i_card-hski-3-001",
-             "card": {"id": "p_card-02-act-1_003", "name": "手拍子+", "after_midterm": False}},
-            {"idx": 67, "plan": "ロジック", "idol_card_id": "i_card-hume-3-000",
-             "card": {"id": "p_card-02-act-1_028", "name": "ゆるふわおしゃべり", "after_midterm": False}},
-            {"idx": 169, "plan": "ロジック", "idol_card_id": "i_card-fktn-1-000",
-             "card": {"id": "p_card-02-act-2_049", "name": "みんな大好き+", "after_midterm": False}},
-            {"idx": 171, "plan": "ロジック", "idol_card_id": "i_card-fktn-1-000",
-             "card": {"id": "p_card-02-men-2_060", "name": "オトメゴコロ+", "after_midterm": False}},
-        ],
+        # Rebind memories from live inventory so this test stays immune to inventory index shifts.
+        "memories": _live_plan_memories("ロジック"),
     }
     norm = terminal._normalize_setup(raw_setup)
     assert len(norm["supports"]) == 5
@@ -1341,7 +1389,7 @@ def test_scout_replans_on_transient_input_settle_and_fails_on_persistent_drift()
     with (
         patch.object(terminal, "setup_for", return_value={}),
         patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
-        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)),
         patch.object(produce, "_scout_live_scene", fake_scout),
     ):
         # 1. Transient settle: initial view has p_points=0, post-sim fresh views settle to p_points=80.
@@ -1601,9 +1649,7 @@ def test_event_choice_routes_through_produce_terminal_and_rejects_sleepy():
     ev = produce.parse_event_screen(v_sel1)
     assert len(ev.choices) == 2
     result = {"parsed": ev.to_dict()}
-    real_rust = produce._rust.load()
-    fake_rust = NS(
-        parse_event_choices=real_rust.parse_event_choices,
+    fake_rust = _stub_rust(
         produce_event_decision=lambda *a, **k: dict(fake_decide_rec, ranked=[dict(r) for r in fake_decide_rec["ranked"]]),
     )
     with (
@@ -1946,7 +1992,7 @@ def test_event_choice_campaign_offer_icon_prefix_jitter_and_fail_closed():
             with (
                 patch.object(terminal, "setup_for", return_value={}),
                 patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
-                patch.object(terminal._rust, "load", return_value=NS(produce_terminal=counting_terminal)),
+                patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=counting_terminal)),
                 patch.object(produce, "_scout_live_scene", scout_jitter),
             ):
                 out_v, rep = asyncio.run(terminal.scout(run, NS(ts=1.0, kind="pre"), make_state(), 8, guard))
@@ -1960,7 +2006,7 @@ def test_event_choice_campaign_offer_icon_prefix_jitter_and_fail_closed():
     with (
         patch.object(terminal, "setup_for", return_value={}),
         patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
-        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)),
     ):
         _, _, clean_key = terminal.comparison_inputs(st_cached, make_specs("楽しい戦国時代を"), 8)
         _, _, jitter_key = terminal.comparison_inputs(st_cached, make_specs("日 楽しい戦国時代を"), 8)
@@ -1971,7 +2017,7 @@ def test_event_choice_campaign_offer_icon_prefix_jitter_and_fail_closed():
     with (
         patch.object(terminal, "setup_for", return_value={}),
         patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
-        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)),
     ):
         _, _, base_key = terminal.comparison_inputs(st_cached, make_specs("楽しい戦国時代を"), 8)
         _, _, diff_text_key = terminal.comparison_inputs(st_cached, make_specs("別の選択肢です"), 8)
@@ -2136,7 +2182,7 @@ def test_event_choice_short_label_icon_jitter_and_prior_history_resume():
         with (
             patch.object(terminal, "setup_for", return_value={}),
             patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
-            patch.object(terminal._rust, "load", return_value=NS(produce_terminal=counting_terminal)),
+            patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=counting_terminal)),
             patch.object(produce, "_scout_live_scene", scout_jitter),
         ):
             out_v, rep = asyncio.run(terminal.scout(run, NS(ts=1.0, kind="pre"), st, 8, guard))
@@ -2346,7 +2392,7 @@ def test_event_choice_latin_diacritic_and_icon_prefix_jitter():
         with (
             patch.object(terminal, "setup_for", return_value={}),
             patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
-            patch.object(terminal._rust, "load", return_value=NS(produce_terminal=counting_terminal)),
+            patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=counting_terminal)),
             patch.object(produce, "_scout_live_scene", scout_jitter),
         ):
             out_v, rep = asyncio.run(terminal.scout(run, NS(ts=1.0, kind="pre"), st, 8, guard))
@@ -2687,7 +2733,7 @@ def test_activity_sets_adaptive_paired_se_refinement_and_merges_extra_seeds():
 
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
-            terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)):
+            terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)):
         # W12 is mid-campaign (<= 12): week_schedule uses max_deals=32, evpi_eval=120.0.
         rec, report = terminal.activity(st, options, 16)
         assert rec.kind == "lesson" and rec.stat == "vi" and rec.score == 15100.0
@@ -2733,7 +2779,7 @@ def test_activity_sets_adaptive_paired_se_refinement_and_merges_extra_seeds():
 
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
-            terminal._rust, "load", return_value=NS(produce_terminal=failing_terminal)):
+            terminal._rust, "load", return_value=_stub_rust(produce_terminal=failing_terminal)):
         with pytest.raises(RuntimeError, match="boom"):
             terminal.activity(st, options, 16)
         assert terminal._adaptive_spec.get() is None
@@ -2779,7 +2825,7 @@ def test_rewards_card_pick_drink_pick_shop_and_legend_pick_adaptive_and_effort_f
     monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
-            terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)):
+            terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)):
         # 1. W10 (mid-campaign <= 12) card_pick passes adaptive_max_seeds=24, adaptive_z=1.28, adaptive_evpi_eval=120.0.
         terminal.rewards(st, ["存在感", "ハイタッチ"], 16, "card", True)
         assert seen_reqs[-1]["adaptive_max_seeds"] == 24
@@ -2955,7 +3001,7 @@ def test_rewards_card_pick_drink_pick_shop_and_legend_pick_adaptive_and_effort_f
     monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
-            terminal._rust, "load", return_value=NS(produce_terminal=failing_terminal)):
+            terminal._rust, "load", return_value=_stub_rust(produce_terminal=failing_terminal)):
         with pytest.raises(RuntimeError, match="boom"):
             terminal.rewards(st, ["存在感", "ハイタッチ"], 16, "card", True)
         assert terminal._adaptive_spec.get() is None
@@ -2997,7 +3043,7 @@ def test_shop_uses_paired_delta_vs_base_when_base_rep_pruned_earlier():
 
     with patch.object(terminal, "setup_for", return_value={}), patch.object(
             terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
-            terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)):
+            terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)):
         picks, _report, options = terminal.shop(st, cs, cards, [], 16, list)
         assert len(picks) == 1
         assert picks[0]["target"] == "存在感"
@@ -3146,7 +3192,7 @@ def test_terminal_evaluate_allows_missing_or_disabled_model_with_heuristic_fallb
     monkeypatch.setenv("GK_DISTILL_POLICY", "none")
     with (
         patch.object(terminal, "setup_for", return_value={}),
-        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)),
     ):
         rep_none = terminal.evaluate(st, [{"kind": "save"}], 4)
     assert seen_models == [None]
@@ -3157,7 +3203,7 @@ def test_terminal_evaluate_allows_missing_or_disabled_model_with_heuristic_fallb
     with (
         patch.object(terminal, "setup_for", return_value={}),
         patch.object(terminal._rust, "resolve_policy_model", return_value=None),
-        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)),
     ):
         rep_absent = terminal.evaluate(st, [{"kind": "save"}], 4)
     assert seen_models == [None, None]
@@ -3168,7 +3214,7 @@ def test_terminal_evaluate_allows_missing_or_disabled_model_with_heuristic_fallb
     with (
         patch.object(terminal, "setup_for", return_value={}),
         patch.object(terminal._rust, "resolve_policy_model", return_value=sentinel),
-        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)),
     ):
         rep_distill = terminal.evaluate(st, [{"kind": "save"}], 4)
     assert seen_models == [None, None, sentinel]
@@ -3183,6 +3229,8 @@ def test_terminal_evaluate_allows_missing_or_disabled_model_with_heuristic_fallb
         return
 
     raw_setup = json.loads(loadout_path.read_text())
+    # Rebind memories from live inventory so this test stays immune to inventory index shifts.
+    raw_setup["memories"] = _live_plan_memories("ロジック")
     idol_name = raw_setup.get("idol") or "葛城リーリヤ【白線】"
     origin_id = "20261225-000001-heuristic"
     runs_dir = tmp_path / "produce" / "runs"
@@ -3259,7 +3307,7 @@ def test_event_choices_and_change_pick_adaptive_evpi_refinement():
     with (
         patch.object(terminal, "setup_for", return_value={}),
         patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
-        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)),
     ):
         # 1. event_choices with trouble/card-change difference enables adaptive EVPI refinement (max=32, z=1.28, evpi=50.0).
         els_trouble = [

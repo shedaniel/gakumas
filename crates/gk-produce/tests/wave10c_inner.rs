@@ -9,8 +9,9 @@
 mod common;
 
 use common::{
-    assert_report_sig, assert_reports_bit_exact, first_idol_for_plan, load_env, load_model,
-    w17_greedy_request, w17_visit_request, w8_request,
+    GOLDEN_W13_NONE, GOLDEN_W17_GREEDY_NONE, GOLDEN_W17_NONE, GOLDEN_W8_NONE, assert_report_sig,
+    assert_reports_bit_exact, first_idol_for_plan, load_env, load_model, w17_greedy_request,
+    w17_visit_request, w8_request,
 };
 use gk_produce::pick::drink_reserve;
 use gk_produce::sim::terminal::{self, Request};
@@ -38,19 +39,9 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
     let model = load_model();
 
     // W8 (exercises offer_rerolls + Arc SimState + SearchWorkspace + Memo)
-    // Updated in Wave 60A (POLICY[WEEK-11] / POLICY[SHOP-05] 6-deal LCB shop/training + DEFAULT_PRODUCER_LEVEL=61).
+    // Shared Wave 60A goldens in `common::mod`.
     let w8_none = terminal::evaluate_with_model(&env, serde_json::from_value(w8_request(4)).unwrap(), None).unwrap();
-    assert_report_sig(
-        "W8 none",
-        &w8_none,
-        1,
-        &[
-            (1, &[11075, 10019], 0, 4667023888897540096),
-            (3, &[8723, 10110], 0, 4666402389949939712),
-            (2, &[4301, 4489], 0, 4661554368305168384),
-            (0, &[4057, 3980], 0, 4661055190026158080),
-        ],
-    );
+    assert_report_sig("W8 none", &w8_none, GOLDEN_W8_NONE.0, GOLDEN_W8_NONE.1);
 
     // W13 shop (exercises price_drinks_with_options(..., false) with guaranteed trigger + SearchWorkspace)
     let w13_none = terminal::evaluate_with_model(
@@ -59,31 +50,11 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
         None,
     )
     .unwrap();
-    assert_report_sig(
-        "W13 none",
-        &w13_none,
-        0,
-        &[
-            (0, &[10901, 10096], 0, 4666997225740566528),
-            (1, &[10759, 10106], 0, 4666960941856849920),
-            (3, &[9383, 11402], 0, 4666938951624294400),
-            (5, &[10168, 10433], 0, 4666888374089416704),
-            (4, &[10171, 10106], 0, 4666799313647566848),
-            (2, &[9383, 10366], 0, 4666654178112700416),
-        ],
-    );
+    assert_report_sig("W13 none", &w13_none, GOLDEN_W13_NONE.0, GOLDEN_W13_NONE.1);
 
     // W17 final visit (exercises finish_training + consult + custom_slots + duplicate drinks)
     let w17_none = terminal::evaluate_with_model(&env, serde_json::from_value(w17_visit_request(4)).unwrap(), None).unwrap();
-    assert_report_sig(
-        "W17 none",
-        &w17_none,
-        0,
-        &[
-            (0, &[11204, 11199], 0, 4667383704077729792),
-            (1, &[10825, 11316], 0, 4667311686066110464),
-        ],
-    );
+    assert_report_sig("W17 none", &w17_none, GOLDEN_W17_NONE.0, GOLDEN_W17_NONE.1);
 
     // W17 greedy (exercises play_greedy_battle hoisted compact PoolVocabMap + DistillScratch)
     let w17g_none =
@@ -91,12 +62,8 @@ fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
     assert_report_sig(
         "W17_GREEDY none",
         &w17g_none,
-        2,
-        &[
-            (2, &[10919, 11220], 0, 4667311136310296576),
-            (1, &[10919, 10772], 0, 4667187991007985664),
-            (0, &[10736, 10737], 0, 4667128067624271872),
-        ],
+        GOLDEN_W17_GREEDY_NONE.0,
+        GOLDEN_W17_GREEDY_NONE.1,
     );
 
     if let Some(m) = model.as_ref() {

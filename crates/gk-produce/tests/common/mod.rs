@@ -137,6 +137,48 @@ pub fn assert_report_sig(
     }
 }
 
+/// Shared `Effort::Lossless` / `InnerPolicy::Full` golden tables (updated in Wave 60A:
+/// `POLICY[WEEK-11]` / `POLICY[SHOP-05]` 6-deal LCB shop/training + `DEFAULT_PRODUCER_LEVEL=61`),
+/// reused across `wave10c_inner` and `wave10d_schedule` so both suites stay in lockstep.
+pub const GOLDEN_W8_NONE: (usize, &[(usize, &[i32], usize, u64)]) = (
+    1,
+    &[
+        (1, &[11075, 10019], 0, 4667023888897540096),
+        (3, &[8723, 10110], 0, 4666402389949939712),
+        (2, &[4301, 4489], 0, 4661554368305168384),
+        (0, &[4057, 3980], 0, 4661055190026158080),
+    ],
+);
+
+pub const GOLDEN_W13_NONE: (usize, &[(usize, &[i32], usize, u64)]) = (
+    0,
+    &[
+        (0, &[10901, 10096], 0, 4666997225740566528),
+        (1, &[10759, 10106], 0, 4666960941856849920),
+        (3, &[9383, 11402], 0, 4666938951624294400),
+        (5, &[10168, 10433], 0, 4666888374089416704),
+        (4, &[10171, 10106], 0, 4666799313647566848),
+        (2, &[9383, 10366], 0, 4666654178112700416),
+    ],
+);
+
+pub const GOLDEN_W17_NONE: (usize, &[(usize, &[i32], usize, u64)]) = (
+    0,
+    &[
+        (0, &[11204, 11199], 0, 4667383704077729792),
+        (1, &[10825, 11316], 0, 4667311686066110464),
+    ],
+);
+
+pub const GOLDEN_W17_GREEDY_NONE: (usize, &[(usize, &[i32], usize, u64)]) = (
+    2,
+    &[
+        (2, &[10919, 11220], 0, 4667311136310296576),
+        (1, &[10919, 10772], 0, 4667187991007985664),
+        (0, &[10736, 10737], 0, 4667128067624271872),
+    ],
+);
+
 pub fn assert_reports_bit_exact(label: &str, a: &Report, b: &Report) {
     assert_eq!(a.best_index, b.best_index, "{label}: best_index");
     assert_eq!(a.effort, b.effort, "{label}: effort");

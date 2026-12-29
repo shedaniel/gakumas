@@ -13,8 +13,9 @@
 mod common;
 
 use common::{
-    assert_report_sig, assert_reports_bit_exact, data_dir, first_idol_for_plan, load_env,
-    load_model, w13_shop_request, w17_greedy_request, w17_visit_request, w8_request,
+    GOLDEN_W13_NONE, GOLDEN_W17_GREEDY_NONE, GOLDEN_W17_NONE, GOLDEN_W8_NONE, assert_report_sig,
+    assert_reports_bit_exact, data_dir, first_idol_for_plan, load_env, load_model,
+    w13_shop_request, w17_greedy_request, w17_visit_request, w8_request,
 };
 use gk_produce::pick::paired_stats;
 use gk_produce::sim::terminal::{self, Effort, Report, Request};
@@ -138,17 +139,7 @@ fn lossless_shared_caches_and_lpt_bit_exact_against_pre_wave10d_goldens() {
         None,
     )
     .unwrap();
-    assert_report_sig(
-        "W8 none",
-        &w8_4,
-        1,
-        &[
-            (1, &[11274, 10761], 0, 4667282549007974400),
-            (3, &[10394, 10148], 0, 4666872156292907008),
-            (2, &[4301, 4489], 0, 4661554368305168384),
-            (0, &[4057, 3980], 0, 4661055190026158080),
-        ],
-    );
+    assert_report_sig("W8 none", &w8_4, GOLDEN_W8_NONE.0, GOLDEN_W8_NONE.1);
 
     let w13_1 = terminal::evaluate_with_model(
         &env,
@@ -163,19 +154,7 @@ fn lossless_shared_caches_and_lpt_bit_exact_against_pre_wave10d_goldens() {
     )
     .unwrap();
     assert_reports_bit_exact("W13 shop lossless 1w vs 4w", &w13_1, &w13_4);
-    assert_report_sig(
-        "W13 none",
-        &w13_4,
-        5,
-        &[
-            (5, &[11493, 10309], 0, 4667218502455656448),
-            (0, &[10973, 10207], 0, 4667047528397537280),
-            (1, &[10804, 10276], 0, 4667020040606842880),
-            (4, &[10132, 10356], 0, 4666857312885932032),
-            (2, &[9475, 10261], 0, 4666650604699910144),
-            (3, &[9475, 10252], 0, 4666648130798747648),
-        ],
-    );
+    assert_report_sig("W13 none", &w13_4, GOLDEN_W13_NONE.0, GOLDEN_W13_NONE.1);
 
     // Reversed prices (110, 100, 100, 75, 75, 0) forces LPT to completely invert `active_reps`
     // and map results back to `out[orig_pos][local_seed]`.
@@ -201,15 +180,7 @@ fn lossless_shared_caches_and_lpt_bit_exact_against_pre_wave10d_goldens() {
         None,
     )
     .unwrap();
-    assert_report_sig(
-        "W17 none",
-        &w17_4,
-        0,
-        &[
-            (0, &[10738, 10907], 0, 4667175346624266240),
-            (1, &[10837, 10787], 0, 4667169574188220416),
-        ],
-    );
+    assert_report_sig("W17 none", &w17_4, GOLDEN_W17_NONE.0, GOLDEN_W17_NONE.1);
 
     let w17g_4 = terminal::evaluate_with_model(
         &env,
@@ -220,12 +191,8 @@ fn lossless_shared_caches_and_lpt_bit_exact_against_pre_wave10d_goldens() {
     assert_report_sig(
         "W17_GREEDY none",
         &w17g_4,
-        2,
-        &[
-            (2, &[10919, 11220], 0, 4667311136310296576),
-            (1, &[11021, 10772], 0, 4667216028554493952),
-            (0, &[10736, 10737], 0, 4667128067624271872),
-        ],
+        GOLDEN_W17_GREEDY_NONE.0,
+        GOLDEN_W17_GREEDY_NONE.1,
     );
 
     if let Some(m) = model.as_ref() {
@@ -415,6 +382,7 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
     };
 
     // 1. Final-week (W17) wide menu (16 choices, 14 seeds)
+    //    W17 (`!mid_campaign`) widened `s1b_max` in `b23d0af4` (`Balanced`: 12, `SemiFast`: 10).
     for (
         effort_str,
         expected_effort,
@@ -425,8 +393,8 @@ fn stage1_two_step_halving_wide_menu_and_fast_inner_wiring() {
         s1b_max,
         disable_rerolls,
     ) in [
-        ("balanced", Effort::Balanced, 6usize, 12usize, 2usize, 14usize, 7usize, false),
-        ("semifast", Effort::SemiFast, 5usize, 10usize, 2usize, 12usize, 6usize, false),
+        ("balanced", Effort::Balanced, 6usize, 12usize, 2usize, 14usize, 12usize, false),
+        ("semifast", Effort::SemiFast, 5usize, 10usize, 2usize, 12usize, 10usize, false),
         ("fast", Effort::Fast, 4usize, 8usize, 1usize, 10usize, 5usize, false),
         ("turbofast", Effort::TurboFast, 2usize, 4usize, 1usize, 6usize, 3usize, true),
     ] {
