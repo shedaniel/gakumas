@@ -23364,3 +23364,313 @@ def test_wave67l_merged_stat_box_negative_fail_closed(monkeypatch):
             lambda r, img, regions, _p=payload: asyncio.sleep(0, result=_p(regions)),
         )
         assert asyncio.run(growth.missing_map_stats(run, base_v, _state())) == {}
+
+
+def _wave67q_run27_w11_outing_payload() -> dict:
+    """Exact Run #27 W11 `おでかけ` scene (`/tmp/run27_meta_paused2_scene.json`)."""
+    p = Path("/tmp/run27_meta_paused2_scene.json")
+    if p.is_file():
+        return json.loads(p.read_text())["payload"]
+    return {
+        "ms": 507,
+        "size": [540, 960],
+        "misses": 28,
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0292, 0.2222, 0.0917], "text": "おでかけ", "score": 0.999, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "button", "box": [0.7333, 0.0292, 0.2222, 0.0917], "text": "審查基準 950", "score": 0.909, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "icon", "box": [0.213, 0.1854, 0.15, 0.1083], "text": "823", "score": 0.998},
+            {"kind": "icon", "box": [0.6556, 0.1865, 0.163, 0.1042], "text": "1025", "score": 0.998},
+            {"kind": "button", "box": [0.7907, 0.5, 0.1352, 0.0333], "text": "P -80", "score": 0.968, "fill": [68, 66, 43], "state": "dim"},
+            {"kind": "button", "box": [0.0741, 0.5167, 0.8519, 0.0583], "text": "なにか気になることでも？", "score": 0.98, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "icon", "box": [0.8241, 0.5177, 0.1019, 0.0917], "text": "-80", "score": 0.989},
+            {"kind": "button", "box": [0.0741, 0.5958, 0.8519, 0.0583], "text": "倉本さんのような子ですね", "score": 1.0, "fill": [253, 255, 255], "state": "secondary"},
+            {"kind": "button", "box": [0.0741, 0.675, 0.8519, 0.0583], "text": "氷渡さんのような子ですね", "score": 1.0, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "button", "box": [0.7889, 0.9187, 0.1741, 0.0375], "text": "D早送り", "score": 0.781, "fill": [239, 126, 71], "state": "primary"},
+            {"kind": "text", "box": [0.4463, 0.05, 0.1556, 0.0292], "text": "12/30", "score": 0.996},
+            {"kind": "text", "box": [0.5093, 0.0823, 0.1019, 0.0312], "text": "120", "score": 0.998},
+            {"kind": "text", "box": [0.4648, 0.2583, 0.1185, 0.0333], "text": "474", "score": 1.0},
+            {"kind": "text", "box": [0.2167, 0.2854, 0.1296, 0.0281], "text": "/3000", "score": 0.925},
+            {"kind": "text", "box": [0.45, 0.2865, 0.1148, 0.025], "text": "/3000", "score": 0.97},
+            {"kind": "text", "box": [0.6667, 0.2844, 0.1259, 0.0302], "text": "/3000", "score": 0.916},
+            {"kind": "text", "box": [0.8037, 0.5833, 0.0407, 0.0219], "text": "P", "score": 0.972},
+            {"kind": "text", "box": [0.6852, 0.6583, 0.2407, 0.0323], "text": "トラプル追加", "score": 0.924},
+            {"kind": "text", "box": [0.1019, 0.7615, 0.3037, 0.0281], "text": "いつも一緒に……", "score": 0.958},
+        ],
+    }
+
+
+def test_wave67q_run27_w11_outing_event_choice_replay(tmp_path: Path):
+    """Wave 67Q: Distinct template-sharing event choices (`倉本さんのような子ですね` vs
+    `氷渡さんのような子ですね`) on W11 `おでかけ` must not false-trigger
+    `Ambiguous or disabled event selection`; previewing advances cleanly across steps with
+    clean review labels and `ProduceGuard.check_tap == 'allow'`."""
+    from dataclasses import replace as dc_replace
+    import shutil
+
+    v0 = View.parse(_wave67q_run27_w11_outing_payload())
+    ev0 = produce.parse_event_screen(v0)
+    assert [c.text for c in ev0.choices] == [
+        "なにか気になることでも？",
+        "倉本さんのような子ですね",
+        "氷渡さんのような子ですね",
+    ]
+
+    st = produce.ProduceState(
+        run_id="wave67q-w11-outing",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        known_plan="センス",
+        week=11,
+        stamina=12,
+        max_stamina=30,
+        p_points=120,
+        stats={"vo": 823, "da": 474, "vi": 1025},
+    )
+
+    # 1. Initial frame plans previewing choice 0 with clean (untagged) review labels.
+    res0: dict = {"screen": "event_choice", "parsed": ev0.to_dict()}
+    produce._review_event(v0, ev0, st, res0)
+    rec0 = res0["recommendation"]
+    assert rec0["action"] == "preview_choice"
+    assert rec0["choice_index"] == 0
+    assert rec0["review"]["labels"] == [
+        "なにか気になることでも?",
+        "倉本さんのような子ですね",
+        "氷渡さんのような子ですね",
+    ]
+    assert res0["planned_tap"] is not None
+    assert res0["planned_tap"]["label"] == "なにか気になることでも？"
+    guard = ProduceGuard()
+    verdict = guard.check_tap(v0, res0["planned_tap"]["label"], tuple(res0["planned_tap"]["point"]))
+    assert verdict["decision"] == "allow"
+
+    # 2. Multi-step continuity: after tapping choice 0, choice 1 is previewed next, then choice 2.
+    st.history.append(res0)
+    v1 = View(
+        [
+            dc_replace(e, state="primary") if e.text == "なにか気になることでも？" else e
+            for e in v0.elements
+        ]
+        + [
+            El(
+                "text",
+                (0.12, 0.45, 0.76, 0.04),
+                "最大体力の60%分回復Pドリンク（SR以上）を選択して獲得集中関係のスキルカードを選択して獲得",
+            )
+        ],
+        ts=v0.ts + 1.0,
+    )
+    ev1 = produce.parse_event_screen(v1)
+    res1: dict = {"screen": "event_choice", "parsed": ev1.to_dict()}
+    produce._review_event(v1, ev1, st, res1)
+    rec1 = res1["recommendation"]
+    assert rec1["action"] == "preview_choice"
+    assert rec1["choice_index"] == 1
+    assert rec1["review"]["labels"] == [
+        "なにか気になることでも?",
+        "倉本さんのような子ですね",
+        "氷渡さんのような子ですね",
+    ]
+    assert res1["planned_tap"]["label"] == "倉本さんのような子ですね"
+
+    st.history.append(res1)
+    v2 = View(
+        [
+            dc_replace(e, state="primary") if e.text == "倉本さんのような子ですね" else e
+            for e in v0.elements
+            if e.text not in ("P -80", "-80", "P")
+        ]
+        + [
+            El(
+                "text",
+                (0.12, 0.45, 0.76, 0.04),
+                "最大体力の60%分回復Pドリンク（SR以上）を選択して獲得好調関係のスキルカードを選択して獲得",
+            )
+        ],
+        ts=v0.ts + 2.0,
+    )
+    ev2 = produce.parse_event_screen(v2)
+    res2: dict = {"screen": "event_choice", "parsed": ev2.to_dict()}
+    produce._review_event(v2, ev2, st, res2)
+    rec2 = res2["recommendation"]
+    assert rec2["action"] == "preview_choice"
+    assert rec2["choice_index"] == 2
+    assert res2["planned_tap"]["label"] == "氷渡さんのような子ですね"
+
+    # 3. Full isolated tmp_path `resume_campaign` replay of Run #27 W11 (read-only copy).
+    src_dir = Path("/media/gakumas/data/produce/runs")
+    run_id = "20261229-113608-初-legend-氷渡香名江_メタモルフォーゼ_"
+    if (src_dir / f"{run_id}.json").is_file() and (src_dir / f"{run_id}.jsonl").is_file():
+        dst_runs = produce.runs_dir(tmp_path)
+        dst_runs.mkdir(parents=True, exist_ok=True)
+        cur: str | None = run_id
+        copied: set[str] = set()
+        while cur and cur not in copied:
+            copied.add(cur)
+            for ext in (".json", ".jsonl"):
+                src_p = src_dir / f"{cur}{ext}"
+                if src_p.is_file():
+                    shutil.copy2(src_p, dst_runs / src_p.name)
+            jp = src_dir / f"{cur}.json"
+            if not jp.is_file():
+                break
+            meta = json.loads(jp.read_text())
+            cur = meta.get("campaign_parent") or meta.get("resumed_from")
+        meta = json.loads((dst_runs / f"{run_id}.json").read_text())
+        r = FakeProduceRun(
+            [v0],
+            args={
+                "dry_run": "0",
+                "idol": meta["idol"],
+                "resume_campaign": run_id,
+                "max_steps": "1",
+            },
+            data_dir=tmp_path,
+        )
+        out = asyncio.run(produce.produce_play(r))
+        assert not out.startswith("stopped safely"), out
+        assert len(r.taps) == 1
+        assert r.taps[0][0] == "なにか気になることでも？"
+        assert guard.check_tap(v0, r.taps[0][0], tuple(r.taps[0][2]))["decision"] == "allow"
+
+
+def test_wave67q_event_choice_disambiguation_negative_fail_closed():
+    """Wave 67Q: Genuinely disabled/unaffordable choices, ambiguous multi-selected choices,
+    true/icon-prefix duplicate labels, overlapping boxes, and unexpected mid-review label
+    changes remain strictly fail-closed."""
+    from dataclasses import replace as dc_replace
+
+    base_v = View.parse(_wave67q_run27_w11_outing_payload())
+
+    def _state() -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id="wave67q-neg",
+            idol="氷渡香名江【メタモルフォーゼ】",
+            plan="センス",
+            known_plan="センス",
+            week=11,
+            stamina=12,
+            max_stamina=30,
+            p_points=120,
+            stats={"vo": 823, "da": 474, "vi": 1025},
+        )
+
+    # 1. All choices genuinely disabled (`state='dim'`) -> `no_available_choice`, no tap.
+    v_all_dim = View(
+        [
+            dc_replace(e, state="dim")
+            if e.text in ("なにか気になることでも？", "倉本さんのような子ですね", "氷渡さんのような子ですね")
+            else e
+            for e in base_v.elements
+        ],
+        ts=base_v.ts,
+    )
+    ev_all_dim = produce.parse_event_screen(v_all_dim)
+    res_all_dim: dict = {"screen": "event_choice", "parsed": ev_all_dim.to_dict()}
+    produce._review_event(v_all_dim, ev_all_dim, _state(), res_all_dim)
+    assert res_all_dim["recommendation"]["action"] == "no_available_choice"
+    assert res_all_dim.get("planned_tap") is None
+
+    # 2. Unaffordable P -80 choices (`state='dim'`) are skipped; only enabled choice 2 is previewed.
+    v_unaff = View(
+        [
+            dc_replace(e, state="dim")
+            if e.text in ("なにか気になることでも？", "倉本さんのような子ですね")
+            else e
+            for e in base_v.elements
+        ],
+        ts=base_v.ts,
+    )
+    ev_unaff = produce.parse_event_screen(v_unaff)
+    res_unaff: dict = {"screen": "event_choice", "parsed": ev_unaff.to_dict()}
+    st_low_p = _state()
+    st_low_p.p_points = 40
+    produce._review_event(v_unaff, ev_unaff, st_low_p, res_unaff)
+    assert res_unaff["recommendation"]["action"] == "preview_choice"
+    assert res_unaff["recommendation"]["choice_index"] == 2
+    assert res_unaff["planned_tap"]["label"] == "氷渡さんのような子ですね"
+    by_idx = {r["choice_index"]: r for r in res_unaff["recommendation"]["ranked"]}
+    assert not by_idx[0]["available"] and not by_idx[1]["available"] and by_idx[2]["available"]
+
+    # 3. Ambiguous multi-selected choices (2 `primary` buttons) -> fail closed, no tap.
+    v_multi = View(
+        [
+            dc_replace(e, state="primary")
+            if e.text in ("倉本さんのような子ですね", "氷渡さんのような子ですね")
+            else e
+            for e in base_v.elements
+        ],
+        ts=base_v.ts,
+    )
+    ev_multi = produce.parse_event_screen(v_multi)
+    res_multi: dict = {"screen": "event_choice", "parsed": ev_multi.to_dict()}
+    produce._review_event(v_multi, ev_multi, _state(), res_multi)
+    assert res_multi["recommendation"]["action"] == "wait_event_effects"
+    assert res_multi["recommendation"]["reason"] == "Ambiguous or disabled event selection"
+    assert res_multi.get("planned_tap") is None
+
+    # 4. True duplicate / icon-prefix duplicate labels -> fail closed, no tap.
+    for dup_text in ("倉本さんのような子ですね", "§倉本さんのような子ですね"):
+        v_dup = View(
+            [
+                dc_replace(e, text=dup_text) if e.text == "氷渡さんのような子ですね" else e
+                for e in base_v.elements
+            ],
+            ts=base_v.ts,
+        )
+        ev_dup = produce.parse_event_screen(v_dup)
+        res_dup: dict = {"screen": "event_choice", "parsed": ev_dup.to_dict()}
+        produce._review_event(v_dup, ev_dup, _state(), res_dup)
+        assert res_dup["recommendation"]["action"] == "wait_event_effects"
+        assert res_dup["recommendation"]["reason"] == "Ambiguous or disabled event selection"
+        assert res_dup.get("planned_tap") is None
+
+    # 5. Vertically overlapping choice boxes (double-detected box) -> disambiguator refuses, fail closed.
+    v_overlap = View(
+        [
+            dc_replace(e, box=(0.0741, 0.598, 0.8519, 0.0583))
+            if e.text == "氷渡さんのような子ですね"
+            else e
+            for e in base_v.elements
+        ],
+        ts=base_v.ts,
+    )
+    ev_overlap = produce.parse_event_screen(v_overlap)
+    assert produce._disambiguate_similar_event_choices(v_overlap, ev_overlap, None) == (v_overlap, None, {})
+    res_overlap: dict = {"screen": "event_choice", "parsed": ev_overlap.to_dict()}
+    produce._review_event(v_overlap, ev_overlap, _state(), res_overlap)
+    assert res_overlap["recommendation"]["action"] == "wait_event_effects"
+    assert res_overlap["recommendation"]["reason"] == "Ambiguous or disabled event selection"
+    assert res_overlap.get("planned_tap") is None
+
+    # 6. Disabled selected choice -> disambiguator refuses to tag (`ev.selected_choice.state == 'dim'`).
+    ev_base = produce.parse_event_screen(base_v)
+    dim_selected = dc_replace(ev_base.choices[1], state="dim")
+    ev_dim_sel = dc_replace(
+        ev_base,
+        choices=[ev_base.choices[0], dim_selected, ev_base.choices[2]],
+        selected_choice=dim_selected,
+    )
+    assert produce._disambiguate_similar_event_choices(base_v, ev_dim_sel, None) == (base_v, None, {})
+
+    # 7. Unexpected mid-review choice text change -> still rejected (`Event or selection changed unexpectedly`).
+    st_chg = _state()
+    ev0 = produce.parse_event_screen(base_v)
+    res0: dict = {"screen": "event_choice", "parsed": ev0.to_dict()}
+    produce._review_event(base_v, ev0, st_chg, res0)
+    st_chg.history.append(res0)
+    v_chg = View(
+        [
+            dc_replace(e, state="primary")
+            if e.text == "なにか気になることでも？"
+            else (dc_replace(e, text="別の話題にしますね") if e.text == "倉本さんのような子ですね" else e)
+            for e in base_v.elements
+        ],
+        ts=base_v.ts + 1.0,
+    )
+    ev_chg = produce.parse_event_screen(v_chg)
+    res_chg: dict = {"screen": "event_choice", "parsed": ev_chg.to_dict()}
+    produce._review_event(v_chg, ev_chg, st_chg, res_chg)
+    assert res_chg["recommendation"]["action"] == "wait_event_effects"
+    assert res_chg["recommendation"]["reason"] == "Event or selection changed unexpectedly"
+    assert res_chg.get("planned_tap") is None

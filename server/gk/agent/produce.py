@@ -5924,7 +5924,8 @@ def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
     return trial if costs == {expected} else v
 
 
-_CHOICE_ICON_CHARS = frozenset("「」『』|｜§ß•・●○◆◇■□△▲▼▽☆★♪♫()[]<>日县区田目口ロ因回月且白自貝具百申由甲四皿円国図団園以〇◯◎◉")
+_EVENT_LEADING_ICON_PUNCT = "「」『』|｜§ß•・●○◆◇■□△▲▼▽☆★♪♫"
+_CHOICE_ICON_CHARS = frozenset(_EVENT_LEADING_ICON_PUNCT + "()[]<>日县区田目口ロ因回月且白自貝具百申由甲四皿円国図団園以〇◯◎◉")
 _CHOICE_DIGIT_UNITS = ("回", "位", "個", "%", "倍", "枚", "人", "タ", "周", "P", "pt", "点", "話", "章", "週")
 _CHOICE_COST_BADGE_RE = re.compile(r"^[Pp]?[-−+]\d{1,3}$")
 
@@ -6004,6 +6005,104 @@ def _stabilize_event_review(
         decide_v = View([replace(e, text=repl[id(e)]) if id(e) in repl else e for e in v.elements], v.ts)
         return decide_v, decide_prior
     return v, prior
+
+
+def _event_choice_folded_key(text: str) -> str:
+    return ocr_norm.fold_jp_ocr(_clean(text).lstrip(_EVENT_LEADING_ICON_PUNCT))
+
+
+def _event_labels_ocr_similar(a: str, b: str) -> bool:
+    """Mirror `gk_produce_ui::screen::ocr_similar` to detect false-positive same-frame collisions."""
+    ca, cb = _clean(a), _clean(b)
+    if "".join(ch for ch in ca if ch.isascii() and ch.isdigit()) != "".join(
+        ch for ch in cb if ch.isascii() and ch.isdigit()
+    ):
+        return False
+    fa, fb = ocr_norm.fold_jp_ocr(ca), ocr_norm.fold_jp_ocr(cb)
+    if not fa or not fb:
+        return False
+    if fa == fb:
+        return True
+    min_len, max_len = min(len(fa), len(fb)), max(len(fa), len(fb))
+    if max_len < 5 or min_len < 4:
+        return False
+    dist = customs.edit_distance(fa, fb)
+    return (max_len <= 8 and dist <= 1) or (
+        max_len >= 9 and dist <= 2 and SequenceMatcher(None, fa, fb).ratio() >= 0.80
+    )
+
+
+def _disambiguate_similar_event_choices(
+    v: View,
+    ev: EventScreen,
+    prior: Mapping[str, Any] | None,
+) -> tuple[View, Mapping[str, Any] | None, dict[int, str]]:
+    """Disambiguate genuinely distinct sibling event choices that collide under fuzzy `ocr_similar`.
+
+    Rust `gk_produce_ui::event::decide` applies cross-frame `ocr_similar` (up to 2 edits on
+    length >= 9) to detect duplicate choice rows on the same frame, which false-triggers on
+    template-sharing Japanese dialogue options (e.g. `倉本さんのような子ですね` vs
+    `氷渡さんのような子ですね`).
+
+    Fail-closed: only tags choices when there is no ambiguous selection, no disabled selected
+    choice, all choices are vertically separated with non-empty pairwise-distinct folded keys,
+    and re-parsing the tagged view preserves the exact choice list.
+    """
+    choices = ev.choices
+    n = len(choices)
+    if n < 2:
+        return v, prior, {}
+    if sum(1 for c in choices if c.state == "primary") > 1:
+        return v, prior, {}
+    if ev.selected_choice is not None and ev.selected_choice.state == "dim":
+        return v, prior, {}
+
+    cur_keys = [_event_choice_folded_key(c.text) for c in choices]
+    if any(not k for k in cur_keys) or len(set(cur_keys)) != n:
+        return v, prior, {}
+    for i in range(n):
+        for j in range(i + 1, n):
+            min_h = min(choices[i].box[3], choices[j].box[3])
+            if abs(choices[i].centre[1] - choices[j].centre[1]) < min_h * 0.5:
+                return v, prior, {}
+
+    prior_labels: list[str] | None = None
+    if isinstance(prior, Mapping) and isinstance(prior.get("labels"), list) and len(prior["labels"]) == n:
+        cand_prior = [str(lbl) for lbl in prior["labels"]]
+        prior_keys = [_event_choice_folded_key(lbl) for lbl in cand_prior]
+        if any(not k for k in prior_keys) or len(set(prior_keys)) != n:
+            return v, prior, {}
+        prior_labels = cand_prior
+
+    colliding: set[int] = set()
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _event_labels_ocr_similar(choices[i].text, choices[j].text) or (
+                prior_labels is not None and _event_labels_ocr_similar(prior_labels[i], prior_labels[j])
+            ):
+                colliding.add(i)
+                colliding.add(j)
+    if not colliding:
+        return v, prior, {}
+
+    tags = {i: f"#{i + 1}" for i in sorted(colliding)}
+    repl = {id(choices[i]): f"{choices[i].text}{tag}" for i, tag in tags.items()}
+    tagged_v = View([replace(e, text=repl[id(e)]) if id(e) in repl else e for e in v.elements], v.ts)
+    parsed_tagged = parse_event_screen(tagged_v)
+    if len(parsed_tagged.choices) != n or any(
+        abs(a.centre[1] - b.centre[1]) >= 0.001 for a, b in zip(parsed_tagged.choices, choices)
+    ):
+        return v, prior, {}
+
+    tagged_prior = prior
+    if prior_labels is not None and isinstance(prior, Mapping):
+        tagged_prior = {
+            **prior,
+            "labels": [
+                f"{lbl}{tags[i]}" if i in tags else lbl for i, lbl in enumerate(prior_labels)
+            ],
+        }
+    return tagged_v, tagged_prior, tags
 
 
 _SHORT_CHOICE_EXCLUDED_CHARS = frozenset(">»》<×✕+-/|()[]「」『』")
@@ -6140,11 +6239,25 @@ def _review_event(
     if decide is None:
         result["recommendation"] = {"action": "wait_event_effects", "reason": "Event evaluator unavailable"}
         return
-    decide_v, decide_prior = _stabilize_event_review(v, ev, prior)
+    stabilized_v, stabilized_prior = _stabilize_event_review(v, ev, prior)
+    stabilized_ev = ev if stabilized_v is v else parse_event_screen(stabilized_v)
+    decide_v, decide_prior, disambig_tags = _disambiguate_similar_event_choices(
+        stabilized_v, stabilized_ev, stabilized_prior,
+    )
     rec = decide(
         decide_v, json.dumps(_event_state(st)), st.scenario == DEFAULT_SCENARIO and st.difficulty == DEFAULT_DIFFICULTY,
         json.dumps(decide_prior) if decide_prior else None, produce_master._rust_master(),
     )
+    if disambig_tags and isinstance(rec.get("review"), Mapping):
+        review_labels = rec["review"].get("labels")
+        if isinstance(review_labels, list):
+            rec["review"] = {
+                **rec["review"],
+                "labels": [
+                    str(lbl).removesuffix(disambig_tags[i]) if i in disambig_tags else lbl
+                    for i, lbl in enumerate(review_labels)
+                ],
+            }
     result["recommendation"] = rec
     _event_rows(ev.choices, rec["ranked"])
     all_enabled_scored = (
@@ -6160,7 +6273,7 @@ def _review_event(
             event_kind = "school"
         elif any(_clean(e.text) in ("おでかけ", "お出かけ") for e in v.elements):
             event_kind = "activity"
-        ev_decided = parse_event_screen(decide_v)
+        ev_decided = stabilized_ev
         review_raw = rec.get("review")
         if isinstance(review_raw, Mapping) and isinstance(review_raw.get("previews"), list) and len(review_raw["previews"]) == len(ev.choices):
             previews: list[str | None] = list(review_raw["previews"])
