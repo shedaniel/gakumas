@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("gk.slot20")
 
 TARGET_PRESET = 20
-PRESET_SETTLE_TIMEOUT_S = 4.0
+PRESET_SETTLE_TIMEOUT_S = 12.0
 PRESET_SETTLE_POLL_S = 0.4
 HEADER_PAGE_TIMEOUT_S = 12.0
 
@@ -443,6 +443,27 @@ def _has_conflicting_non_setup_header(scene: dict) -> bool:
         if e.y0 < 0.08 and e.x0 < 0.4 and len(_n(e.text)) >= 2
     ]
     return bool(top_btns) and not any(_SETUP_STEP_TITLE_RE.search(t) for t in top_btns)
+
+
+def is_setup_step_screen(scene: dict, *, memory: bool) -> bool:
+    """True only when `scene` is the settled step 2 (support) or step 3 (memory) formation screen."""
+    if View.parse(scene).dialog is not None or _has_conflicting_non_setup_header(scene):
+        return False
+    if setup_slot_grid(scene, memory=memory) is None:
+        return False
+    want_kw = "メモリー" if memory else "サポート"
+    other_kw = "サポート" if memory else "メモリー"
+    has_want = False
+    for e in els(scene, ("button", "text")):
+        t = _n(e.text)
+        is_header = e.cy < 0.15
+        if is_header and ("アイドル選択" in t or "開始確認" in t):
+            return False
+        if other_kw in t and (is_header or "編成" in t):
+            return False
+        if want_kw in t and (is_header or "編成" in t):
+            has_want = True
+    return has_want
 
 
 @dataclass(frozen=True)
@@ -1270,6 +1291,9 @@ class Writer:
                 return s
             if step > 0:
                 await asyncio.sleep(min(step, remaining))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return s
             self.r.tapped_at = time.time() - 0.4
             s = await self.read(lambda _: True, what, allow_dialog=allow_dialog, timeout=max(1.0, remaining))
             if ready(s):
@@ -1556,7 +1580,7 @@ class Writer:
             current.append(res["id"] if res else None)
             await self.say(f"support slot {i + 1}: {name} → {res['id'] if res else 'unresolved'}")
             s = await self._cancel_picker(p, "support picker",
-                                          returned=lambda sc: preset_counter(sc) is not None)
+                                          returned=lambda sc: is_setup_step_screen(sc, memory=False))
         keep: dict[int, str] = {}
         for i, cid in enumerate(current):
             if cid in want and cid not in keep.values():
@@ -1585,7 +1609,7 @@ class Writer:
             if confirm.state == "dim":
                 await self.say(f"support {t.get('name')} ({t['id']}) already equipped in slot {i + 1} (決定 dim); cancelling picker")
                 s = await self._cancel_picker(hit, "support picker",
-                                              returned=lambda sc: setup_slot_grid(sc, False) is not None)
+                                              returned=lambda sc: is_setup_step_screen(sc, memory=False))
                 continue
             await self.tap_el(hit, confirm, f"put {t.get('name')} in support slot {i + 1} of preset 20")
             s = await self.read(lambda s: setup_slot_grid(s, False) is not None, "step 2 after the pick", allow_dialog=True)
@@ -1610,7 +1634,7 @@ class Writer:
             current.append(idx)
             await self.say(f"memory slot {i + 1}: {(memory_header(p) or {}).get('card')} → #{idx}")
             s = await self._cancel_picker(await self.read(what="the memory picker"), "memory picker",
-                                          returned=lambda sc: preset_counter(sc) is not None)
+                                          returned=lambda sc: is_setup_step_screen(sc, memory=True))
         want = [m["idx"] for m in targets]
         keep: dict[int, int] = {}
         for i, idx in enumerate(current):
@@ -1657,7 +1681,7 @@ class Writer:
             if confirm.state == "dim":
                 await self.say(f"memory #{m['idx']} ({memory_card(m).get('name')}) already equipped in slot {i + 1} (決定 dim); cancelling picker")
                 s = await self._cancel_picker(hit, "memory picker",
-                                              returned=lambda sc: setup_slot_grid(sc, True) is not None)
+                                              returned=lambda sc: is_setup_step_screen(sc, memory=True))
                 continue
             await self.tap_el(hit, confirm, f"put memory #{m['idx']} in slot {i + 1} of preset 20")
             s = await self.read(lambda s: setup_slot_grid(s, True) is not None, "step 3 after the pick", allow_dialog=True)

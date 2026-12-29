@@ -2315,3 +2315,172 @@ def test_wave67e_challenge_badge_sanitizer_strictly_fail_closed():
     assert produce.inspect_produce_screen(View.parse(sc_unrelated), guard=guard).kind == "danger"
 
 
+# ── Wave 70A: Live Run #28 Step 13 support-picker cancel settle & fail-closed step 2/3 return ──
+
+_RUN28_MID_FADE_NOW_LOADING_20261230 = {
+    "ts": 1798567064.4137487,
+    "size": [540, 960],
+    "elements": [
+        {"kind": "text", "box": [0.0556, 0.0208, 0.15, 0.03], "text": "3 ) 4"},
+        {"kind": "text", "box": [0.6667, 0.051, 0.2981, 0.024], "text": "[メタモルフォーゼ]"},
+        {"kind": "text", "box": [0.6019, 0.074, 0.3685, 0.0479], "text": "氷渡香名江"},
+        {"kind": "text", "box": [0.1204, 0.8396, 0.137, 0.025], "text": "育成情報"},
+        {"kind": "text", "box": [0.76, 0.94, 0.2, 0.025], "text": "NOW LOADING."},
+    ],
+}
+
+_RUN28_SETTLED_STEP2_20261230 = {
+    "ts": 1798567085.5357008,
+    "size": [540, 960],
+    "elements": [
+        {"kind": "button", "box": [0.0556, 0.0208, 0.2667, 0.0333], "text": "2.サポート選択", "state": "dim"},
+        {"kind": "button", "box": [0.0333, 0.5083, 0.1759, 0.0292], "text": "三 20/20", "state": "dim"},
+        {"kind": "button", "box": [0.6667, 0.6583, 0.2963, 0.0948], "text": "レンタルのみ", "state": "dim"},
+        {"kind": "button", "box": [0.5519, 0.7604, 0.163, 0.0312], "text": "リセット", "state": "secondary"},
+        {"kind": "button", "box": [0.7444, 0.7604, 0.2148, 0.0312], "text": "おまかせ", "state": "secondary"},
+        {"kind": "button", "box": [0.7074, 0.8292, 0.2556, 0.0437], "text": "国 編成詳細", "state": "secondary"},
+        {"kind": "text", "box": [0.0352, 0.7667, 0.2981, 0.0208], "text": "サポートカード編成20"},
+        {"kind": "text", "box": [0.1204, 0.8396, 0.137, 0.025], "text": "育成情報"},
+    ],
+}
+
+
+def test_wave70a_step2_support_return_recognizer_and_fail_closed_negatives():
+    """Wave 70A: `is_setup_step_screen` accepts settled step 2 (including with dimmed/absent 次へ or
+    dropped top header) and step 3, while staying strictly fail-closed on mid-fade NOW LOADING,
+    1.アイドル選択, 3.メモリー選択 (for step 2), 4.開始確認, pickers, and confirm dialogs."""
+    # Positive: Run #28 settled 2.サポート選択 (次へ dimmed/omitted because rental slot 6 is empty).
+    assert z.is_setup_step_screen(_RUN28_SETTLED_STEP2_20261230, memory=False)
+    assert not z.is_setup_step_screen(_RUN28_SETTLED_STEP2_20261230, memory=True)
+
+    # Positive: settled 2.サポート選択 when OCR drops the top-bar `2.サポート選択` pill but retains
+    # `三 20/20`, `リセット`, `おまかせ`, and `サポートカード編成20`.
+    dropped_header = {
+        **_RUN28_SETTLED_STEP2_20261230,
+        "elements": [
+            {"kind": "text", "box": [0.0556, 0.0208, 0.15, 0.03], "text": "3 ) 4"}
+            if e["text"] == "2.サポート選択"
+            else e
+            for e in _RUN28_SETTLED_STEP2_20261230["elements"]
+        ],
+    }
+    assert z.is_setup_step_screen(dropped_header, memory=False)
+    assert not z.is_setup_step_screen(dropped_header, memory=True)
+
+    # Positive: standard step 2 and step 3 fixtures match only their own step.
+    step2 = scene("step2-support-20")
+    step3 = scene("step3-memory-20-empty")
+    assert z.is_setup_step_screen(step2, memory=False)
+    assert not z.is_setup_step_screen(step2, memory=True)
+    assert z.is_setup_step_screen(step3, memory=True)
+    assert not z.is_setup_step_screen(step3, memory=False)
+
+    # Replay saved Run #28 live scene JSON directly when present on this host.
+    live_paused = Path("/tmp/run28_meta_paused1_scene.json")
+    if live_paused.exists():
+        raw_live = json.loads(live_paused.read_text())["payload"]
+        assert z.is_setup_step_screen(raw_live, memory=False)
+        assert not z.is_setup_step_screen(raw_live, memory=True)
+        pc = z.preset_counter(raw_live)
+        assert pc is not None and pc[1] == 20
+        assert produce.inspect_produce_screen(View.parse(raw_live)).setup_step == "step2_support"
+
+    # Negative 1: Run #28 mid-fade `NOW LOADING.` frame (`「3 ) 4」`) must never match.
+    assert View.parse(_RUN28_MID_FADE_NOW_LOADING_20261230).name == "「3 ) 4」"
+    assert not z.is_setup_step_screen(_RUN28_MID_FADE_NOW_LOADING_20261230, memory=False)
+    assert not z.is_setup_step_screen(_RUN28_MID_FADE_NOW_LOADING_20261230, memory=True)
+
+    # Negative 2: 1.アイドル選択 and 4.開始確認 must never match, even with synthetic grid anchors.
+    for wrong_header in ("1.アイドル選択", "4.開始確認"):
+        wrong_step = {
+            **_RUN28_SETTLED_STEP2_20261230,
+            "elements": [
+                {**e, "text": wrong_header} if e["text"] == "2.サポート選択" else e
+                for e in _RUN28_SETTLED_STEP2_20261230["elements"]
+            ],
+        }
+        assert not z.is_setup_step_screen(wrong_step, memory=False)
+        assert not z.is_setup_step_screen(wrong_step, memory=True)
+
+    # Negative 3: support picker and memory picker (even with left-half `1/2` page indicator) must never match.
+    assert not z.is_setup_step_screen(scene("support-picker"), memory=False)
+    assert not z.is_setup_step_screen(scene("support-picker"), memory=True)
+    assert not z.is_setup_step_screen(_X11_MEMORY_PICKER_20261218, memory=False)
+    assert not z.is_setup_step_screen(_X11_MEMORY_PICKER_20261218, memory=True)
+
+    # Negative 4: confirm dialog (`キャンセル確認` or `kind="dialog"`) overlaid on step 2 must never match.
+    for extra in (
+        {"kind": "dialog", "box": [0.1, 0.3, 0.8, 0.4], "text": "確認"},
+        {"kind": "text", "box": [0.25, 0.35, 0.5, 0.04], "text": "キャンセル確認"},
+    ):
+        with_modal = {
+            **_RUN28_SETTLED_STEP2_20261230,
+            "elements": [*_RUN28_SETTLED_STEP2_20261230["elements"], extra],
+        }
+        assert not z.is_setup_step_screen(with_modal, memory=False)
+        assert not z.is_setup_step_screen(with_modal, memory=True)
+
+
+def test_wave70a_cancel_picker_settle_budget_and_run28_replay():
+    """Wave 70A: `_cancel_picker` / `_settle_read` uses the full 12s settle budget (not 4s) so a
+    mid-fade `NOW LOADING.` (`「3 ) 4」`) frame after leaving the support picker retries with >=10s
+    read timeout and settles onto `2.サポート選択`, without firing dead-budget reads after sleep."""
+    assert z.PRESET_SETTLE_TIMEOUT_S >= 12.0
+
+    queue = [_RUN28_MID_FADE_NOW_LOADING_20261230, _RUN28_SETTLED_STEP2_20261230]
+    seen_timeouts: list[float] = []
+
+    class ReplayRun:
+        tapped_at = 0.0
+        service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=Path("/tmp")))
+
+        async def tap(self, el, why, point=None):
+            pass
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0):
+            seen_timeouts.append(timeout)
+            s = queue.pop(0) if queue else _RUN28_SETTLED_STEP2_20261230
+            s = {**s, "ts": float(len(seen_timeouts) + 10)}
+            self.service.scene_raw = s
+            return View.parse(s)
+
+    w = z.Writer(ReplayRun(), ProduceGuard(), "センス")
+    settled = asyncio.run(
+        w._cancel_picker(
+            scene("support-picker"),
+            "support picker",
+            returned=lambda sc: z.is_setup_step_screen(sc, memory=False),
+        )
+    )
+    assert z.is_setup_step_screen(settled, memory=False)
+    assert len(seen_timeouts) == 2
+    # The retry inside `_settle_read` must get a full settle budget (> 10 s), not the old 4 s cliff.
+    assert seen_timeouts[1] > 10.0
+
+    # Dead-budget check: when `timeout <= poll_s`, `_settle_read` sleeps to deadline and returns `s`
+    # without launching an extra post-deadline `read()`.
+    reads = 0
+
+    class NoReadRun:
+        tapped_at = 0.0
+        service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=Path("/tmp")))
+
+        async def scene(self, want=lambda v: True, what="", timeout=12.0):
+            nonlocal reads
+            reads += 1
+            return View.parse(_RUN28_MID_FADE_NOW_LOADING_20261230)
+
+    w2 = z.Writer(NoReadRun(), ProduceGuard(), "センス")
+    out = asyncio.run(
+        w2._settle_read(
+            _RUN28_MID_FADE_NOW_LOADING_20261230,
+            lambda sc: z.is_setup_step_screen(sc, memory=False),
+            "the screen after leaving the support picker",
+            timeout=0.01,
+            poll_s=0.02,
+        )
+    )
+    assert out is _RUN28_MID_FADE_NOW_LOADING_20261230
+    assert reads == 0
+
+
