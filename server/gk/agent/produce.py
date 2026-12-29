@@ -7602,17 +7602,39 @@ def _infer_missing_week_advance(
     }
 
 
+_HUD_STAMINA_DENOM_RE = re.compile(r"^/(\d{2,3})$")
+
+
+def _visible_hud_stamina_denom(v: View | None, ws: WeekStatus) -> int | None:
+    """Return the unique visible top-HUD stamina denominator (e.g. `'/30'` -> `30`), or `None`."""
+    if ws.max_stamina is not None:
+        return ws.max_stamina
+    if v is None:
+        return None
+    denoms: set[int] = set()
+    for e in v.elements:
+        if e.kind not in ("text", "icon", "button"):
+            continue
+        if e.box[1] >= 0.12 or not (0.25 <= e.centre[0] <= 0.75):
+            continue
+        txt = re.sub(r"\s+", "", unicodedata.normalize("NFKC", e.text or ""))
+        m = _HUD_STAMINA_DENOM_RE.fullmatch(txt)
+        if m:
+            denoms.add(int(m.group(1)))
+    return next(iter(denoms)) if len(denoms) == 1 else None
+
+
 def _week_hud_fallback_info(
     st: ProduceState,
     ws: WeekStatus,
     options: Sequence[Mapping[str, Any]],
+    *,
+    v: View | None = None,
 ) -> dict[str, Any] | None:
     """Return fallback metadata when an incomplete `week_schedule` HUD can safely fall back
-    to tracked `st.week` / `st.stats` after bounded retries, or `None` to hold fail-closed."""
+    to tracked `st.week` / `st.stats` / `st.stamina` after bounded retries, or `None` to hold fail-closed."""
     if (
         ws.has_merged_option
-        or ws.stamina is None
-        or ws.max_stamina is None
         or ws.p_points is None
         or st.stats_suspect
         or not options
@@ -7625,6 +7647,44 @@ def _week_hud_fallback_info(
     if st.difficulty != "legend" or st.total_weeks != LEGEND_TOTAL_WEEKS:
         return None
 
+    spec = _week_schedule_spec(st.week)
+    if spec is None or not _week_options_match_spec(options, spec, require_complete=False):
+        return None
+
+    retries_done = st._week_hud_incomplete_streak - 1
+
+    if ws.stamina is None or ws.max_stamina is None:
+        # Clipped stamina numerator fallback (e.g. `"/30"`): strictly fail-closed and never
+        # stacked with missing-stat fallback.
+        if ws.stamina is not None:
+            return None
+        if ws.p_points != st.p_points:
+            return None
+        if any(ws.stats.get(k) is None or ws.stats[k] != st.stats.get(k) for k in ("vo", "da", "vi")):
+            return None
+        if (
+            type(st.stamina) is not int
+            or type(st.max_stamina) is not int
+            or not (0 < st.stamina <= st.max_stamina)
+        ):
+            return None
+        denom = _visible_hud_stamina_denom(v, ws)
+        if denom is None or denom != st.max_stamina:
+            return None
+        if not _week_options_match_spec(options, spec, require_complete=True):
+            return None
+        if retries_done < _WEEK_HUD_MULTI_OPTION_RETRY_THRESHOLD:
+            return None
+        return {
+            "mode": "tracked_stamina",
+            "tracked_week": st.week,
+            "missing_week": ws.week is None,
+            "missing_stats": [],
+            "stamina": st.stamina,
+            "max_stamina": st.max_stamina,
+            "retries": retries_done,
+        }
+
     readable_stats = tuple(k for k in ("vo", "da", "vi") if ws.stats.get(k) is not None)
     missing_stats = tuple(k for k in ("vo", "da", "vi") if ws.stats.get(k) is None)
     if len(readable_stats) < 2:
@@ -7634,9 +7694,6 @@ def _week_hud_fallback_info(
     if any(not isinstance(st.stats.get(k), int) or st.stats[k] <= 0 for k in missing_stats):
         return None
 
-    spec = _week_schedule_spec(st.week)
-    if spec is None or not _week_options_match_spec(options, spec, require_complete=False):
-        return None
     expected_kinds, _, is_lesson_trio_week = spec
     visible_kinds = frozenset(str(o.get("kind") or "") for o in options if o.get("kind"))
 
@@ -7655,7 +7712,6 @@ def _week_hud_fallback_info(
         threshold = _WEEK_HUD_MULTI_OPTION_RETRY_THRESHOLD
         mode = "tracked_stats"
 
-    retries_done = st._week_hud_incomplete_streak - 1
     if retries_done < threshold:
         return None
     return {
@@ -11299,17 +11355,24 @@ def scout_scene(
                     options = [o for o in options if o["kind"] != "rest"]
                 if growth.incomplete_schedule_hud(v, st, ws):
                     st._week_hud_incomplete_streak += 1
-                    fallback = _week_hud_fallback_info(st, ws, options)
+                    fallback = _week_hud_fallback_info(st, ws, options, v=v)
                     if fallback is None:
                         result["recommendation"] = {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
                         return result
+                    if fallback["mode"] == "tracked_stamina":
+                        ws.stamina = st.stamina
+                        ws.max_stamina = st.max_stamina
+                        result["parsed"]["stamina"] = st.stamina
+                        result["parsed"]["max_stamina"] = st.max_stamina
                     log.warning(
                         "week_schedule HUD incomplete after %d retries "
-                        "(mode=%s, week=%s->%d, missing_stats=%s); falling back to tracked HUD state (stats=%s)",
+                        "(mode=%s, week=%s->%d, stamina=%s/%s, missing_stats=%s); falling back to tracked HUD state (stats=%s)",
                         fallback["retries"],
                         fallback["mode"],
                         ws.week,
                         st.week,
+                        ws.stamina,
+                        ws.max_stamina,
                         ",".join(fallback["missing_stats"]) or "none",
                         st.stats,
                     )
