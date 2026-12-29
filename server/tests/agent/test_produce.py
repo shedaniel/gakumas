@@ -22255,3 +22255,298 @@ def test_wave65g_post_consult_stuck_unknown_and_interactive_unknown_stop_fail_cl
     assert summary_interactive == "stopped safely on unknown screen after 6 step(s)"
     saved_int = json.loads(next((tmp_path / "interactive_stuck" / "produce" / "runs").glob("*.json")).read_text())
     assert [e.get("wait_kind") for e in saved_int["history"][2:6]] == ["unknown screen"] * 4
+
+
+def _wave67f_run26_paused3_view(ts: float = 1798529844.6704013) -> View:
+    """Inlined Run #26 Week 1 `week_schedule` (`/tmp/run26_meta_paused3_scene.json`):
+    `中間まで • 週`, `30/30`, `160`, `Vo=204`, `Da` missed over white apron, `Vi=231`, sole `授業`."""
+    return View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで • 週", "secondary"),
+            El("button", (0.213, 0.5323, 0.0519, 0.0292), "日", "primary"),
+            El("icon", (0.2574, 0.4729, 0.1222, 0.0917), "204"),
+            El("icon", (0.6019, 0.4573, 0.1796, 0.1073), "231"),
+            El("icon", (0.8222, 0.4854, 0.1296, 0.0896), "P手帳"),
+            El("icon", (0.4278, 0.5104, 0.1333, 0.0958), "17.6%"),
+            El("button", (0.8519, 0.9167, 0.0944, 0.0625), "三", "dim"),
+            El("text", (0.7815, 0.025, 0.1241, 0.024), "審查基准"),
+            El("text", (0.45, 0.0406, 0.1519, 0.0281), "30/30"),
+            El("text", (0.5111, 0.0719, 0.0981, 0.0302), "160"),
+            El("text", (0.7481, 0.0667, 0.063, 0.0198), "300"),
+            El("text", (0.2593, 0.5604, 0.0981, 0.0219), "/3000"),
+            El("text", (0.4611, 0.5625, 0.0944, 0.0187), "13000"),
+            El("text", (0.6463, 0.5594, 0.1111, 0.024), "13000"),
+            El("text", (0.2574, 0.5875, 0.1019, 0.0187), "21.1%"),
+            El("text", (0.6259, 0.5854, 0.1352, 0.0208), "A33.5%"),
+            El("text", (0.4574, 0.8271, 0.0852, 0.0312), "授業"),
+        ],
+        ts=ts,
+    )
+
+
+def test_wave67f_sole_option_incomplete_hud_run26_paused3_replay(tmp_path: Path):
+    """Wave 67F: Run #26 W1 `week_schedule` (missing week digit + obscured `Da`, sole `授業`)
+    falls back to tracked HUD after 1 retry frame instead of stalling 10x."""
+    guard = ProduceGuard()
+    paused_v = _wave67f_run26_paused3_view()
+    saved_path = Path("/tmp/run26_meta_paused3_scene.json")
+    if saved_path.is_file():
+        paused_v = produce._as_view(json.loads(saved_path.read_text(encoding="utf-8"))["payload"])
+
+    st = produce.ProduceState(
+        run_id="wave67f-run26-direct",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        known_plan="センス",
+        week=1,
+        stamina=30,
+        max_stamina=30,
+        p_points=160,
+        stats={"vo": 204, "da": 100, "vi": 231},
+        growth_reading={
+            "source": "week_schedule",
+            "idol_id": "i_card-hkne-3-000",
+            "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+        },
+        terminal_version=1,
+    )
+
+    # Frame 1 waits once so fresh OCR gets a chance to read cleanly.
+    rep1 = produce.scout_scene(paused_v, st, deals=0, guard=guard)
+    assert rep1["screen"] == "week_schedule"
+    assert rep1["recommendation"] == {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+    assert rep1["planned_tap"] is None
+
+    # Frame 2 falls back cleanly on verified sole-option W1 `授業`.
+    rep2 = produce.scout_scene(paused_v, st, deals=0, guard=guard)
+    assert rep2["screen"] == "week_schedule"
+    assert rep2["parsed"]["hud_fallback"] == {
+        "mode": "sole_option",
+        "tracked_week": 1,
+        "missing_week": True,
+        "missing_stats": ["da"],
+        "retries": 1,
+    }
+    assert rep2["planned_tap"] is not None
+    assert rep2["planned_tap"]["label"] == "授業"
+    assert guard.check_tap(rep2["planned_tap"]["label"], rep2["planned_tap"]["point"], paused_v)["decision"] == "allow"
+
+    # End-to-end `produce_play(..., resume_campaign=...)` in isolated `tmp_path` taps `授業` cleanly.
+    resume_id = "20261229-072313-初-legend-wave67f"
+    saved_state = produce.ProduceState(
+        run_id=resume_id,
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        known_plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=1,
+        stamina=30,
+        max_stamina=30,
+        p_points=160,
+        stats={"vo": 204, "da": 100, "vi": 231},
+        deck=[
+            "パフォーマンスの基本",
+            "パフォーマンスの基本",
+            "落ち着きの基本",
+            "思考の基本",
+            "タイミングの基本",
+            "リアクションの基本",
+            "眠気",
+            "柔らかな光の中で",
+        ],
+        items=["なにかが変わる予感"],
+        drinks=["初星ホエイプロテイン"],
+        growth_reading={
+            "source": "week_schedule",
+            "idol_id": "i_card-hkne-3-000",
+            "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+        },
+        terminal_version=1,
+        campaign_origin=resume_id,
+    )
+    produce.save_run(tmp_path, saved_state)
+    views = [View(list(paused_v.elements), ts=paused_v.ts + i) for i in range(4)]
+    r = FakeProduceRun(
+        views,
+        args={"dry_run": "0", "max_steps": "2", "resume_campaign": resume_id},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "stopped safely" not in summary
+    assert len(r.taps) == 1
+    assert r.taps[0][0] == "授業"
+    assert guard.check_tap("授業", list(r.taps[0][1]), paused_v)["decision"] == "allow"
+
+
+def test_wave67f_multi_option_missing_stat_recovers_after_retries(monkeypatch):
+    """Wave 67F: multi-option week (W4 lessons) with 1 obscured stat (`Da`) recovers from tracked
+    `st.stats` after 2 retries when HP, P-points, >=2 stats, and all scheduled options are readable."""
+    from gk.agent import terminal
+
+    guard = ProduceGuard()
+    st = produce.ProduceState(
+        run_id="wave67f-w4-multi",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        known_plan="センス",
+        week=4,
+        stamina=30,
+        max_stamina=30,
+        p_points=180,
+        stats={"vo": 240, "da": 135, "vi": 280},
+        growth_reading={
+            "source": "week_schedule",
+            "idol_id": "i_card-hkne-3-000",
+            "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+        },
+        terminal_version=1,
+    )
+    w4_v = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 6週", "secondary"),
+            El("text", (0.7815, 0.025, 0.1241, 0.024), "審查基準"),
+            El("text", (0.45, 0.0406, 0.1519, 0.0281), "30/30"),
+            El("text", (0.5111, 0.0719, 0.0981, 0.0302), "180"),
+            El("icon", (0.2574, 0.4729, 0.1222, 0.0917), "240"),
+            El("icon", (0.6019, 0.4573, 0.1796, 0.1073), "280"),
+            El("icon", (0.8222, 0.4854, 0.1296, 0.0896), "P手帳"),
+            El("text", (0.2593, 0.5604, 0.0981, 0.0219), "/3000"),
+            El("text", (0.4611, 0.5625, 0.0944, 0.0187), "/3000"),
+            El("text", (0.6463, 0.5594, 0.1111, 0.024), "/3000"),
+            El("text", (0.2574, 0.5875, 0.1019, 0.0187), "21.1%"),
+            El("icon", (0.4278, 0.5104, 0.1333, 0.0958), "17.6%"),
+            El("text", (0.6259, 0.5854, 0.1352, 0.0208), "33.5%"),
+            El("button", (0.12, 0.80, 0.22, 0.06), "Vo.レッスン", "secondary"),
+            El("button", (0.39, 0.80, 0.22, 0.06), "Da.レッスン", "secondary"),
+            El("button", (0.66, 0.80, 0.22, 0.06), "Vi.レッスン", "secondary"),
+        ],
+        ts=1798530000.0,
+    )
+
+    calls: list[dict[str, int]] = []
+
+    def fake_activity(state, options, deals):
+        calls.append(dict(state.stats))
+        chosen = next(o for o in options if o.get("stat") == "vi")
+        score = produce_pick.WeekActionScore(chosen, "lesson", "vi", False, 100.0, "best vi lesson")
+        return (
+            produce_pick.WeekRecommendation(chosen, "lesson", "vi", 100.0, "best vi lesson", (score,)),
+            {"best_index": 2, "choices": [{"kind": "lesson", "stat": "vi"}]},
+        )
+
+    monkeypatch.setattr(terminal, "activity", fake_activity)
+
+    for _ in range(2):
+        rep = produce.scout_scene(w4_v, st, deals=16, guard=guard)
+        assert rep["recommendation"] == {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+        assert rep["planned_tap"] is None
+    assert calls == []
+
+    rep3 = produce.scout_scene(w4_v, st, deals=16, guard=guard)
+    assert rep3["parsed"]["hud_fallback"] == {
+        "mode": "tracked_stats",
+        "tracked_week": 4,
+        "missing_week": False,
+        "missing_stats": ["da"],
+        "retries": 2,
+    }
+    assert calls == [{"vo": 240, "da": 135, "vi": 280}]
+    assert rep3["planned_tap"] is not None
+    assert rep3["planned_tap"]["label"] == "Vi.レッスン"
+
+
+def test_wave67f_incomplete_hud_fallback_negative_fail_closed():
+    """Wave 67F: merged schedule box, missing HP/P-points, <2 readable stats, unknown week,
+    or partial/mismatched schedule buttons must remain strictly fail-closed across repeated frames."""
+    guard = ProduceGuard()
+
+    def _state(week: int = 1, *, stats_suspect: dict[str, int] | None = None) -> produce.ProduceState:
+        st = produce.ProduceState(
+            run_id=f"wave67f-neg-w{week}",
+            idol="氷渡香名江【メタモルフォーゼ】",
+            plan="センス",
+            known_plan="センス",
+            week=week,
+            stamina=30,
+            max_stamina=30,
+            p_points=160,
+            stats={"vo": 204, "da": 100, "vi": 231},
+            growth_reading={
+                "source": "week_schedule",
+                "idol_id": "i_card-hkne-3-000",
+                "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+            },
+            terminal_version=1,
+        )
+        if stats_suspect:
+            st.stats_suspect = dict(stats_suspect)
+        return st
+
+    base = _wave67f_run26_paused3_view()
+
+    # 1. Merged schedule OCR box -> always holds on `wait_schedule_ocr`.
+    v_merged = View(
+        [
+            *[e for e in base.elements if e.text != "授業"],
+            El("text", (0.12, 0.82, 0.68, 0.03), "Vo.レッスンDa.レッスンVi.レッスン"),
+        ],
+        ts=base.ts,
+    )
+    st_merged = _state(week=4)
+    for _ in range(5):
+        rep = produce.scout_scene(v_merged, st_merged, deals=0, guard=guard)
+        assert rep["planned_tap"] is None
+        assert rep["recommendation"]["action"] == "wait_schedule_ocr"
+
+    # 2. Missing HP (`30/30` removed) -> always holds fail-closed.
+    v_no_hp = View([e for e in base.elements if e.text != "30/30"], ts=base.ts)
+    st_no_hp = _state(week=1)
+    for _ in range(5):
+        rep = produce.scout_scene(v_no_hp, st_no_hp, deals=0, guard=guard)
+        assert rep["planned_tap"] is None
+        assert rep["recommendation"] == {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+
+    # 3. Missing P-points (`160` removed) -> always holds fail-closed.
+    v_no_pp = View([e for e in base.elements if e.text != "160"], ts=base.ts)
+    st_no_pp = _state(week=1)
+    for _ in range(5):
+        rep = produce.scout_scene(v_no_pp, st_no_pp, deals=0, guard=guard)
+        assert rep["planned_tap"] is None
+        assert rep["recommendation"] == {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+
+    # 4. Fewer than 2 readable stats (only `Vo=204` readable, `Da` and `Vi` missing) -> always holds fail-closed.
+    v_one_stat = View([e for e in base.elements if e.text != "231"], ts=base.ts)
+    st_one_stat = _state(week=1)
+    for _ in range(5):
+        rep = produce.scout_scene(v_one_stat, st_one_stat, deals=0, guard=guard)
+        assert rep["planned_tap"] is None
+        assert rep["recommendation"] == {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+
+    # 5. Unknown/invalid tracked `st.week` (0) -> always holds fail-closed.
+    st_bad_week = _state(week=0)
+    for _ in range(5):
+        rep = produce.scout_scene(base, st_bad_week, deals=0, guard=guard)
+        assert rep["planned_tap"] is None
+        assert rep["recommendation"] == {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+
+    # 6. Partial 3-lesson week (W4 with only 1 `Vo.レッスン` visible) -> must NOT treat as sole-option week.
+    v_partial_w4 = View(
+        [
+            *[e for e in base.elements if e.text != "授業"],
+            El("button", (0.12, 0.80, 0.22, 0.06), "Vo.レッスン", "secondary"),
+        ],
+        ts=base.ts,
+    )
+    st_partial_w4 = _state(week=4)
+    for _ in range(5):
+        rep = produce.scout_scene(v_partial_w4, st_partial_w4, deals=0, guard=guard)
+        assert rep["planned_tap"] is None
+        assert rep["recommendation"] == {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+
+    # 7. Pending `stats_suspect` -> always holds fail-closed.
+    st_suspect = _state(week=1, stats_suspect={"da": 95})
+    for _ in range(5):
+        rep = produce.scout_scene(base, st_suspect, deals=0, guard=guard)
+        assert rep["planned_tap"] is None
+        assert rep["recommendation"] == {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}

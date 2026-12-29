@@ -4749,6 +4749,7 @@ class ProduceState:
     _week_confirm_recoveries: tuple[int | None, int] = field(
         default=(None, 0), init=False, repr=False, compare=False
     )
+    _week_hud_incomplete_streak: int = field(default=0, init=False, repr=False, compare=False)
     activity_selection: dict[str, Any] | None = None
     final_visit_pick: str | None = None
     final_visit_confirmed: bool = False
@@ -7240,6 +7241,101 @@ def _schedule_tile_centre(frame: Any, badge: El) -> list[float] | None:
 _SCHEDULE_BADGE_LABELS = frozenset(("SELECT", "SELEC", "SELECI", "SELEC1", "SELEC!", "選択中"))
 _SCHEDULE_PARTIAL_BADGE_LABELS = _SCHEDULE_BADGE_LABELS | frozenset(("SEL", "SEI", "SELE", "ELECT"))
 _TERMINAL_WEEK_KINDS = frozenset(("outing", "allowance", "consult", "rest", "class", "lesson"))
+_SCHEDULE_STEP_TO_WEEK_KIND: dict[str, str] = {
+    "school": "class",
+    "activity": "outing",
+    "allowance": "allowance",
+    "consult": "consult",
+    "special_guidance": "special_guidance",
+    "legend_lesson": "lesson",
+    "lesson": "lesson",
+    "sp_lesson": "lesson",
+    "oikomi": "lesson",
+    "midterm_exam": "exam",
+    "final_exam": "exam",
+}
+_WEEK_HUD_SOLE_OPTION_RETRY_THRESHOLD = 1
+_WEEK_HUD_MULTI_OPTION_RETRY_THRESHOLD = 2
+
+
+def _week_hud_fallback_info(
+    st: ProduceState,
+    ws: WeekStatus,
+    options: Sequence[Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    """Return fallback metadata when an incomplete `week_schedule` HUD can safely fall back
+    to tracked `st.week` / `st.stats` after bounded retries, or `None` to hold fail-closed."""
+    if (
+        ws.has_merged_option
+        or ws.stamina is None
+        or ws.max_stamina is None
+        or ws.p_points is None
+        or st.stats_suspect
+        or not options
+    ):
+        return None
+    if not isinstance(st.week, int) or not (1 <= st.week <= st.total_weeks):
+        return None
+    if ws.week is not None and ws.week != st.week:
+        return None
+    if st.difficulty != "legend" or st.total_weeks != LEGEND_TOTAL_WEEKS:
+        return None
+
+    readable_stats = tuple(k for k in ("vo", "da", "vi") if ws.stats.get(k) is not None)
+    missing_stats = tuple(k for k in ("vo", "da", "vi") if ws.stats.get(k) is None)
+    if len(readable_stats) < 2:
+        return None
+    if any(ws.stats[k] != st.stats.get(k) for k in readable_stats):
+        return None
+    if any(not isinstance(st.stats.get(k), int) or st.stats[k] <= 0 for k in missing_stats):
+        return None
+
+    sched = produce_master.week_schedule(st.week)
+    if not isinstance(sched, Mapping):
+        return None
+    steps = tuple(sched.get("steps") or ())
+    expected_kinds = frozenset(
+        _SCHEDULE_STEP_TO_WEEK_KIND[s]
+        for s in steps
+        if s in _SCHEDULE_STEP_TO_WEEK_KIND
+    )
+    if not expected_kinds:
+        return None
+    visible_kinds = frozenset(str(o.get("kind") or "") for o in options)
+    allowed_kinds = expected_kinds | ({"rest"} if not (expected_kinds <= {"class", "exam"}) else frozenset())
+    if not visible_kinds or not (visible_kinds <= allowed_kinds):
+        return None
+
+    is_lesson_trio_week = any(s in ("legend_lesson", "lesson", "sp_lesson") for s in steps)
+    is_sole_option = (
+        len(options) == 1
+        and len(expected_kinds) == 1
+        and visible_kinds == expected_kinds
+        and not is_lesson_trio_week
+    )
+    if is_sole_option:
+        threshold = _WEEK_HUD_SOLE_OPTION_RETRY_THRESHOLD
+        mode = "sole_option"
+    else:
+        if not (expected_kinds <= visible_kinds):
+            return None
+        if is_lesson_trio_week:
+            lesson_stats = {o.get("stat") for o in options if o.get("kind") == "lesson"}
+            if not ({"vo", "da", "vi"} <= lesson_stats):
+                return None
+        threshold = _WEEK_HUD_MULTI_OPTION_RETRY_THRESHOLD
+        mode = "tracked_stats"
+
+    retries_done = st._week_hud_incomplete_streak - 1
+    if retries_done < threshold:
+        return None
+    return {
+        "mode": mode,
+        "tracked_week": st.week,
+        "missing_week": ws.week is None,
+        "missing_stats": list(missing_stats),
+        "retries": retries_done,
+    }
 
 
 def _schedule_badge(v: View) -> El | None:
@@ -10494,6 +10590,7 @@ def scout_scene(
         )
         if info.kind != "week_schedule":
             st.last_week_pick = None
+            st._week_hud_incomplete_streak = 0
             if info.kind != "setup_modal":
                 st.activity_selection = None
         sync_bottom_bar_drinks(st, v)
@@ -10612,6 +10709,7 @@ def scout_scene(
         prev_week = st.week
         ws = parse_week_status(v, total_weeks=st.total_weeks, midterm_week=st.midterm_week)
         if ws.has_merged_option:
+            st._week_hud_incomplete_streak = 0
             st.update_from_week(ws)
             result["parsed"] = ws.to_dict()
             result["recommendation"] = {
@@ -10819,9 +10917,6 @@ def scout_scene(
         if pick_opts:
             rec = None
             if st.terminal_version and kinds <= _TERMINAL_WEEK_KINDS:
-                if growth.incomplete_schedule_hud(v, st, ws):
-                    result["recommendation"] = {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
-                    return result
                 from gk.agent import terminal
                 options = [o.to_pick_dict() for o in ws.options if o.el.state not in ("dim", "disabled")
                            and (o.kind != "rest" or st.rests_left() > 0)]
@@ -10836,6 +10931,26 @@ def scout_scene(
                     )
                 ):
                     options = [o for o in options if o["kind"] != "rest"]
+                if growth.incomplete_schedule_hud(v, st, ws):
+                    st._week_hud_incomplete_streak += 1
+                    fallback = _week_hud_fallback_info(st, ws, options)
+                    if fallback is None:
+                        result["recommendation"] = {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+                        return result
+                    log.warning(
+                        "week_schedule HUD incomplete after %d retries "
+                        "(mode=%s, week=%s->%d, missing_stats=%s); falling back to tracked HUD state (stats=%s)",
+                        fallback["retries"],
+                        fallback["mode"],
+                        ws.week,
+                        st.week,
+                        ",".join(fallback["missing_stats"]) or "none",
+                        st.stats,
+                    )
+                    result["parsed"]["hud_fallback"] = fallback
+                    st._week_hud_incomplete_streak = 0
+                else:
+                    st._week_hud_incomplete_streak = 0
                 try:
                     if len(options) == 1:
                         sole = options[0]
