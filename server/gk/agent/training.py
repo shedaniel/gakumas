@@ -433,6 +433,55 @@ def _debit_projection_elements(
     return [e for e in candidates if id(e) not in ignored]
 
 
+def _is_settled_receipt_debit(v: View, st, name: str, debit_els: list[El]) -> bool:
+    """True when `debit_els` is strictly the lingering HUD `-<cost>` toast from the
+    immediately preceding verified `ack_custom_receipt` on this card.
+
+    Fail-closed: requires no dialog/modal, no pending debit/variant, `confirmed_copy`,
+    `メニューを選択してください`, dim `実行する`, and a single `-<cost>`/`-<cost>P`
+    element whose amount matches the latest same-week `ack_custom_receipt` for `name`
+    at the current post-debit balance `st.p_points`.
+    """
+    from gk.agent import training_debit
+
+    if (
+        len(debit_els) != 1
+        or v.dialog
+        or training_debit.present(v)
+        or training_debit.success(v)
+        or st.tokubetsu_pending_cost is not None
+        or st.tokubetsu_pending_variant is not None
+        or not confirmed_copy(st, name)
+        or not any(norm(e.text) == "メニューを選択してください" for e in v.elements)
+        or any(e.state == "primary" and norm(e.text) == "実行する" for e in v.elements)
+    ):
+        return False
+    m = re.fullmatch(r"[-−](\d+)P?", norm(debit_els[0].text))
+    if not m:
+        return False
+    fee = int(m[1])
+    last = next(
+        (ev for ev in reversed((*st.prior_history, *st.history)) if ev.get("planned_tap")),
+        None,
+    )
+    if (
+        not isinstance(last, dict)
+        or last.get("dry_run")
+        or last.get("screen") != "consult"
+        or last.get("week") != st.week
+    ):
+        return False
+    ack = (last.get("recommendation") or {}).get("best") or {}
+    return bool(
+        ack.get("kind") == "ack_custom_receipt"
+        and ack.get("target") == name
+        and ack.get("balance") == st.p_points
+        and isinstance(ack.get("cost"), int)
+        and ack["cost"] > 0
+        and fee == ack["cost"]
+    )
+
+
 def _return_to_grid(v, st, result, name, reason, *, allow_preview: bool = False, allow_fee: bool = False):
     from gk.agent import produce
     from gk.exam import customs
@@ -443,13 +492,15 @@ def _return_to_grid(v, st, result, name, reason, *, allow_preview: bool = False,
         for t in v.all("tile")
         if t.tile_class == "card"
     ]
+    debit_els = _debit_projection_elements(v, tile_costs)
+    has_unsettled_fee = bool(debit_els) and not _is_settled_receipt_debit(v, st, name, debit_els)
     buttons = [e for e in v.all("button") if norm(e.text) == "一覧に戻る" and e.state == "secondary"]
     if (len(buttons) != 1 or not confirmed_copy(st, name) or v.dialog
             or (not allow_preview and any(e.state == "primary" and norm(e.text) == "実行する" for e in v.elements))
             or (not allow_fee and (
                 st.tokubetsu_pending_cost is not None
                 or st.tokubetsu_pending_variant is not None
-                or bool(_debit_projection_elements(v, tile_costs))
+                or has_unsettled_fee
             ))):
         return produce._training_wait(result, "await verified return to training list")
     result["recommendation"] = {"best":{"kind":"cancel_custom_picker","target":name,"reason":reason},
@@ -1559,11 +1610,13 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         picker_tile_costs = [(previews[0], _entry_stamina_costs(entry, [current]))]
         if len(previews) > 1:
             picker_tile_costs.append((previews[1], _entry_stamina_costs(entry)))
+        picker_debit_els = _debit_projection_elements(v, picker_tile_costs)
         fees = [
             int(m[1])
-            for e in _debit_projection_elements(v, picker_tile_costs)
+            for e in picker_debit_els
             if (m := re.fullmatch(r"[-−](\d+)P?", norm(e.text)))
         ]
+        settled_receipt_fee = _is_settled_receipt_debit(v, st, name, picker_debit_els)
         last = next((e for e in reversed([*st.prior_history, *st.history]) if e.get("planned_tap")), {})
         ack = (last.get("recommendation") or {}).get("best") or {}
         cancelled_preview_leave = bool(
@@ -1593,7 +1646,7 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
                 (
                     st.tokubetsu_pending_variant is None
                     and st.tokubetsu_pending_cost is None
-                    and (not fees or cancelled_preview_leave)
+                    and (not fees or cancelled_preview_leave or settled_receipt_fee)
                 )
                 or superseded_preview_leave
             )
@@ -1650,11 +1703,13 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
             else None
         )
         step_tile_costs.append((previews[1], _entry_stamina_costs(entry, next_variants)))
+    step_debit_els = _debit_projection_elements(v, step_tile_costs)
     fees = [
         int(m[1])
-        for e in _debit_projection_elements(v, step_tile_costs)
+        for e in step_debit_els
         if (m := re.fullmatch(r"[-−](\d+)P?", norm(e.text)))
     ]
+    settled_receipt_fee = _is_settled_receipt_debit(v, st, name, step_debit_els)
     if st.tokubetsu_target_option and st.tokubetsu_target_option != step["option_label"]:
         preview_matches_new = (
             len(previews) == 2
@@ -1753,7 +1808,8 @@ def _picker(v, cs, st, result, frame, deals, header, execute):
         if not training_debit.typed_guard():
             return wait("training requires typed verification")
         el, kind, verb = execute[0], "tap_customize_confirm", "review"
-    elif (execute[0].state == "dim" and not st.tokubetsu_pending_variant and not fees and len(previews) == 1
+    elif (execute[0].state == "dim" and not st.tokubetsu_pending_variant
+          and (not fees or settled_receipt_fee) and len(previews) == 1
           and any(norm(e.text) == "メニューを選択してください" for e in v.elements)):
         kind, verb = "select_custom_option", "preview"
     else:

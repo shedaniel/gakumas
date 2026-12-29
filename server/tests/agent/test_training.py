@@ -3241,8 +3241,8 @@ def test_w9_post_receipt_max_custom_returns_to_list_and_fails_closed(tmp_path, m
     assert rep_unconfirmed["planned_tap"] is None
     assert rep_unconfirmed["recommendation"]["best"]["reason"] == "await verified return to training list"
 
-    # Negative 4: fee badge (-70P) still visible must NOT tap 一覧に戻る.
-    v_fee = _run14_w9_view(extra_elements=[El("text", (0.2593, 0.0719, 0.0907, 0.0323), "-70P")])
+    # Negative 4: mismatched fee badge (-40P when ack_custom_receipt.cost == 70) must NOT tap 一覧に戻る.
+    v_fee = _run14_w9_view(extra_elements=[El("text", (0.2593, 0.0719, 0.0907, 0.0323), "-40P")])
     rep_fee = produce.scout_scene(v_fee, _make_state(with_target=True), deals=16, guard=guard, training_frame=frame)
     assert rep_fee["planned_tap"] is None
     assert rep_fee["recommendation"]["best"]["reason"] == "await verified return to training list"
@@ -5591,3 +5591,266 @@ def test_option_label_matches_single_jp_ocr_edit_and_rejects_ambiguous():
         "パラメータ上昇回数+",
         ["パラメータ上昇回数+", "パラメータ下降回数+"],
     )
+
+
+def test_w9_post_receipt_settled_debit_toast_returns_to_list_and_fails_closed(tmp_path, monkeypatch):
+    """Wave 65E: replay Run #25 W9 `特別指導` (`静かな意志+`, `[1, 1, 0]` after `好調+` 40P).
+
+    After `ack_custom_receipt` dismisses `静かな意志+をカスタマイズしました`, the game returns to
+    the card detail view at `カスタマイズ上限` (`実行する` dim, `一覧に戻る` secondary, `あと1枚`,
+    `メニューを選択してください`, HUD balance already updated to `270`), while leaving the
+    spent `-40` speech bubble visible next to `P 270` for several seconds. `_return_to_grid()`
+    must recognize that exact settled post-receipt toast and tap `一覧に戻る` instead of stalling
+    in `await verified return to training list`, while staying fail-closed on open modals,
+    mismatched/multiple debits, missing prompt, or non-matching history.
+    """
+    import copy
+    from pathlib import Path
+
+    from gk.agent import campaign_state
+
+    variant = {
+        "effects": [
+            {"kind": "value", "line": "好調3ターン", "to": "好調4ターン"},
+            {"kind": "add", "to": "元気+9", "after": "好調4ターン"},
+        ],
+        "source": "master",
+        "picks": ["元気追加 + 好調+ Lv1"],
+        "pick_counts": [1, 1, 0],
+    }
+
+    def _run25_w9_view(
+        ts: float = 1798508644.77,
+        *,
+        include_prompt: bool = True,
+        extra_elements: list[El] = (),
+    ) -> View:
+        els = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 300", "secondary"),
+            El("button", (0.3889, 0.0729, 0.2222, 0.0333), "270", "dim"),
+            El("button", (0.0593, 0.6281, 0.2741, 0.0708), "元気追加 70", "dim"),
+            El("button", (0.363, 0.6281, 0.2741, 0.0708), "好調+ 70", "dim"),
+            El("button", (0.6667, 0.6281, 0.2741, 0.0708), "集中+ 40", "dim"),
+            El("button", (0.7852, 0.7323, 0.2148, 0.0625), "×終了", "secondary"),
+            El("button", (0.213, 0.7844, 0.1667, 0.0396), "あと1枚", "dim"),
+            El("button", (0.1204, 0.8167, 0.3537, 0.0625), "一覧に戻る", "secondary"),
+            El("button", (0.513, 0.8167, 0.3537, 0.0625), "実行する", "dim"),
+            El("text", (0.4481, 0.0396, 0.1519, 0.0292), "11/36"),
+            El("text", (0.2593, 0.1292, 0.237, 0.0323), "静かな意志+"),
+            El("text", (0.2667, 0.1677, 0.4037, 0.0271), "レッスン開始時手札に入る", badge=True),
+            El("text", (0.3889, 0.1958, 0.1333, 0.0292), "集中+4"),
+            El("text", (0.387, 0.224, 0.2056, 0.0281), "好調4ターン"),
+            El("text", (0.3352, 0.25, 0.187, 0.0323), "元気+9"),
+            El("text", (0.2704, 0.2823, 0.2259, 0.025), "レッスン中1回"),
+            El("text", (0.35, 0.5917, 0.2981, 0.0208), "カスタマイズメニュー"),
+            El("text", (0.0722, 0.6969, 0.2574, 0.0208), "カスタマイズ上限"),
+            El("text", (0.3704, 0.6969, 0.2648, 0.0208), "カスタマイズ上限"),
+            El("text", (0.6685, 0.6937, 0.2722, 0.026), "カスタマイズ上限"),
+            El("tile", (0.05, 0.1354, 0.2037, 0.1146), "静かな意志", tile_class="card", ref={"kind": "card", "id": 159}),
+        ]
+        if include_prompt:
+            els.append(El("text", (0.2815, 0.4562, 0.4352, 0.0208), "メニューを選択してください"))
+        els.extend(extra_elements)
+        return View(els, ts)
+
+    def _make_run25_state(
+        run_id: str = "20261229-014327-run25-w9",
+        *,
+        with_target: bool = True,
+        ack_cost: int = 40,
+        ack_kind: str = "ack_custom_receipt",
+    ) -> produce.ProduceState:
+        st = produce.ProduceState(
+            run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+            dry_run=False,
+        )
+        st.campaign_origin = run_id
+        st.week = 9
+        st.total_weeks = 18
+        st.midterm_week = 10
+        st.stamina = 11
+        st.max_stamina = 36
+        st.p_points = 270
+        st.deck = ["静かな意志+", "ハイタッチ+", "アピール+"]
+        st.custom_cards = {"静かな意志+": copy.deepcopy(variant)}
+        st.custom_card_slots = {"静かな意志+": [4, 6]}
+        st.custom_receipts = {
+            "静かな意志+": {"variant": copy.deepcopy(variant), "slot": [4, 6], "copies": 1}
+        }
+        st.tokubetsu_customize_count = 1
+        if with_target:
+            st.tokubetsu_target_card = "静かな意志+"
+            st.tokubetsu_selected_slot = [4, 6]
+        st.history = [
+            {
+                "step": 1,
+                "screen": "consult",
+                "week": 9,
+                "p_points": 310,
+                "dry_run": False,
+                "planned_tap": {
+                    "label": "実行する",
+                    "point": [0.6972, 0.90625],
+                    "reason": "confirm verified training at 40P 静かな意志+ 好調+ 1,1,0",
+                },
+                "recommendation": {
+                    "best": {
+                        "kind": "confirm_customize",
+                        "target": "静かな意志+",
+                        "option": "好調+",
+                        "variant": copy.deepcopy(variant),
+                        "cost": 40,
+                        "reason": "verified training card, price, effect and balance",
+                    }
+                },
+            },
+            {
+                "step": 4,
+                "screen": "consult",
+                "week": 9,
+                "p_points": 270,
+                "dry_run": False,
+                "planned_tap": {
+                    "label": "静かな意志+をカスタマイズしました",
+                    "point": [0.4741, 0.7724],
+                    "reason": "advance verified training result",
+                },
+                "recommendation": {
+                    "best": {
+                        "kind": ack_kind,
+                        "target": "静かな意志+",
+                        "cost": ack_cost,
+                        "balance": 270,
+                        "reason": "training completed",
+                    }
+                },
+            },
+        ]
+        return st
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+    guard = ProduceGuard()
+
+    # Positive 1: live Step 6 frame with lingering `-40` HUD toast taps 一覧に戻る.
+    v_toast = _run25_w9_view(extra_elements=[El("text", (0.2611, 0.0729, 0.0907, 0.0312), "-40")])
+    rep_toast = produce.scout_scene(v_toast, _make_run25_state(with_target=False), deals=16, guard=guard, training_frame=frame)
+    assert rep_toast["recommendation"]["best"]["kind"] == "cancel_custom_picker"
+    assert rep_toast["recommendation"]["best"]["target"] == "静かな意志+"
+    assert rep_toast["recommendation"]["best"]["reason"] == "verified maximum levels on this card"
+    assert rep_toast["planned_tap"] is not None
+    assert rep_toast["planned_tap"]["label"] == "一覧に戻る"
+    assert rep_toast["planned_tap"]["point"] == pytest.approx([0.29725, 0.84795], abs=1e-4)
+    assert guard.check_tap(v_toast, rep_toast["planned_tap"]["label"], rep_toast["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Positive 2: isolated tmp_path restore + replay (matches /tmp/run25_agitato_paused2_scene.json).
+    run_id = "20261229-014327-run25-w9-resume"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    saved_st = _make_run25_state(run_id, with_target=False)
+    saved = saved_st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+    with (runs_dir / f"{run_id}.jsonl").open("w", encoding="utf-8") as fh:
+        for ev in saved_st.history:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+
+    restored = produce.ProduceState(
+        "resumed-run25",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+    )
+    v_clean_2 = _run25_w9_view(ts=1798508676.47)
+    campaign_state.restore(tmp_path, restored, expected_id=run_id)
+    assert restored.tokubetsu_target_card is None
+    rep_resumed = produce.scout_scene(v_clean_2, restored, deals=16, guard=guard, training_frame=frame)
+    assert rep_resumed["recommendation"]["best"]["kind"] == "cancel_custom_picker"
+    assert rep_resumed["planned_tap"] is not None
+    assert rep_resumed["planned_tap"]["label"] == "一覧に戻る"
+    assert guard.check_tap(v_clean_2, rep_resumed["planned_tap"]["label"], rep_resumed["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Negative 1: open dialog / receipt modal must NOT tap 一覧に戻る.
+    v_dialog = _run25_w9_view(
+        extra_elements=[
+            El("text", (0.2611, 0.0729, 0.0907, 0.0312), "-40"),
+            El("dialog", (0.05, 0.25, 0.90, 0.55), "カスタマイズ実行確認"),
+        ]
+    )
+    rep_dialog = produce.scout_scene(v_dialog, _make_run25_state(), deals=16, guard=guard, training_frame=frame)
+    assert rep_dialog["planned_tap"] is None or rep_dialog["planned_tap"]["label"] != "一覧に戻る"
+
+    v_receipt = _run25_w9_view(
+        extra_elements=[
+            El("text", (0.2611, 0.0729, 0.0907, 0.0312), "-40"),
+            El("text", (0.15, 0.76, 0.70, 0.03), "静かな意志+をカスタマイズしました"),
+        ]
+    )
+    assert not training._is_settled_receipt_debit(
+        v_receipt,
+        _make_run25_state(),
+        "静かな意志+",
+        [El("text", (0.2611, 0.0729, 0.0907, 0.0312), "-40")],
+    )
+
+    # Negative 2: mismatched fee (-70 vs ack cost 40) or multiple fees must wait fail-closed.
+    for extra in (
+        [El("text", (0.2611, 0.0729, 0.0907, 0.0312), "-70")],
+        [
+            El("text", (0.2611, 0.0729, 0.0907, 0.0312), "-40"),
+            El("text", (0.2611, 0.1050, 0.0907, 0.0312), "-70"),
+        ],
+    ):
+        v_bad_fee = _run25_w9_view(extra_elements=extra)
+        rep_bad_fee = produce.scout_scene(v_bad_fee, _make_run25_state(), deals=16, guard=guard, training_frame=frame)
+        assert rep_bad_fee["planned_tap"] is None
+        assert rep_bad_fee["recommendation"]["best"]["reason"] == "await verified return to training list"
+
+    # Negative 3: missing メニューを選択してください prompt with -40 must wait fail-closed.
+    v_no_prompt = _run25_w9_view(
+        include_prompt=False,
+        extra_elements=[El("text", (0.2611, 0.0729, 0.0907, 0.0312), "-40")],
+    )
+    rep_no_prompt = produce.scout_scene(v_no_prompt, _make_run25_state(), deals=16, guard=guard, training_frame=frame)
+    assert rep_no_prompt["planned_tap"] is None
+    assert rep_no_prompt["recommendation"]["best"]["reason"] == "await verified return to training list"
+
+    # Negative 4: non-ack_custom_receipt history with -40 must wait fail-closed.
+    rep_non_ack = produce.scout_scene(
+        v_toast,
+        _make_run25_state(ack_kind="select_custom_option"),
+        deals=16,
+        guard=guard,
+        training_frame=frame,
+    )
+    assert rep_non_ack["planned_tap"] is None
+    assert rep_non_ack["recommendation"]["best"]["reason"] == "await verified return to training list"
+
+    # Optional on-box saved-frame replay when /tmp/run25_agitato_paused2_* exists.
+    saved_scene_path = Path("/tmp/run25_agitato_paused2_scene.json")
+    saved_frame_path = Path("/tmp/run25_agitato_paused2.jpg")
+    if saved_scene_path.exists() and saved_frame_path.exists():
+        import cv2
+
+        raw_saved = json.loads(saved_scene_path.read_text(encoding="utf-8"))
+        v_saved = View.parse(raw_saved["payload"])
+        frame_saved = cv2.imread(str(saved_frame_path))
+        st_saved = produce.ProduceState(
+            "resumed-run25-saved",
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【Agitato】",
+            plan="センス",
+        )
+        campaign_state.restore(tmp_path, st_saved, expected_id=run_id)
+        rep_saved = produce.scout_scene(v_saved, st_saved, deals=16, guard=guard, training_frame=frame_saved)
+        assert rep_saved["recommendation"]["best"]["kind"] == "cancel_custom_picker"
+        assert rep_saved["planned_tap"] is not None
+        assert rep_saved["planned_tap"]["label"] == "一覧に戻る"
+        assert guard.check_tap(v_saved, rep_saved["planned_tap"]["label"], rep_saved["planned_tap"]["reason"])["decision"] == "allow"
