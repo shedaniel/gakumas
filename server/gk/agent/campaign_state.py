@@ -19,7 +19,7 @@ DURABLE = (
     "stamina", "max_stamina", "p_points", "stats", "stat_weights", "specialty", "family",
     "known_plan", "deck", "items", "custom_cards", "custom_card_slots", "custom_receipts", "consult_upgrade_count",
     "consult_delete_count", "tokubetsu_customize_count", "offer_rerolls_page", "rest_weeks",
-    "challenge_triggers", "school_weeks",
+    "challenge_triggers", "school_weeks", "week_completed",
     "setup_challenge_equipped", "growth_reading", "midterm_result", "offer_rerolls_used",
     "final_visit_confirmed", "slot20_done", "setup_rental_picked", "setup_challenge_items_done",
 )

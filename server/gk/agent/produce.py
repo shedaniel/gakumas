@@ -4910,6 +4910,7 @@ class ProduceState:
     pending_reroll: tuple[float, int | None] | None = None
     last_week_pick: dict[str, Any] | None = None
     week_confirm_pending: dict[str, Any] | None = None
+    week_completed: int | None = None
     _week_confirm_select_frames: int = field(default=0, init=False, repr=False, compare=False)
     _week_confirm_recoveries: tuple[int | None, int] = field(
         default=(None, 0), init=False, repr=False, compare=False
@@ -5066,6 +5067,18 @@ class ProduceState:
         if reset_recoveries:
             self._week_confirm_recoveries = (None, 0)
 
+    def note_week_screen(self, screen: str) -> None:
+        """Record that `self.week`'s confirmed schedule action entered an in-week activity screen."""
+        if screen in ("week_schedule", "unknown"):
+            return
+        if (
+            self.week_confirm_pending is not None
+            and self.week_confirm_pending.get("week") == self.week
+            and screen in _WEEK_ACTIVITY_SCREENS
+        ):
+            self.week_completed = self.week
+        self.clear_week_confirm_pending()
+
     def clear_consult_visit(self) -> None:
         self.consult_bought_slots.clear()
         self.restored_shop = None
@@ -5107,6 +5120,7 @@ class ProduceState:
         prev_week = self.week
         if ws.week is not None:
             self.week = ws.week
+            self.week_completed = None
         if ws.weeks_remaining is not None:
             self.weeks_remaining = ws.weeks_remaining
         if ws.weeks_to_exam is not None:
@@ -5429,6 +5443,7 @@ class ProduceState:
             "setup_challenge_equipped": list(self.setup_challenge_equipped),
             "growth_reading": growth.validated(self.growth_reading, self.idol),
             "school_weeks": list(self.school_weeks),
+            "week_completed": self.week_completed,
             "last_battle_spec": self.last_battle_spec,
             "battle_items_verified": bool(self.battle_items_verified),
             "terminal_version": self.terminal_version,
@@ -5533,6 +5548,9 @@ class ProduceState:
             growth_reading=growth.validated(raw.get("growth_reading"), str(raw.get("idol") or "")),
             challenge_triggers={str(k): int(v) for k, v in (raw.get("challenge_triggers") or {}).items()},
             school_weeks=[int(w) for w in (raw.get("school_weeks") or ())],
+            week_completed=(
+                int(raw["week_completed"]) if raw.get("week_completed") is not None else None
+            ),
             midterm_result=dict(raw["midterm_result"]) if isinstance(raw.get("midterm_result"), Mapping) else None,
             final_retries_used=int(raw.get("final_retries_used", 0) or 0),
             terminal_version=int(raw.get("terminal_version", 0)),
@@ -7421,6 +7439,167 @@ _SCHEDULE_STEP_TO_WEEK_KIND: dict[str, str] = {
 }
 _WEEK_HUD_SOLE_OPTION_RETRY_THRESHOLD = 1
 _WEEK_HUD_MULTI_OPTION_RETRY_THRESHOLD = 2
+_WEEK_ACTIVITY_SCREENS = frozenset((
+    "lesson_or_exam",
+    "card_pick",
+    "drink_pick",
+    "popup_reward",
+    "event_choice",
+    "consult",
+    "upgrade_pick",
+    "delete_pick",
+    "change_pick",
+    "result",
+))
+
+
+def _week_schedule_spec(week: int) -> tuple[frozenset[str], frozenset[str], bool] | None:
+    """Return `(expected_kinds, allowed_kinds, is_lesson_trio_week)` for a scheduled week."""
+    sched = produce_master.week_schedule(week)
+    if not isinstance(sched, Mapping):
+        return None
+    steps = tuple(sched.get("steps") or ())
+    expected_kinds = frozenset(
+        _SCHEDULE_STEP_TO_WEEK_KIND[s]
+        for s in steps
+        if s in _SCHEDULE_STEP_TO_WEEK_KIND
+    )
+    if not expected_kinds:
+        return None
+    allowed_kinds = expected_kinds | ({"rest"} if not (expected_kinds <= {"class", "exam"}) else frozenset())
+    is_lesson_trio_week = any(s in ("legend_lesson", "lesson", "sp_lesson") for s in steps)
+    return expected_kinds, allowed_kinds, is_lesson_trio_week
+
+
+def _week_options_match_spec(
+    options: Sequence[Mapping[str, Any]],
+    spec: tuple[frozenset[str], frozenset[str], bool],
+    *,
+    require_complete: bool = True,
+) -> bool:
+    """Verify visible schedule options against `(expected_kinds, allowed_kinds, is_lesson_trio_week)`."""
+    expected_kinds, allowed_kinds, is_lesson_trio_week = spec
+    visible_kinds = frozenset(str(o.get("kind") or "") for o in options if o.get("kind"))
+    if not visible_kinds or not (visible_kinds <= allowed_kinds):
+        return False
+    if not require_complete:
+        return True
+    if not (expected_kinds <= visible_kinds):
+        return False
+    if is_lesson_trio_week:
+        lesson_stats = {o.get("stat") for o in options if o.get("kind") == "lesson"}
+        if not ({"vo", "da", "vi"} <= lesson_stats):
+            return False
+    return True
+
+
+def _visible_week_phase(v: View, ws: WeekStatus) -> str | None:
+    """Return `'midterm'`, `'final'`, `'ambiguous'`, or `None` from the top-left phase header."""
+    if ws.phase in ("midterm", "final"):
+        return ws.phase
+    has_midterm = False
+    has_final = False
+    for e in v.elements:
+        if e.centre[1] > 0.25:
+            continue
+        t = norm(e.text)
+        if not t:
+            continue
+        if "中間まで" in t or "明日は中間試験" in t:
+            has_midterm = True
+        if "最終まで" in t or "明日は最終試験" in t:
+            has_final = True
+    if has_midterm and has_final:
+        return "ambiguous"
+    if has_midterm:
+        return "midterm"
+    if has_final:
+        return "final"
+    return None
+
+
+def _has_completed_week_in_history(st: ProduceState, week: int) -> bool:
+    """True when saved run history shows a confirmed action for `week` followed by an in-week
+    activity screen."""
+    history = st.prior_history + st.history
+    last_confirm = None
+    for i in range(len(history) - 1, -1, -1):
+        ev = history[i]
+        if ev.get("dry_run") or ev.get("week") != week or not ev.get("planned_tap"):
+            continue
+        scr = ev.get("screen")
+        rec = ev.get("recommendation") or {}
+        if scr == "week_schedule" and (
+            rec.get("kind") in ("confirm_selected", "exam")
+            or bool(rec.get("activity"))
+        ):
+            last_confirm = i
+            break
+        if scr == "setup_modal" and rec.get("modal") == "休み確認":
+            tap = ev.get("planned_tap") or {}
+            if _clean(str(tap.get("label") or "")) == "休む":
+                return True
+    if last_confirm is None:
+        return False
+    return any(
+        ev.get("screen") in _WEEK_ACTIVITY_SCREENS
+        and ev.get("week") in (None, week)
+        for ev in history[last_confirm + 1:]
+    )
+
+
+def _infer_missing_week_advance(
+    v: View,
+    st: ProduceState,
+    ws: WeekStatus,
+) -> dict[str, Any] | None:
+    """When `ws.week` is missing on a Legend `week_schedule`, infer a strict `+1` week advance
+    if `st.week` is completed or contradicted by visible options and `st.week + 1` strictly matches
+    both the visible schedule options and visible phase text. Returns metadata or `None`."""
+    if (
+        ws.week is not None
+        or ws.has_merged_option
+        or not ws.options
+        or st.difficulty != "legend"
+        or st.total_weeks != LEGEND_TOTAL_WEEKS
+    ):
+        return None
+    if not isinstance(st.week, int) or not (1 <= st.week < st.total_weeks):
+        return None
+    next_week = st.week + 1
+    next_spec = _week_schedule_spec(next_week)
+    if next_spec is None:
+        return None
+    opt_dicts = [o.to_pick_dict() for o in ws.options]
+    if not _week_options_match_spec(opt_dicts, next_spec, require_complete=True):
+        return None
+    phase = _visible_week_phase(v, ws)
+    if phase == "ambiguous":
+        return None
+    if phase == "midterm" and not (1 <= next_week < st.midterm_week):
+        return None
+    if phase == "final" and not (st.midterm_week < next_week < st.total_weeks):
+        return None
+
+    week_done = st.week_completed == st.week or _has_completed_week_in_history(st, st.week)
+    cur_spec = _week_schedule_spec(st.week)
+    visible_kinds = frozenset(o.kind for o in ws.options if o.kind)
+    contradicts_current = cur_spec is not None and not (visible_kinds <= cur_spec[1])
+    if not (week_done or contradicts_current):
+        return None
+
+    reasons: list[str] = []
+    if week_done:
+        reasons.append("week_completed")
+    if contradicts_current:
+        reasons.append("schedule_mismatch")
+    return {
+        "from_week": st.week,
+        "to_week": next_week,
+        "reason": "+".join(reasons),
+        "phase": phase,
+        "visible_kinds": sorted(visible_kinds),
+    }
 
 
 def _week_hud_fallback_info(
@@ -7455,23 +7634,12 @@ def _week_hud_fallback_info(
     if any(not isinstance(st.stats.get(k), int) or st.stats[k] <= 0 for k in missing_stats):
         return None
 
-    sched = produce_master.week_schedule(st.week)
-    if not isinstance(sched, Mapping):
+    spec = _week_schedule_spec(st.week)
+    if spec is None or not _week_options_match_spec(options, spec, require_complete=False):
         return None
-    steps = tuple(sched.get("steps") or ())
-    expected_kinds = frozenset(
-        _SCHEDULE_STEP_TO_WEEK_KIND[s]
-        for s in steps
-        if s in _SCHEDULE_STEP_TO_WEEK_KIND
-    )
-    if not expected_kinds:
-        return None
-    visible_kinds = frozenset(str(o.get("kind") or "") for o in options)
-    allowed_kinds = expected_kinds | ({"rest"} if not (expected_kinds <= {"class", "exam"}) else frozenset())
-    if not visible_kinds or not (visible_kinds <= allowed_kinds):
-        return None
+    expected_kinds, _, is_lesson_trio_week = spec
+    visible_kinds = frozenset(str(o.get("kind") or "") for o in options if o.get("kind"))
 
-    is_lesson_trio_week = any(s in ("legend_lesson", "lesson", "sp_lesson") for s in steps)
     is_sole_option = (
         len(options) == 1
         and len(expected_kinds) == 1
@@ -7482,12 +7650,8 @@ def _week_hud_fallback_info(
         threshold = _WEEK_HUD_SOLE_OPTION_RETRY_THRESHOLD
         mode = "sole_option"
     else:
-        if not (expected_kinds <= visible_kinds):
+        if not _week_options_match_spec(options, spec, require_complete=True):
             return None
-        if is_lesson_trio_week:
-            lesson_stats = {o.get("stat") for o in options if o.get("kind") == "lesson"}
-            if not ({"vo", "da", "vi"} <= lesson_stats):
-                return None
         threshold = _WEEK_HUD_MULTI_OPTION_RETRY_THRESHOLD
         mode = "tracked_stats"
 
@@ -10739,7 +10903,7 @@ def scout_scene(
     st = state if state is not None else ProduceState(run_id="scout", dry_run=True)
     info = inspect_produce_screen(v, guard=guard, post_produce=st.post_produce)
     if info.kind not in ("week_schedule", "unknown"):
-        st.clear_week_confirm_pending()
+        st.note_week_screen(info.kind)
     if info.kind not in ("consult", "drink_pick"):
         st.pending_drink_replace = None
     if info.kind != "setup_wizard":
@@ -10767,10 +10931,14 @@ def scout_scene(
         sync_bottom_bar_drinks(st, v)
         joined_hud = " ".join(_all_texts(v))
         if "明日は最終試験" in joined_hud:
+            if st.total_weeks - 1 > st.week:
+                st.week_completed = None
             st.week = max(st.week, st.total_weeks - 1)
             st.weeks_remaining = max(0, st.total_weeks - st.week)
             st.weeks_to_exam = max(0, st.total_weeks - st.week)
         elif "明日は中間試験" in joined_hud:
+            if st.midterm_week - 1 > st.week:
+                st.week_completed = None
             st.week = max(st.week, st.midterm_week - 1)
             st.weeks_remaining = max(0, st.total_weeks - st.week)
             if st.week <= st.midterm_week:
@@ -10779,6 +10947,7 @@ def scout_scene(
             ws_hud = parse_week_status(v, total_weeks=st.total_weeks, midterm_week=st.midterm_week)
             if ws_hud.week is not None and ws_hud.week == st.week + 1:
                 st.week = ws_hud.week
+                st.week_completed = None
                 if ws_hud.weeks_remaining is not None:
                     st.weeks_remaining = ws_hud.weeks_remaining
                 if ws_hud.weeks_to_exam is not None:
@@ -10900,17 +11069,43 @@ def scout_scene(
             result["parsed"] = ws.to_dict()
             activity_schedule.plan(st, ws, v, result, deals=deals)
             return result
+        week_inferred = _infer_missing_week_advance(v, st, ws)
+        if week_inferred is not None:
+            st.week = int(week_inferred["to_week"])
+            st.weeks_remaining = max(0, st.total_weeks - st.week)
+            st.weeks_to_exam = max(
+                0,
+                (st.midterm_week if st.week <= st.midterm_week else st.total_weeks) - st.week,
+            )
+            st.week_completed = None
+            st.last_week_pick = None
+            st.clear_week_confirm_pending()
+            log.warning(
+                "week_schedule OCR missed week digit; advancing tracked week %d -> %d "
+                "(reason=%s, phase=%s, options=%s)",
+                week_inferred["from_week"],
+                week_inferred["to_week"],
+                week_inferred["reason"],
+                week_inferred["phase"] or "none",
+                ",".join(week_inferred["visible_kinds"]),
+            )
         joined_ws = " ".join(_all_texts(v))
         if "明日は最終試験" in joined_ws:
+            if st.total_weeks - 1 > st.week:
+                st.week_completed = None
             st.week = max(prev_week, st.week, st.total_weeks - 1)
             st.weeks_remaining = max(0, st.total_weeks - st.week)
             st.weeks_to_exam = max(0, st.total_weeks - st.week)
         elif "明日は中間試験" in joined_ws:
+            if st.midterm_week - 1 > st.week:
+                st.week_completed = None
             st.week = max(prev_week, st.week, st.midterm_week - 1)
             st.weeks_remaining = max(0, st.total_weeks - st.week)
             if st.week <= st.midterm_week:
                 st.weeks_to_exam = max(0, st.midterm_week - st.week)
         result["parsed"] = ws.to_dict()
+        if week_inferred is not None:
+            result["parsed"]["week_inferred"] = week_inferred
         if st.growth_reading:
             result["parsed"]["growth_reading"] = growth.validated(st.growth_reading, st.idol)
         kinds = {o.kind for o in ws.options}
@@ -19150,7 +19345,7 @@ async def produce_play(r: Run) -> str:
                 report = await _scout_live_scene(r, v, state, deals, guard)
             screen = report["screen"]
             if screen not in ("week_schedule", "unknown"):
-                state.clear_week_confirm_pending()
+                state.note_week_screen(screen)
             if screen not in ("setup_wizard", "unknown"):
                 state.setup_next_pending = None
             if screen == "exam_ranking" and not dry_run:
@@ -20162,6 +20357,7 @@ async def produce_play(r: Run) -> str:
                                 state.terminal_setup = None
                     if screen == "setup_modal" and rec.get("modal") == "休み確認" and _clean(el.text) == "休む":
                         state.note_rest("rest")
+                        state.week_completed = state.week
                     # Re-entry at SELECT has no prior pick. Only infer a class on an
                     # explicitly read, school-only week after a successful confirmation.
                     if (step_idx == 1 and screen == "week_schedule" and rec.get("kind") == "confirm_selected"

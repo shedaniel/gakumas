@@ -22550,3 +22550,380 @@ def test_wave67f_incomplete_hud_fallback_negative_fail_closed():
         rep = produce.scout_scene(base, st_suspect, deals=0, guard=guard)
         assert rep["planned_tap"] is None
         assert rep["recommendation"] == {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+
+
+def _wave67h_run26_paused4_view(ts: float = 1798531050.6772754) -> View:
+    """Inlined Run #26 Week 3 `week_schedule` (`/tmp/run26_meta_paused4_scene.json`):
+    `中間まで 週` (digit `7` dropped by OCR), `20/30`, `160`, `Vo=315/Da=195/Vi=235`, `おでかけ` + `活動支給`."""
+    return View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 週", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 300", "secondary"),
+            El("button", (0.4796, 0.0729, 0.1315, 0.0333), "160", "dim"),
+            El("icon", (0.2315, 0.4583, 0.1463, 0.1052), "315"),
+            El("icon", (0.5981, 0.4583, 0.1815, 0.1104), "235"),
+            El("icon", (0.8222, 0.4844, 0.1296, 0.0896), "P手帳"),
+            El("icon", (0.6278, 0.5219, 0.1296, 0.0833), "六33.5%"),
+            El("text", (0.4519, 0.0396, 0.15, 0.0292), "20/30"),
+            El("text", (0.4722, 0.5281, 0.1148, 0.0385), "195"),
+            El("text", (0.25, 0.5594, 0.1093, 0.025), "/3000"),
+            El("text", (0.4593, 0.5583, 0.1, 0.025), "3000"),
+            El("text", (0.6444, 0.5594, 0.113, 0.025), "/3000"),
+            El("text", (0.2296, 0.5875, 0.1278, 0.0177), "六21.1%"),
+            El("text", (0.4574, 0.5854, 0.1037, 0.0219), "17.6%"),
+            El("text", (0.313, 0.8292, 0.1463, 0.0281), "おでかけ"),
+            El("text", (0.5389, 0.8292, 0.1463, 0.0292), "活動支給"),
+        ],
+        ts=ts,
+    )
+
+
+def test_wave67h_run26_paused4_w3_missing_week_replay(tmp_path: Path):
+    """Wave 67H: Run #26 W3 `week_schedule` (`中間まで 週`, `おでかけ` + `活動支給` after W2 `授業`)
+    advances `st.week` `2 -> 3`, plans cleanly with no `unavailable school venue` error, and does not
+    double-advance on a second tick."""
+    guard = ProduceGuard()
+    paused_v = _wave67h_run26_paused4_view()
+    saved_path = Path("/tmp/run26_meta_paused4_scene.json")
+    if saved_path.is_file():
+        paused_v = produce._as_view(json.loads(saved_path.read_text(encoding="utf-8"))["payload"])
+
+    live_runs_dir = Path("/media/gakumas/data/produce/runs")
+    resume_id = "20261229-075037-初-legend-氷渡香名江_メタモルフォーゼ_"
+    live_json = live_runs_dir / f"{resume_id}.json"
+    if live_json.is_file():
+        st = produce.ProduceState.from_dict(json.loads(live_json.read_text(encoding="utf-8")))
+        assert st.week == 2
+    else:
+        st = produce.ProduceState(
+            run_id="wave67h-run26-direct",
+            idol="氷渡香名江【メタモルフォーゼ】",
+            plan="センス",
+            known_plan="センス",
+            week=2,
+            weeks_remaining=16,
+            weeks_to_exam=8,
+            stamina=20,
+            max_stamina=30,
+            p_points=160,
+            stats={"vo": 315, "da": 195, "vi": 235},
+            school_weeks=[1, 2],
+            growth_reading={
+                "source": "week_schedule",
+                "idol_id": "i_card-hkne-3-000",
+                "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+            },
+            terminal_version=0,
+            history=[
+                {
+                    "step": 51,
+                    "screen": "week_schedule",
+                    "week": 2,
+                    "dry_run": False,
+                    "recommendation": {"kind": "confirm_selected"},
+                    "planned_tap": {"label": "授業", "point": [0.5, 0.84]},
+                },
+                {
+                    "step": 86,
+                    "screen": "card_pick",
+                    "week": 2,
+                    "dry_run": False,
+                    "recommendation": {"action": "confirm_card"},
+                    "planned_tap": {"label": "受け取る", "point": [0.5, 0.85]},
+                },
+            ],
+        )
+
+    rep1 = produce.scout_scene(paused_v, st, deals=4, guard=guard)
+    assert rep1["screen"] == "week_schedule"
+    assert st.week == 3
+    assert st.weeks_remaining == 15
+    assert st.weeks_to_exam == 7
+    assert st.week_completed is None
+    assert rep1["parsed"]["week_inferred"] == {
+        "from_week": 2,
+        "to_week": 3,
+        "reason": "week_completed+schedule_mismatch",
+        "phase": "midterm",
+        "visible_kinds": ["allowance", "outing"],
+    }
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["label"] in ("おでかけ", "活動支給")
+    assert guard.check_tap(rep1["planned_tap"]["label"], rep1["planned_tap"]["point"], paused_v)["decision"] == "allow"
+
+    # A second tick on W3 (still missing week digit) must NOT double-advance to W4.
+    st.last_week_pick = None
+    rep2 = produce.scout_scene(paused_v, st, deals=4, guard=guard)
+    assert st.week == 3
+    assert "week_inferred" not in rep2["parsed"]
+
+    # End-to-end `produce_play(..., resume_campaign=...)` in isolated `tmp_path` (never writes live runs).
+    if live_json.is_file():
+        dst_runs = tmp_path / "produce" / "runs"
+        dst_runs.mkdir(parents=True, exist_ok=True)
+        raw_saved = json.loads(live_json.read_text(encoding="utf-8"))
+        for stem in [*raw_saved.get("campaign_sources", ()), resume_id]:
+            src = live_runs_dir / f"{stem}.json"
+            if src.is_file():
+                (dst_runs / f"{stem}.json").write_bytes(src.read_bytes())
+    else:
+        saved_state = produce.ProduceState(
+            run_id=resume_id,
+            idol="氷渡香名江【メタモルフォーゼ】",
+            plan="センス",
+            known_plan="センス",
+            dry_run=False,
+            status="stopped",
+            week=2,
+            stamina=20,
+            max_stamina=30,
+            p_points=160,
+            stats={"vo": 315, "da": 195, "vi": 235},
+            school_weeks=[1, 2],
+            items=["なにかが変わる予感"],
+            drinks=["初星ホエイプロテイン"],
+            growth_reading={
+                "source": "week_schedule",
+                "idol_id": "i_card-hkne-3-000",
+                "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+            },
+            terminal_version=0,
+            campaign_origin=resume_id,
+            history=list(st.history),
+        )
+        produce.save_run(tmp_path, saved_state)
+
+    base_ts = max(paused_v.ts, produce.time.time() + 60.0)
+    views = [View(list(paused_v.elements), ts=base_ts + i) for i in range(6)]
+    r = FakeProduceRun(
+        views,
+        args={"dry_run": "0", "deals": "4", "max_steps": "1", "resume_campaign": resume_id},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "stopped safely" not in summary
+    assert len(r.taps) == 1
+    assert r.taps[0][0] in ("おでかけ", "活動支給")
+    assert guard.check_tap(r.taps[0][0], list(r.taps[0][1]), paused_v)["decision"] == "allow"
+
+
+def test_wave67h_consecutive_identical_schedule_weeks_and_hud_fallback(monkeypatch):
+    """Wave 67H: consecutive identical-schedule weeks (W1 `授業` -> W2 `授業` with `ws.week is None`)
+    advance once via `week_completed` and never double-advance; also pairs cleanly with Wave 67F
+    when both week digit and one stat are missing."""
+    from gk.agent import terminal
+
+    guard = ProduceGuard()
+    w_class_v = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 週", "secondary"),
+            El("text", (0.7815, 0.025, 0.1241, 0.024), "審查基準"),
+            El("text", (0.45, 0.0406, 0.1519, 0.0281), "25/30"),
+            El("text", (0.5111, 0.0719, 0.0981, 0.0302), "160"),
+            El("icon", (0.2574, 0.4729, 0.1222, 0.0917), "304"),
+            El("text", (0.4722, 0.5281, 0.1148, 0.0385), "95"),
+            El("icon", (0.6019, 0.4573, 0.1796, 0.1073), "233"),
+            El("icon", (0.8222, 0.4854, 0.1296, 0.0896), "P手帳"),
+            El("text", (0.2593, 0.5604, 0.0981, 0.0219), "/3000"),
+            El("text", (0.4611, 0.5625, 0.0944, 0.0187), "/3000"),
+            El("text", (0.6463, 0.5594, 0.1111, 0.024), "/3000"),
+            El("text", (0.2574, 0.5875, 0.1019, 0.0187), "21.1%"),
+            El("icon", (0.4278, 0.5104, 0.1333, 0.0958), "17.6%"),
+            El("text", (0.6259, 0.5854, 0.1352, 0.0208), "33.5%"),
+            El("text", (0.4574, 0.8271, 0.0852, 0.0312), "授業"),
+        ],
+        ts=1798530500.0,
+    )
+    st = produce.ProduceState(
+        run_id="wave67h-w1-to-w2",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        known_plan="センス",
+        week=1,
+        stamina=25,
+        max_stamina=30,
+        p_points=160,
+        stats={"vo": 304, "da": 95, "vi": 233},
+        growth_reading={
+            "source": "week_schedule",
+            "idol_id": "i_card-hkne-3-000",
+            "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+        },
+        terminal_version=1,
+    )
+    # Simulate W1 confirm followed by entering an in-week activity screen (`card_pick`).
+    st.week_confirm_pending = {"week": 1, "ts": 1798530400.0}
+    st.note_week_screen("card_pick")
+    assert st.week_completed == 1
+    assert st.week_confirm_pending is None
+
+    # Returning to W2 `week_schedule` (still `授業`, `ws.week is None`) advances 1 -> 2 once.
+    rep1 = produce.scout_scene(w_class_v, st, deals=0, guard=guard)
+    assert st.week == 2
+    assert st.week_completed is None
+    assert rep1["parsed"]["week_inferred"]["from_week"] == 1
+    assert rep1["parsed"]["week_inferred"]["to_week"] == 2
+    assert rep1["parsed"]["week_inferred"]["reason"] == "week_completed"
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["label"] == "授業"
+
+    # Second tick on W2 must stay at W2 (no double-advance).
+    st.last_week_pick = None
+    rep2 = produce.scout_scene(w_class_v, st, deals=0, guard=guard)
+    assert st.week == 2
+    assert "week_inferred" not in rep2["parsed"]
+
+    # Combined Wave 67H + Wave 67F: W2 completed -> W3 missing week AND missing `Da` stat.
+    st_combo = produce.ProduceState(
+        run_id="wave67h-67f-combo",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        known_plan="センス",
+        week=2,
+        week_completed=2,
+        stamina=20,
+        max_stamina=30,
+        p_points=160,
+        stats={"vo": 315, "da": 195, "vi": 235},
+        growth_reading={
+            "source": "week_schedule",
+            "idol_id": "i_card-hkne-3-000",
+            "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+        },
+        terminal_version=1,
+    )
+    v_w3_no_da = View(
+        [e for e in _wave67h_run26_paused4_view().elements if e.text != "195"],
+        ts=1798531100.0,
+    )
+
+    def fake_activity(state, options, deals):
+        assert state.week == 3
+        chosen = options[0]
+        score = produce_pick.WeekActionScore(chosen, chosen["kind"], None, False, 100.0, "best w3")
+        return (
+            produce_pick.WeekRecommendation(chosen, chosen["kind"], None, 100.0, "best w3", (score,)),
+            {"best_index": 0, "choices": [{"kind": chosen["kind"]}]},
+        )
+
+    monkeypatch.setattr(terminal, "activity", fake_activity)
+
+    # Ticks 1-2 advance week 2 -> 3 on tick 1 and wait for Wave 67F multi-option retry threshold (2).
+    for i in range(2):
+        rep = produce.scout_scene(v_w3_no_da, st_combo, deals=4, guard=guard)
+        assert st_combo.week == 3
+        assert rep["recommendation"] == {"kind": "wait_activity", "reason": "incomplete week_schedule HUD"}
+        if i == 0:
+            assert rep["parsed"]["week_inferred"]["to_week"] == 3
+        else:
+            assert "week_inferred" not in rep["parsed"]
+    rep3 = produce.scout_scene(v_w3_no_da, st_combo, deals=4, guard=guard)
+    assert st_combo.week == 3
+    assert rep3["parsed"]["hud_fallback"] == {
+        "mode": "tracked_stats",
+        "tracked_week": 3,
+        "missing_week": True,
+        "missing_stats": ["da"],
+        "retries": 2,
+    }
+    assert rep3["planned_tap"] is not None
+    assert rep3["planned_tap"]["label"] in ("おでかけ", "活動支給")
+
+
+def test_wave67h_missing_week_advance_negative_fail_closed():
+    """Wave 67H: phase contradiction, schedule contradiction, merged schedule box, uncompleted
+    same-schedule week, or readable `ws.week` must remain strictly fail-closed."""
+    guard = ProduceGuard()
+    base_w3 = _wave67h_run26_paused4_view()
+
+    def _w2_state(*, completed: bool = True, week: int = 2) -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id=f"wave67h-neg-w{week}",
+            idol="氷渡香名江【メタモルフォーゼ】",
+            plan="センス",
+            known_plan="センス",
+            week=week,
+            week_completed=week if completed else None,
+            stamina=20,
+            max_stamina=30,
+            p_points=160,
+            stats={"vo": 315, "da": 195, "vi": 235},
+            growth_reading={
+                "source": "week_schedule",
+                "idol_id": "i_card-hkne-3-000",
+                "growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5},
+            },
+            terminal_version=1,
+        )
+
+    # 1. Phase contradiction (`最終まで 週` when `next_week=3`) -> must NOT advance.
+    v_bad_phase = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "最終まで 週", "secondary")
+            if e.text == "中間まで 週"
+            else e
+            for e in base_w3.elements
+        ],
+        ts=base_w3.ts,
+    )
+    st_phase = _w2_state(completed=True, week=2)
+    rep_phase = produce.scout_scene(v_bad_phase, st_phase, deals=0, guard=guard)
+    assert st_phase.week == 2
+    assert "week_inferred" not in rep_phase["parsed"]
+
+    # 2. Schedule contradiction (W4 lessons visible when `st.week=2`, `next_week=3`) -> must NOT advance.
+    v_w4_lessons = View(
+        [
+            *[e for e in base_w3.elements if e.text not in ("おでかけ", "活動支給")],
+            El("button", (0.12, 0.80, 0.22, 0.06), "Vo.レッスン", "secondary"),
+            El("button", (0.39, 0.80, 0.22, 0.06), "Da.レッスン", "secondary"),
+            El("button", (0.66, 0.80, 0.22, 0.06), "Vi.レッスン", "secondary"),
+        ],
+        ts=base_w3.ts,
+    )
+    st_sched = _w2_state(completed=True, week=2)
+    rep_sched = produce.scout_scene(v_w4_lessons, st_sched, deals=0, guard=guard)
+    assert st_sched.week == 2
+    assert "week_inferred" not in rep_sched["parsed"]
+
+    # 3. `ws.has_merged_option == True` -> must NOT advance and must hold on `wait_schedule_ocr`.
+    v_merged = View(
+        [
+            *[e for e in base_w3.elements if e.text not in ("おでかけ", "活動支給")],
+            El("text", (0.12, 0.82, 0.68, 0.03), "Vo.レッスンDa.レッスンVi.レッスン"),
+        ],
+        ts=base_w3.ts,
+    )
+    st_merged = _w2_state(completed=True, week=2)
+    rep_merged = produce.scout_scene(v_merged, st_merged, deals=0, guard=guard)
+    assert st_merged.week == 2
+    assert rep_merged["recommendation"]["action"] == "wait_schedule_ocr"
+
+    # 4. No prior week action completed when visible options match `st.week` (W1 `授業`) -> stays W1.
+    v_w1_class = View(
+        [
+            *[e for e in base_w3.elements if e.text not in ("おでかけ", "活動支給")],
+            El("text", (0.4574, 0.8271, 0.0852, 0.0312), "授業"),
+        ],
+        ts=base_w3.ts,
+    )
+    st_uncompleted = _w2_state(completed=False, week=1)
+    rep_uncompleted = produce.scout_scene(v_w1_class, st_uncompleted, deals=0, guard=guard)
+    assert st_uncompleted.week == 1
+    assert "week_inferred" not in rep_uncompleted["parsed"]
+
+    # 5. Readable `ws.week` -> trusts OCR `ws.week` directly (clears `week_completed`, no `week_inferred`).
+    v_readable_w3 = View(
+        [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "中間まで 7週", "secondary")
+            if e.text == "中間まで 週"
+            else e
+            for e in base_w3.elements
+        ],
+        ts=base_w3.ts,
+    )
+    st_readable = _w2_state(completed=True, week=2)
+    rep_readable = produce.scout_scene(v_readable_w3, st_readable, deals=4, guard=guard)
+    assert st_readable.week == 3
+    assert st_readable.week_completed is None
+    assert "week_inferred" not in rep_readable["parsed"]
