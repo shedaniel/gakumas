@@ -319,7 +319,7 @@ def _strip_leading_choice_icons(text: str) -> str:
 
 
 def _event_choice_labels_equivalent(a: str, b: str) -> bool:
-    """Return True when two event_choice labels match up to leading icon-glyph or Latin-diacritic OCR jitter."""
+    """Return True when two event_choice labels match up to icon-glyph, diacritic, or 1-char trailing truncation OCR jitter."""
     na, nb = _norm_tap_label(a), _norm_tap_label(b)
     if na == nb:
         return True
@@ -334,9 +334,13 @@ def _event_choice_labels_equivalent(a: str, b: str) -> bool:
         return True
     # Strip leading known icon chars BEFORE `.upper()` so `'ß'` doesn't expand to `'SS'`.
     # General 1-char leading icon-artifact tolerance (e.g. an unseen single PP-OCR
-    # icon glyph prepended to a >=3-char choice label) after stripping known icon chars.
-    # Genuine 1-char semantic swaps (`赤にする` vs `青にする`) and numeric changes
-    # (`1位を目指す` vs `2位を目指す`, `3回挑戦する` vs `挑戦する`) still fail closed.
+    # icon glyph prepended to a >=3-char choice label) and 1-char trailing truncation
+    # tolerance (e.g. orange-highlighted button clipping the last char on a >=4-char
+    # choice label) after stripping known icon chars.
+    # Genuine 1-char semantic swaps (`赤にする` vs `青にする`), numeric changes
+    # (`1位を目指す` vs `2位を目指す`, `3回挑戦する` vs `挑戦する`, `選択肢1` vs `選択肢10`),
+    # and upgrade/tier suffixes (`カード強化` vs `カード強化+` / `プラン選択` vs `プラン選択A`)
+    # still fail closed.
     raw_a = ocr_norm.fold_latin_diacritics(ocr_norm.strip_icon_glyphs(a))
     raw_b = ocr_norm.fold_latin_diacritics(ocr_norm.strip_icon_glyphs(b))
     sa = _norm_tap_label(_strip_leading_choice_icons(raw_a))
@@ -344,10 +348,19 @@ def _event_choice_labels_equivalent(a: str, b: str) -> bool:
     if sa == sb and len(sa) >= 3:
         return True
     short, long_ = (sa, sb) if len(sa) < len(sb) else (sb, sa)
-    if len(long_) - len(short) == 1 and len(short) >= 3 and long_.endswith(short):
-        lead = long_[0]
-        if not lead.isdigit():
-            return True
+    if len(long_) - len(short) == 1:
+        if len(short) >= 3 and long_.endswith(short):
+            lead = long_[0]
+            if not lead.isdigit():
+                return True
+        if len(short) >= 4 and long_.startswith(short):
+            trail = long_[-1]
+            if not (
+                trail.isdigit()
+                or trail in "+-＋−"
+                or (trail.isascii() and trail.isalnum() and not short[-1].isascii())
+            ):
+                return True
     return False
 
 

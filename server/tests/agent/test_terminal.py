@@ -3328,3 +3328,235 @@ def test_event_choices_and_change_pick_adaptive_evpi_refinement():
         )
         assert "adaptive_max_seeds" not in seen_reqs[-1]
 
+
+def test_event_choice_trailing_truncation_equivalence_and_fail_closed():
+    """Live regression (Run #26 W3 おでかけ): 1-char trailing OCR truncation on a highlighted
+    primary choice (`つくねハンバー` <-> `つくねハンバーグ`) must hit cached event keys and
+    pass `terminal.scout()`, while genuine offer/effect/balance changes still fail closed."""
+    import asyncio
+    import time
+    from pathlib import Path
+    import pytest
+    from gk.agent import produce
+    from gk.agent.actions import El, Failed, View
+    from gk.agent.produce_guard import ProduceGuard
+
+    # 1. Symmetric positive cases: 1-char trailing truncation on >=4-char labels (with optional icon prefix).
+    for a, b in (
+        ("つくねハンバー", "つくねハンバーグ"),
+        ("日 つくねハンバー", "つくねハンバーグ"),
+        ("ヨーグルトパフ", "ヨーグルトパフェ"),
+        ("ドリンクバ", "ドリンクバー"),
+    ):
+        assert terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert terminal._event_choice_labels_equivalent(b, a), (b, a)
+
+    # 2. Strictly fail-closed negative cases: multi-char truncation, <4-char stems, digits,
+    #    upgrade/sign/tier suffixes, and semantic swaps.
+    for a, b in (
+        ("つくねハンバ", "つくねハンバーグ"),
+        ("見守る", "見守るな"),
+        ("休む", "休むな"),
+        ("選択肢1", "選択肢10"),
+        ("テスト選択", "テスト選択2"),
+        ("カード強化", "カード強化+"),
+        ("カード強化", "カード強化＋"),
+        ("体力回復", "体力回復-"),
+        ("プラン選択", "プラン選択A"),
+        ("赤にする", "青にする"),
+    ):
+        assert not terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert not terminal._event_choice_labels_equivalent(b, a), (b, a)
+
+    def make_specs(choice1_label: str, *, points1: int = -80) -> list[dict]:
+        return [
+            {
+                "kind": "event",
+                "label": "ヨーグルトパフェ",
+                "stamina_pct": 40.0,
+                "points": -80,
+                "add_random_drink": True,
+                "drink_sr_plus": True,
+                "add_random_card": True,
+                "card_family": "parameter_buff",
+                "event_kind": "activity",
+            },
+            {
+                "kind": "event",
+                "label": choice1_label,
+                "stamina_pct": 40.0,
+                "points": points1,
+                "add_random_drink": True,
+                "drink_sr_plus": True,
+                "add_random_card": True,
+                "card_family": "lesson_buff",
+                "event_kind": "activity",
+            },
+            {
+                "kind": "event",
+                "label": "ドリンクバー",
+                "stamina_pct": 40.0,
+                "add_trouble": "眠気",
+                "add_random_drink": True,
+                "drink_sr_plus": True,
+                "card_change": True,
+                "card_change_family": "parameter_buff",
+                "event_kind": "activity",
+            },
+        ]
+
+    def fake_terminal(master_dir, rules_dir, request, setup, model):
+        req = json.loads(request)
+        scores = [15157.06, 15474.44, 14609.25]
+        ranked = sorted(
+            [
+                {
+                    "index": i,
+                    "mean_grade": scores[i],
+                    "delta_vs_base": scores[i] - scores[0],
+                    "win_rate_vs_base": 0.625 if i == 1 else 0.5,
+                    "paired_se_vs_base": 100.0,
+                }
+                for i in range(len(req["choices"]))
+            ],
+            key=lambda r: -r["mean_grade"],
+        )
+        return {"best_index": ranked[0]["index"], "ranked": ranked}
+
+    async def step(text, kind="info"):
+        pass
+
+    guard = NS(classify=lambda v: NS(dangerous=False))
+
+    def make_state(*, p_points: int = 160):
+        return ProduceState(
+            "w3-outing-trunc",
+            terminal_version=1,
+            week=3,
+            p_points=p_points,
+            stamina=20,
+            max_stamina=30,
+            deck=["笑顔の基本"],
+            growth_reading={"growth_pct": {"vo": 21.1, "da": 17.6, "vi": 33.5}},
+        )
+
+    # 3. Cold-cache Step 12: pre-sim reads `つくねハンバー`, fresh reads `つくねハンバーグ` -> passes.
+    rust_calls = []
+
+    def counting_terminal(*a, **kw):
+        rust_calls.append(a[2])
+        return fake_terminal(*a, **kw)
+
+    async def scout_trunc_to_full(run, view, trial, deals, gd):
+        lbl = "つくねハンバー" if view.kind == "pre" else "つくねハンバーグ"
+        await asyncio.to_thread(terminal.evaluate, trial, make_specs(lbl), deals)
+        return {
+            "screen": "event_choice",
+            "planned_tap": {"label": lbl, "point": [0.50005, 0.62495], "reason": "confirm event choice (2nd tap)"},
+        }
+
+    async def read_fresh(want, what):
+        v = NS(ts=time.time() + 1.0, kind="fresh")
+        assert want(v)
+        return v
+
+    def _wrap_rust(produce_terminal_fn):
+        real_mod = terminal._rust.load()
+        wrapper = NS(**{k: getattr(real_mod, k) for k in dir(real_mod) if not k.startswith("__")})
+        wrapper.produce_terminal = produce_terminal_fn
+        return wrapper
+
+    run_cold = NS(scene=read_fresh, step=step)
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=_wrap_rust(counting_terminal)),
+        patch.object(produce, "_scout_live_scene", scout_trunc_to_full),
+    ):
+        out_v, rep = asyncio.run(terminal.scout(run_cold, NS(ts=1.0, kind="pre"), make_state(), 16, guard))
+    assert out_v.kind == "fresh"
+    assert rep["screen"] == "event_choice"
+    assert rep["planned_tap"]["label"] == "つくねハンバーグ"
+    assert len(rust_calls) == 1
+
+    # 4. Warm-cache Step 11 -> Step 12: pre-cached `つくねハンバーグ` key hits immediately on `つくねハンバー`.
+    async def fail_if_scene_called(want, what):
+        raise AssertionError("Expected cache hit via _find_equivalent_event_key")
+
+    run_warm = NS(scene=fail_if_scene_called, step=step, campaign_estimates=dict(run_cold.campaign_estimates))
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=_wrap_rust(counting_terminal)),
+        patch.object(produce, "_scout_live_scene", scout_trunc_to_full),
+    ):
+        out_v2, rep2 = asyncio.run(terminal.scout(run_warm, NS(ts=1.0, kind="pre"), make_state(), 16, guard))
+    assert out_v2.kind == "pre"
+    assert rep2["planned_tap"]["label"] == "つくねハンバー"
+    assert len(rust_calls) == 1  # zero extra Rust calls!
+
+    # 5. Negative fail-closed: genuinely different offer label or changed P-point balance STILL raises.
+    for mutated_specs, mutated_points, mutated_tap in (
+        (make_specs("別のメニューです"), 160, "別のメニューです"),
+        (make_specs("つくねハンバーグ", points1=-50), 160, "つくねハンバーグ"),
+        (make_specs("つくねハンバーグ"), 80, "つくねハンバーグ"),
+    ):
+        st_fail = make_state(p_points=160)
+        st_mut = make_state(p_points=mutated_points)
+        pre_cache = {}
+        with (
+            patch.object(terminal, "setup_for", return_value={}),
+            patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+            patch.object(terminal._rust, "load", return_value=_wrap_rust(fake_terminal)),
+        ):
+            _, _, mut_key = terminal.comparison_inputs(st_mut, mutated_specs, 16)
+            pre_cache[mut_key] = fake_terminal("", "", json.dumps({"choices": mutated_specs}), {}, None)
+
+            async def scout_mutated(run, view, trial, deals, gd):
+                if view.kind == "pre":
+                    await asyncio.to_thread(terminal.evaluate, trial, make_specs("つくねハンバー"), deals)
+                    return {"screen": "event_choice", "planned_tap": {"label": "つくねハンバー", "point": [0.50005, 0.62495]}}
+                trial.p_points = mutated_points
+                await asyncio.to_thread(terminal.evaluate, trial, mutated_specs, deals)
+                return {"screen": "event_choice", "planned_tap": {"label": mutated_tap, "point": [0.50005, 0.62495]}}
+
+            run_fail = NS(scene=read_fresh, step=step, campaign_estimates=pre_cache)
+            with patch.object(produce, "_scout_live_scene", scout_mutated):
+                with pytest.raises(Failed, match="campaign offer changed during calculation"):
+                    asyncio.run(terminal.scout(run_fail, NS(ts=1.0, kind="pre"), st_fail, 16, guard))
+
+    # 6. Inline + saved `/tmp/run26_meta_paused6_scene.json` fixture: highlighted `つくねハンバーグ`
+    #    with `国トラプル追加` on `ドリンクバー` parses cleanly and passes `ProduceGuard.check_tap == "allow"`.
+    paused6_path = Path("/tmp/run26_meta_paused6_scene.json")
+    if paused6_path.exists():
+        raw_p6 = json.loads(paused6_path.read_text())["payload"]["elements"]
+    else:
+        raw_p6 = [
+            {"kind": "button", "box": [0.0444, 0.0292, 0.2222, 0.0917], "text": "おでかけ", "state": "secondary", "score": 0.96},
+            {"kind": "button", "box": [0.1778, 0.374, 0.7444, 0.125], "text": "最大体力の40%分回復 Pドリンク（SR以上）を選択して獲得 集中関係のスキルカードを選択して獲得", "state": "secondary", "score": 0.96},
+            {"kind": "button", "box": [0.0741, 0.5167, 0.8519, 0.0583], "text": "ヨーグルトパフェ", "state": "secondary", "score": 1.0},
+            {"kind": "button", "box": [0.0556, 0.5958, 0.8889, 0.0583], "text": "つくねハンバーグ", "state": "primary", "score": 1.0},
+            {"kind": "button", "box": [0.0741, 0.675, 0.8519, 0.0583], "text": "ドリンクバー", "state": "secondary", "score": 1.0},
+            {"kind": "text", "box": [0.6889, 0.6583, 0.2315, 0.0302], "text": "国トラプル追加", "score": 0.81},
+        ]
+    vp6 = View(
+        [
+            El(
+                kind=e.get("kind", ""),
+                text=e.get("text", ""),
+                box=tuple(e.get("box", (0, 0, 0, 0))),
+                state=e.get("state", ""),
+                badge=bool(e.get("badge", False)),
+                score=float(e.get("score", 0.0)),
+            )
+            for e in raw_p6
+        ],
+        130.0,
+    )
+    real_guard = ProduceGuard()
+    ev_p6 = produce.parse_event_screen(vp6)
+    assert [c.text for c in ev_p6.choices] == ["ヨーグルトパフェ", "つくねハンバーグ", "ドリンクバー"]
+    assert ev_p6.selected_choice is not None and ev_p6.selected_choice.text == "つくねハンバーグ"
+    chk = real_guard.check_tap(vp6, ev_p6.selected_choice.text, list(ev_p6.selected_choice.centre))
+    assert chk["decision"] == "allow"
+
