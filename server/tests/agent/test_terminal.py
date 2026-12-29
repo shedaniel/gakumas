@@ -3560,3 +3560,187 @@ def test_event_choice_trailing_truncation_equivalence_and_fail_closed():
     chk = real_guard.check_tap(vp6, ev_p6.selected_choice.text, list(ev_p6.selected_choice.centre))
     assert chk["decision"] == "allow"
 
+
+def test_reconcile_offered_unique_cards_positive_and_fail_closed_guards():
+    """Wave 67K: multi-tile `card_pick` reconciles phantom uncustomized non-Legend `unique`
+    cards from `state.deck`, while preserving all fail-closed guards."""
+    card_db = {
+        "鳴り止まない拍手": {"flags": ["once", "unique"], "rarity": "Ssr"},
+        "鳴り止まない拍手+": {"flags": ["once", "unique"], "rarity": "Ssr"},
+        "軌道修正": {"flags": ["once"], "rarity": "R"},
+        "情熱ターン+": {"flags": [], "rarity": "Sr"},
+        "天下無双": {"flags": ["unique"], "rarity": "Legend"},
+    }
+
+    # 1. Positive: multi-tile offer drops phantom uncustomized unique card.
+    st = ProduceState("w67k-pos", deck=["パフォーマンスの基本", "鳴り止まない拍手", "情熱ターン+"])
+    removed = terminal.reconcile_offered_unique_cards(
+        st, ["鳴り止まない拍手+", "軌道修正", "情熱ターン+"], card_db=card_db,
+    )
+    assert removed == ["鳴り止まない拍手"]
+    assert st.deck == ["パフォーマンスの基本", "情熱ターン+"]
+
+    # 2. Fail-closed: single-tile reveal overlay must NEVER prune a real just-acquired card.
+    st_single = ProduceState("w67k-single", deck=["パフォーマンスの基本", "鳴り止まない拍手"])
+    assert terminal.reconcile_offered_unique_cards(st_single, ["鳴り止まない拍手+"], card_db=card_db) == []
+    assert "鳴り止まない拍手" in st_single.deck
+
+    # 3. Fail-closed: duplicate-base tiles (1 distinct base) must NOT prune.
+    st_dup = ProduceState("w67k-dup", deck=["パフォーマンスの基本", "鳴り止まない拍手"])
+    assert terminal.reconcile_offered_unique_cards(
+        st_dup, ["鳴り止まない拍手", "鳴り止まない拍手+"], card_db=card_db,
+    ) == []
+    assert "鳴り止まない拍手" in st_dup.deck
+
+    # 4. Fail-closed: Legend cards are NEVER pruned (preserves max_legend_card_count guard).
+    st_leg = ProduceState("w67k-leg", deck=["パフォーマンスの基本", "天下無双"])
+    assert terminal.reconcile_offered_unique_cards(
+        st_leg, ["天下無双", "軌道修正"], card_db=card_db,
+    ) == []
+    assert "天下無双" in st_leg.deck
+
+    # 5. Fail-closed: verified 特別指導 customized cards are NEVER pruned.
+    for attr in ("custom_cards", "custom_card_slots", "custom_receipts"):
+        st_cust = ProduceState("w67k-cust", deck=["パフォーマンスの基本", "鳴り止まない拍手+"])
+        setattr(st_cust, attr, {"鳴り止まない拍手+": {"pick_counts": [1]}})
+        assert terminal.reconcile_offered_unique_cards(
+            st_cust, ["鳴り止まない拍手+", "軌道修正"], card_db=card_db,
+        ) == []
+        assert "鳴り止まない拍手+" in st_cust.deck
+
+    # 6. Fail-closed: non-unique cards, unknown names, and 1-card deck are never pruned.
+    st_non_u = ProduceState("w67k-nonu", deck=["パフォーマンスの基本", "情熱ターン+"])
+    assert terminal.reconcile_offered_unique_cards(
+        st_non_u, ["情熱ターン+", "未知カード"], card_db=card_db,
+    ) == []
+    assert st_non_u.deck == ["パフォーマンスの基本", "情熱ターン+"]
+
+    st_only = ProduceState("w67k-only", deck=["鳴り止まない拍手"])
+    assert terminal.reconcile_offered_unique_cards(
+        st_only, ["鳴り止まない拍手+", "軌道修正"], card_db=card_db,
+    ) == []
+    assert st_only.deck == ["鳴り止まない拍手"]
+
+
+def test_wave67k_w15_card_pick_reconciles_phantom_unique_and_plans_legal_tap():
+    """Wave 67K regression (Run #26 W15 `card_pick`, `鳴り止まない拍手+` vs phantom `鳴り止まない拍手`):
+    `scout_scene` reconciles the phantom unique card before `terminal.rewards`, plans a legal tap
+    passing `ProduceGuard.check_tap == 'allow'`, while `terminal.shop` keeps skipping held uniques."""
+    from pathlib import Path
+    from gk.agent import produce
+    from gk.agent.produce import ProduceGuard
+
+    paused8_path = Path("/tmp/run26_meta_paused8_scene.json")
+    if paused8_path.exists():
+        scene = json.loads(paused8_path.read_text())["payload"]
+    else:
+        scene = {
+            "ms": 345,
+            "size": [540, 960],
+            "elements": [
+                {"kind": "button", "box": [0.0444, 0.0292, 0.2222, 0.0917], "text": "授業", "score": 1.0, "state": "secondary"},
+                {"kind": "button", "box": [0.7333, 0.0292, 0.2222, 0.0917], "text": "審查基准 950", "score": 0.899, "state": "secondary"},
+                {"kind": "button", "box": [0.3222, 0.825, 0.3556, 0.0615], "text": "受け取る", "score": 1.0, "state": "dim"},
+                {"kind": "text", "box": [0.4519, 0.051, 0.1481, 0.0281], "text": "22/30", "score": 0.996},
+                {"kind": "text", "box": [0.5056, 0.0802, 0.1074, 0.0365], "text": "145", "score": 0.999},
+                {"kind": "text", "box": [0.1759, 0.4781, 0.6278, 0.025], "text": "受け取るスキルカードを選んでください。", "score": 1.0},
+                {"kind": "badge", "box": [0.3556, 0.6802, 0.0204, 0.0115], "score": 1.0},
+                {"kind": "badge", "box": [0.7407, 0.6802, 0.0204, 0.0115], "score": 1.0},
+                {"kind": "tile", "box": [0.4111, 0.6406, 0.1778, 0.1], "detected": 0.987, "class": "card", "text": "軌道修正", "score": 0.783},
+                {"kind": "tile", "box": [0.2185, 0.6406, 0.1778, 0.1], "detected": 0.986, "class": "card", "text": "鳴り止まない拍手", "score": 0.846},
+                {"kind": "tile", "box": [0.6037, 0.6406, 0.1778, 0.1], "detected": 0.985, "class": "card", "text": "情熱ターン", "score": 0.724},
+            ],
+            "ts": 1798536435.7,
+        }
+
+    st = ProduceState(
+        run_id="w67k-replay",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        week=15,
+        stamina=22,
+        max_stamina=30,
+        p_points=145,
+        deck=["パフォーマンスの基本", "鳴り止まない拍手", "エキサイト+"],
+        terminal_version=1,
+    )
+    seen_requests: list[dict] = []
+
+    def fake_terminal(_master, _rules, req_json, _setup_json, _model):
+        req = json.loads(req_json)
+        seen_requests.append(req)
+        assert "鳴り止まない拍手" not in req["deck"]
+        return {
+            "best_index": 0,
+            "ranked": [
+                {"index": i, "mean_grade": 18070.0 - i * 160.0, "delta_vs_base": -i * 160.0,
+                 "paired_se_vs_base": 0.0 if i == 0 else 120.0, "win_rate_vs_base": 0.5}
+                for i in range(len(req["choices"]))
+            ],
+        }
+
+    guard = ProduceGuard()
+    real_ext = terminal._rust.load()
+
+    class _ProxyExt:
+        def __init__(self, fn):
+            self._fn = fn
+
+        def produce_terminal(self, *args, **kwargs):
+            return self._fn(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(real_ext, name)
+
+    with patch.object(terminal, "setup_for", return_value={}), patch.object(
+            terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
+            terminal._rust, "load", return_value=_ProxyExt(fake_terminal)):
+        rep = produce.scout_scene(scene, st, deals=16, guard=guard)
+
+    assert rep["screen"] == "card_pick"
+    assert rep["parsed"].get("reconciled_unique_cards") == ["鳴り止まない拍手"]
+    assert "鳴り止まない拍手" not in st.deck
+    assert len(seen_requests) == 1
+    assert any(c.get("name") == "鳴り止まない拍手+" for c in seen_requests[0]["choices"])
+    assert rep["recommendation"]["action"] == "select_card"
+    assert rep["recommendation"]["pick"] == "鳴り止まない拍手+"
+    tap = rep["planned_tap"]
+    assert tap is not None
+    chk = guard.check_tap(produce._as_view(scene), tap["label"], tap["point"])
+    assert chk["decision"] == "allow"
+
+    # terminal.shop still skips already-held unique cards without dropping them from state.deck.
+    st_shop = ProduceState(
+        run_id="w67k-shop",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        plan="センス",
+        week=15,
+        p_points=250,
+        deck=["パフォーマンスの基本", "鳴り止まない拍手"],
+        terminal_version=1,
+    )
+    cs = NS(upgrade_el=None, delete_el=None, delete_cost=None, upgrade_cost=None)
+    shop_cards = [
+        NS(name="鳴り止まない拍手+", price=100, el=NS(state="", kind="tile", text="鳴り止まない拍手", centre=(0.25, 0.3))),
+        NS(name="情熱ターン", price=80, el=NS(state="", kind="tile", text="情熱ターン", centre=(0.55, 0.3))),
+    ]
+    shop_choices: list[list[dict]] = []
+
+    def fake_shop_terminal(_m, _r, req_json, _s, _mod):
+        req = json.loads(req_json)
+        shop_choices.append(req["choices"])
+        return {
+            "best_index": 0,
+            "ranked": [
+                {"index": i, "mean_grade": 17000.0, "delta_vs_base": 0.0, "paired_se_vs_base": 0.0, "win_rate_vs_base": 0.5}
+                for i in range(len(req["choices"]))
+            ],
+        }
+
+    with patch.object(terminal, "setup_for", return_value={}), patch.object(
+            terminal._rust, "resolve_policy_model", return_value=object()), patch.object(
+            terminal._rust, "load", return_value=_ProxyExt(fake_shop_terminal)):
+        terminal.shop(st_shop, cs, shop_cards, [], 16, list)
+    assert "鳴り止まない拍手" in st_shop.deck
+    assert [c.get("name") for c in shop_choices[0] if c.get("kind") == "card"] == ["情熱ターン"]
+

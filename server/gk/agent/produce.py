@@ -11584,8 +11584,10 @@ def scout_scene(
             }
             return result
         if cand_names:
+            from gk.agent import terminal
+            if reconciled := terminal.reconcile_offered_unique_cards(st, cand_names):
+                result["parsed"]["reconciled_unique_cards"] = reconciled
             if st.terminal_version:
-                from gk.agent import terminal
                 left = offer_rerolls_left(st, cp) if offer_reroll_enabled() else 0
                 redraw = left > 0 and st.offer_rerolls_page < 1 and card_reroll_allowed(v)[0]
                 try:

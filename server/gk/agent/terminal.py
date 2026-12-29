@@ -666,9 +666,72 @@ def prune_exam_excluded_basics(state, card_db=None, item_db=None) -> bool:
     return _r_plus_card_count(getattr(state, "deck", ()), card_db) >= min(thresholds)
 
 
+def _card_info(name: str, card_db: dict | None = None) -> dict:
+    db = rulelang.card_db() if card_db is None else card_db
+    base = name.removesuffix("+")
+    return db.get(name) or db.get(base) or {}
+
+
+def _is_unique_card(name: str, card_db: dict | None = None) -> bool:
+    return "unique" in (_card_info(name, card_db).get("flags") or ())
+
+
+def reconcile_offered_unique_cards(
+    state,
+    offered_names: list[str],
+    *,
+    card_db: dict | None = None,
+) -> list[str]:
+    """Drop stale/phantom non-customized `重複不可` (`unique`) copies from `state.deck`
+    when a multi-tile live `card_pick` visibly offers that unique card.
+
+    In Gakuen Idolmaster, `重複不可` cards already held in the real deck are excluded
+    from `card_pick` offers. Seeing a non-Legend `unique` card on a multi-offer picker
+    (`>= 2` distinct base cards) proves any matching uncustomized copy in `state.deck`
+    is a phantom tracked copy (e.g. from an earlier `confirm_card` OCR mismatch).
+    """
+    distinct_bases = {name.removesuffix("+") for name in offered_names if name}
+    if len(distinct_bases) < 2 or not getattr(state, "deck", None):
+        return []
+    db = rulelang.card_db() if card_db is None else card_db
+    offered_unique_bases: set[str] = set()
+    for name in offered_names:
+        info = _card_info(name, db)
+        if (
+            "unique" in (info.get("flags") or ())
+            and str(info.get("rarity") or "").lower() != "legend"
+        ):
+            offered_unique_bases.add(name.removesuffix("+"))
+    if not offered_unique_bases:
+        return []
+    protected = (
+        set(getattr(state, "custom_cards", None) or ())
+        | set(getattr(state, "custom_card_slots", None) or ())
+        | set(getattr(state, "custom_receipts", None) or ())
+    )
+    removed: list[str] = []
+    new_deck: list[str] = []
+    for card in state.deck:
+        base = card.removesuffix("+")
+        if (
+            base in offered_unique_bases
+            and card not in protected
+            and base not in protected
+            and f"{base}+" not in protected
+        ):
+            removed.append(card)
+        else:
+            new_deck.append(card)
+    if removed and new_deck:
+        state.deck = new_deck
+        return removed
+    return []
+
+
 def shop(state, cs, cards, drinks, deals, slot_key):
     options = [{"kind": "exit"}]
     choices = [{"kind": "save"}]
+    card_db = rulelang.card_db()
     for kind, offers in (("card", cards), ("drink", drinks)):
         for offer in offers:
             if offer.el.state in ("disabled", "dim") or offer.el.kind != "tile":
@@ -679,10 +742,9 @@ def shop(state, cs, cards, drinks, deals, slot_key):
                 continue
             if resolve.rules_canonical(kind, offer.el.text) not in (offer.name, offer.name.removesuffix("+")):
                 raise ValueError("unverified shop offer")
-            if kind == "card":
+            if kind == "card" and _is_unique_card(offer.name, card_db):
                 base = offer.name.removesuffix("+")
-                card_info = rulelang.card_db().get(offer.name) or rulelang.card_db().get(base) or {}
-                if "unique" in (card_info.get("flags") or ()) and (base in state.deck or base + "+" in state.deck):
+                if base in state.deck or base + "+" in state.deck:
                     continue
             choice = dict(kind=kind, name=offer.name, price=offer.price)
             option = dict(kind="buy_"+kind, target=offer.name, price=offer.price, label=offer.el.text,
@@ -692,7 +754,6 @@ def shop(state, cs, cards, drinks, deals, slot_key):
             choices.append(choice)
             options.append(option)
     skip_targets = getattr(state, "consult_skip_targets", None) or {}
-    card_db = rulelang.card_db()
     prune_basics = prune_exam_excluded_basics(state, card_db=card_db)
     for kind, control, price in (("upgrade", cs.upgrade_el, cs.upgrade_cost),
                                  ("delete", cs.delete_el, cs.delete_cost)):
