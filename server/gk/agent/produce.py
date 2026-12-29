@@ -16024,6 +16024,7 @@ LANDSCAPE_MV_REVEAL_MAX_TAPS = 2
 LANDSCAPE_MV_REVEAL_MIN_FRAME_GAP = 3
 LANDSCAPE_MV_REVEAL_MIN_ELAPSED_S = 5.0
 LANDSCAPE_MV_SKIP_MAX_TAPS = 4
+LANDSCAPE_MV_START_MAX_TAPS = 4
 UNKNOWN_HUD_MAX_RETRIES = 10
 IN_PRODUCE_TRANSITION_MAX_RETRIES = 54  # 10.8s sleep-only (~30s wall-clock budget for multi-stat + rank-up animations)
 ANIMATION_SKIP_MAX_STREAK = 6
@@ -16597,6 +16598,82 @@ def _is_landscape_mv_scene(v: View, r: Any = None, *, danger: Any = None) -> boo
     return True
 
 
+def _has_cleared_final_exam(state: ProduceState) -> bool:
+    """Return True when `state` has already cleared the W18 Final Exam and is not in a pending
+    final-retry flow."""
+    if state.week < state.total_weeks or state.retry_context or state.retry_entry:
+        return False
+    if state.post_produce:
+        return True
+    return any(
+        row.get("screen") == "exam_ranking"
+        and row.get("week") == state.total_weeks
+        and (row.get("recommendation") or {}).get("action") != "stop_final_retry"
+        and not ((row.get("recommendation") or {}).get("failed") or (row.get("parsed") or {}).get("failed"))
+        and not ((((row.get("final_retry") or {}).get("observed") or {}).get("rank") or 0) > 3)
+        for row in (*state.prior_history, *state.history)
+    )
+
+
+def _has_landscape_mv_forbidden_cue(text: str) -> bool:
+    """Return True when `text` contains a forbidden billing/retire/AP cue."""
+    upper = text.upper()
+    for cue in _LANDSCAPE_MV_FORBIDDEN_CUES:
+        if cue.isascii() and cue.isalpha():
+            if re.search(rf"(?<![A-Z]){re.escape(cue)}(?![A-Z])", upper):
+                return True
+        elif cue in text or cue in upper:
+            return True
+    return False
+
+
+def _landscape_mv_tap_to_start_el(
+    v: View,
+    r: Any = None,
+    *,
+    danger: DangerReport | None = None,
+) -> El | None:
+    """Return the OCR-anchored `TAP TO START` element on a post-final landscape Live MV title
+    card (e.g. `960x540` song credits + `TAP TO START`), or `None` otherwise. Strictly
+    fail-closed on portrait frames, dialogs, danger/caution cues, loading, or forbidden cues."""
+    checked_danger = danger if danger is not None else classify_danger(v)
+    if checked_danger.dangerous or checked_danger.matches:
+        return None
+    if not _is_landscape_mv_scene(v, r, danger=checked_danger):
+        return None
+    if _has_loading_text(v):
+        return None
+    all_text = " ".join(_clean(e.text) for e in v.elements if e.text)
+    if _has_landscape_mv_forbidden_cue(all_text):
+        return None
+    return _find_tap_to_start_el(v)
+
+
+def _is_post_final_landscape_mv_opening(
+    v: View,
+    r: Any,
+    state: ProduceState,
+    *,
+    guard: ProduceGuard,
+) -> bool:
+    """Return True when `resume_campaign` may safely adopt a post-W18 landscape Live MV opening
+    screen (`TAP TO START` title card, playing landscape MV, or revealed skip control)."""
+    if not _has_cleared_final_exam(state):
+        return False
+    danger = guard.classify(v)
+    if danger.dangerous or danger.matches:
+        return False
+    if v.dialog is not None:
+        return False
+    if not _is_landscape_mv_scene(v, r, danger=danger):
+        return False
+    return (
+        _landscape_mv_tap_to_start_el(v, r, danger=danger) is not None
+        or _is_landscape_mv_reveal_candidate(v, r, danger=danger)
+        or _landscape_mv_skip_control(v, r, danger=danger) is not None
+    )
+
+
 def _is_landscape_mv_reveal_candidate(v: View, r: Any = None, *, danger: DangerReport | None = None) -> bool:
     """Return True when a post-final landscape MV frame is safe for a bounded center reveal tap:
     landscape (`w > h`), no dialog, no danger/caution, no loading/interrupt, zero interactive
@@ -16642,8 +16719,7 @@ def _landscape_mv_skip_control(
 
     if v.dialog is not None:
         all_text = " ".join(_clean(e.text) for e in v.elements if e.text)
-        all_upper = all_text.upper()
-        if any(cue in all_text or cue in all_upper for cue in _LANDSCAPE_MV_FORBIDDEN_CUES):
+        if _has_landscape_mv_forbidden_cue(all_text):
             return None
         if not any(prompt in all_text for prompt in _LANDSCAPE_MV_SKIP_CONFIRM_PROMPTS):
             return None
@@ -19724,6 +19800,9 @@ async def produce_play(r: Run) -> str:
                         state.consult_pending_confirm = None
                         state.consult_upgrade_request = None
                         first_view, opening = later, "recovered_shop"
+                    elif _is_post_final_landscape_mv_opening(first_view, r, state, guard=guard):
+                        state.post_produce = True
+                        opening = "verified_post_final_mv"
                     else:
                         def _matched_receipt(view: View) -> bool:
                             return bool(
@@ -19876,6 +19955,7 @@ async def produce_play(r: Run) -> str:
                 "recovered_shop",
                 "recovered_setup",
                 "verified_receipt",
+                "verified_post_final_mv",
                 "verified_battle_entry",
                 "verified_full_hp_modal",
                 "verified_legend_confirm_modal",
@@ -19948,23 +20028,12 @@ async def produce_play(r: Run) -> str:
     comm_retry_streak = 0
     title_recovery_streak = 0
     pending_view: View | None = None
-    post_final_mv_budget = bool(
-        state.week >= state.total_weeks
-        and not state.retry_context
-        and not state.retry_entry
-        and any(
-            row.get("screen") == "exam_ranking"
-            and row.get("week") == state.total_weeks
-            and (row.get("recommendation") or {}).get("action") != "stop_final_retry"
-            and not ((row.get("recommendation") or {}).get("failed") or (row.get("parsed") or {}).get("failed"))
-            and not ((((row.get("final_retry") or {}).get("observed") or {}).get("rank") or 0) > 3)
-            for row in state.prior_history
-        )
-    )
+    post_final_mv_budget = _has_cleared_final_exam(state)
     mv_reveal_taps = 0
     last_mv_reveal_frame = -LANDSCAPE_MV_REVEAL_MIN_FRAME_GAP
     last_mv_reveal_ts: float | None = None
     mv_skip_taps = 0
+    mv_start_taps = 0
     seen_result = False
     steps_taken = 0
 
@@ -20125,6 +20194,73 @@ async def produce_play(r: Run) -> str:
                 state.guard_audit = list(guard.audit_log)
                 save_run(data_dir, state, event)
                 await r.step(f"step {step_idx}: {mv_action} ({mv_el.text})")
+                await _emit_produce_live(
+                    r,
+                    state,
+                    active=True,
+                    screen=screen,
+                    step=step_idx,
+                    recommendation=event["recommendation"],
+                    planned_tap=event["planned_tap"],
+                )
+                _apply_post_tap_settle(r, SETTLE_MODERATE_S)
+                await nap(r, SETTLE_MODERATE_S)
+                continue
+            mv_start_el = (
+                _landscape_mv_tap_to_start_el(v, r, danger=danger)
+                if (
+                    post_final_mv_active
+                    and mv_start_taps < LANDSCAPE_MV_START_MAX_TAPS
+                    and screen == "unknown"
+                )
+                else None
+            )
+            if mv_start_el is not None:
+                mv_start_label = mv_start_el.text.strip() or "TAP TO START"
+                mv_start_reason = "start victory live MV (TAP TO START)"
+                steps_taken += 1
+                await guarded_tap(
+                    r,
+                    guard,
+                    v,
+                    mv_start_el,
+                    mv_start_reason,
+                    state=state,
+                    data_dir=data_dir,
+                )
+                mv_start_taps += 1
+                state.post_produce = True
+                post_final_mv_budget = True
+                unknown_streak = 0
+                unknown_streak_start_ts = None
+                loading_streak = 0
+                no_tap_streak = 0
+                settling_streak = 0
+                event = {
+                    "ts": time.time(),
+                    "step": step_idx,
+                    "screen": screen,
+                    "week": state.week,
+                    "stamina": state.stamina,
+                    "max_stamina": state.max_stamina,
+                    "p_points": state.p_points,
+                    "stats": dict(state.stats),
+                    "dry_run": dry_run,
+                    "recommendation": {
+                        "action": "start_victory_live",
+                        "cues": ["victory_live_start", "landscape_mv"],
+                        "reason": mv_start_reason,
+                    },
+                    "planned_tap": {
+                        "label": mv_start_label,
+                        "point": list(mv_start_el.centre),
+                        "reason": mv_start_reason,
+                    },
+                }
+                state.history.append(event)
+                state.guard_audit = list(guard.audit_log)
+                save_run(data_dir, state, event)
+                await r.step(f"step {step_idx}: start_victory_live ({mv_start_label})")
                 await _emit_produce_live(
                     r,
                     state,
@@ -20633,6 +20769,7 @@ async def produce_play(r: Run) -> str:
                         last_mv_reveal_frame = -LANDSCAPE_MV_REVEAL_MIN_FRAME_GAP
                         last_mv_reveal_ts = None
                         mv_skip_taps = 0
+                        mv_start_taps = 0
                         state.retry_context = None
                         reference = getattr(state, "_retry_roster", None)
                         if reference and reference[:2] == (state.campaign_origin, state.idol):

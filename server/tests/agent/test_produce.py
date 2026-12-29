@@ -25307,3 +25307,263 @@ def test_wave70k_fragmented_download_progress_loading(tmp_path: Path, monkeypatc
         assert produce._is_fragmented_download_progress(paused11_view) is False
         assert produce._is_loading_or_transition_scene(paused11_view) is False
         assert produce._is_landscape_mv_scene(paused11_view) is True
+
+
+def _wave70l_landscape_tap_to_start_view(ts: float) -> View:
+    return View(
+        [
+            _el("text", "メタモルフォーゼ", 0.3823, 0.2333, 0.2229, 0.0648),
+            _el("text", "氷渡香名江", 0.3833, 0.3241, 0.1167, 0.05),
+            _el("text", "作詞：竹内アナ", 0.3844, 0.3963, 0.1302, 0.0426),
+            _el("text", "作曲：竹内ナ", 0.3833, 0.4278, 0.1302, 0.0444),
+            _el("text", "編曲：名村武", 0.3833, 0.463, 0.1021, 0.0426),
+            _el("text", "TAP TO START", 0.4281, 0.8889, 0.1448, 0.0426),
+        ],
+        ts=ts,
+        size=(960, 540),
+    )
+
+
+def _make_wave70l_cleared_w18_setup(
+    tmp_path: Path,
+    name: str,
+    *,
+    week: int = 18,
+    cleared: bool = True,
+    failed: bool = False,
+    rank: int = 1,
+    post_produce: bool = False,
+) -> tuple[Path, produce.ProduceState]:
+    d = tmp_path / name
+    history: list[dict[str, object]] = [{"week": week, "screen": "lesson_or_exam" if week == 18 else "week_schedule"}]
+    if cleared:
+        history.append(
+            {
+                "week": week,
+                "screen": "exam_ranking",
+                "recommendation": {"action": "keep_final", "failed": failed},
+                "final_retry": {"observed": {"rank": rank, "score": 439863}},
+            }
+        )
+    prior = produce.ProduceState(
+        run_id=f"prior-{name}",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        dry_run=False,
+        campaign_origin=f"prior-{name}",
+        week=week,
+        total_weeks=18,
+        midterm_week=10,
+        week_completed=week if week == 18 else None,
+        post_produce=post_produce,
+        stamina=16,
+        max_stamina=30,
+        history=history,
+    )
+    produce.save_run(d, prior)
+    return d, prior
+
+
+def test_wave70l_resume_campaign_adopts_post_final_landscape_mv_and_taps_start(tmp_path: Path, monkeypatch):
+    """Wave 70L: `resume_campaign` safely adopts a post-W18 landscape Live MV (`TAP TO START`
+    title card or playing landscape MV) when W18 Final Exam is already cleared, taps OCR-anchored
+    `TAP TO START` with `ProduceGuard.check_tap == 'allow'`, and arms Wave 67T MV reveal & skip."""
+    async def fake_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "SETTLE_MODERATE_S", 0.0)
+
+    # 1. Landscape `TAP TO START` title card -> tap `TAP TO START` -> Wave 67T reveal/skip -> complete.
+    d1, prior1 = _make_wave70l_cleared_w18_setup(tmp_path, "tap_to_start")
+    v_start = _wave70l_landscape_tap_to_start_view(1000.0)
+    tap_el = produce._find_tap_to_start_el(v_start)
+    assert tap_el is not None
+    assert produce.ProduceGuard().check_tap(v_start, "TAP TO START", "start victory live MV (TAP TO START)")["decision"] == "allow"
+    skip_btn = _el("button", "スキップ", 0.82, 0.05, 0.14, 0.08, state="primary")
+    confirm_btn = _el("button", "スキップ", 0.55, 0.62, 0.20, 0.09, state="primary")
+    run1 = FakeProduceRun(
+        [
+            v_start,
+            View([], ts=1001.0, size=(960, 540)),
+            View([skip_btn], ts=1002.0, size=(960, 540)),
+            View(
+                [
+                    _el("dialog", "ライブをスキップ", 0.20, 0.25, 0.60, 0.50),
+                    _el("text", "ライブをスキップしますか？", 0.25, 0.40, 0.50, 0.08),
+                    _el("button", "キャンセル", 0.25, 0.62, 0.20, 0.09, state="secondary"),
+                    confirm_btn,
+                ],
+                ts=1003.0,
+                size=(960, 540),
+            ),
+            *_wave67t_result_views(1004.0),
+        ],
+        args={"dry_run": "0", "idol": prior1.idol, "resume_campaign": prior1.run_id, "max_steps": "12"},
+        data_dir=d1,
+    )
+    out1 = asyncio.run(produce.produce_play(run1))
+    assert "produce complete: rank SS, score 18,200" in out1
+    assert [lbl for lbl, _, _ in run1.taps] == ["TAP TO START", "MV画面", "スキップ", "スキップ", "TAPで次へ", "完了"]
+    assert run1.taps[0][2] == pytest.approx(tap_el.centre)
+
+    # 2. Already-playing landscape MV (empty OCR) -> adopts & arms Wave 67T reveal/skip.
+    d2, prior2 = _make_wave70l_cleared_w18_setup(tmp_path, "playing_mv")
+    run2 = FakeProduceRun(
+        [
+            View([], ts=2000.0, size=(960, 540)),
+            View([skip_btn], ts=2001.0, size=(960, 540)),
+            *_wave67t_result_views(2002.0),
+        ],
+        args={"dry_run": "0", "idol": prior2.idol, "resume_campaign": prior2.run_id, "max_steps": "10"},
+        data_dir=d2,
+    )
+    out2 = asyncio.run(produce.produce_play(run2))
+    assert "produce complete: rank SS, score 18,200" in out2
+    assert [lbl for lbl, _, _ in run2.taps] == ["MV画面", "スキップ", "TAPで次へ", "完了"]
+
+    # 3. `dry_run=1` verifies post-final landscape MV checkpoint without tapping.
+    d3, prior3 = _make_wave70l_cleared_w18_setup(tmp_path, "dry_run_mv")
+    run3 = FakeProduceRun(
+        [_wave70l_landscape_tap_to_start_view(3000.0)],
+        args={"dry_run": "1", "idol": prior3.idol, "resume_campaign": prior3.run_id, "max_steps": "5"},
+        data_dir=d3,
+    )
+    assert asyncio.run(produce.produce_play(run3)) == "dry_run: matching campaign checkpoint"
+    assert run3.taps == []
+
+    # 4. Live Run #28 saved-frame replay (isolated in `tmp_path`) when archived evidence is present.
+    saved_scene = Path("/tmp/run28_meta_paused12_scene.json")
+    saved_run = Path("/media/gakumas/data/produce/runs/20261229-204707-初-legend-氷渡香名江_メタモルフォーゼ_.json")
+    if saved_scene.is_file() and saved_run.is_file():
+        raw = json.loads(saved_scene.read_text())["payload"]
+        v_live = View(
+            ts=raw["ts"],
+            size=tuple(raw["size"]),
+            elements=[El(e["kind"], tuple(e["box"]), e["text"]) for e in raw["elements"]],
+        )
+        assert produce.ProduceGuard().check_tap(v_live, "TAP TO START", "start victory live MV (TAP TO START)")["decision"] == "allow"
+        run_data = json.loads(saved_run.read_text())
+        d_live = tmp_path / "live_paused12"
+        rdir = produce.runs_dir(d_live)
+        for src in [*run_data.get("campaign_sources", []), run_data["run_id"]]:
+            src_path = saved_run.parent / f"{src}.json"
+            if src_path.is_file():
+                (rdir / f"{src}.json").symlink_to(src_path.resolve())
+        run_live = FakeProduceRun(
+            [
+                v_live,
+                View([], ts=raw["ts"] + 1.0, size=(960, 540)),
+                View([skip_btn], ts=raw["ts"] + 2.0, size=(960, 540)),
+                *_wave67t_result_views(raw["ts"] + 3.0),
+            ],
+            args={"dry_run": "0", "idol": run_data["idol"], "resume_campaign": run_data["run_id"], "max_steps": "10"},
+            data_dir=d_live,
+        )
+        out_live = asyncio.run(produce.produce_play(run_live))
+        assert "produce complete" in out_live
+        assert [lbl for lbl, _, _ in run_live.taps] == ["TAP TO START", "MV画面", "スキップ", "TAPで次へ", "完了"]
+        live_tap_el = produce._find_tap_to_start_el(v_live)
+        assert live_tap_el is not None
+        assert run_live.taps[0][2] == pytest.approx(live_tap_el.centre)
+
+
+def test_wave70l_resume_campaign_landscape_mv_fail_closed_negatives(tmp_path: Path, monkeypatch):
+    """Wave 70L fail-closed negatives: portrait `TAP TO START` title screen, pre-W18 campaign,
+    uncleared or failed W18 campaign, open dialog, or danger/forbidden cues MUST fail closed."""
+    async def fake_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "SETTLE_MODERATE_S", 0.0)
+
+    # Word-boundary AP forbidden-cue check: `TAP TO START` allowed, standalone `AP` rejected.
+    assert not produce._has_landscape_mv_forbidden_cue("メタモルフォーゼ TAP TO START")
+    assert produce._has_landscape_mv_forbidden_cue("AP消費")
+    assert produce._has_landscape_mv_forbidden_cue("AP 10/10")
+
+    # 1. Portrait title-screen `TAP TO START` (540x960) on cleared W18 campaign -> fail closed.
+    d_port, prior_port = _make_wave70l_cleared_w18_setup(tmp_path, "portrait_title")
+    v_port_title = View(
+        [_el("text", "TAP TO START", 0.25, 0.75, 0.50, 0.05)],
+        ts=100.0,
+        size=(540, 960),
+    )
+    run_port = FakeProduceRun(
+        [v_port_title],
+        args={"dry_run": "0", "idol": prior_port.idol, "resume_campaign": prior_port.run_id, "max_steps": "5"},
+        data_dir=d_port,
+    )
+    assert asyncio.run(produce.produce_play(run_port)) == "stopped safely: unverified receipt (missing matching reward transition)"
+    assert run_port.taps == []
+
+    # 2. Pre-W18 campaign (W10) on landscape `TAP TO START` -> fail closed.
+    d_w10, prior_w10 = _make_wave70l_cleared_w18_setup(tmp_path, "pre_w18", week=10, cleared=False)
+    run_w10 = FakeProduceRun(
+        [_wave70l_landscape_tap_to_start_view(200.0)],
+        args={"dry_run": "0", "idol": prior_w10.idol, "resume_campaign": prior_w10.run_id, "max_steps": "5"},
+        data_dir=d_w10,
+    )
+    assert asyncio.run(produce.produce_play(run_w10)) == "stopped safely: unverified receipt (missing matching reward transition)"
+    assert run_w10.taps == []
+
+    # 3. Uncleared W18 campaign (`week_completed=18` from entering exam, no passing `exam_ranking`) -> fail closed.
+    d_unclear, prior_unclear = _make_wave70l_cleared_w18_setup(tmp_path, "w18_uncleared", week=18, cleared=False)
+    run_unclear = FakeProduceRun(
+        [_wave70l_landscape_tap_to_start_view(300.0)],
+        args={"dry_run": "0", "idol": prior_unclear.idol, "resume_campaign": prior_unclear.run_id, "max_steps": "5"},
+        data_dir=d_unclear,
+    )
+    assert asyncio.run(produce.produce_play(run_unclear)) == "stopped safely: unverified receipt (missing matching reward transition)"
+    assert run_unclear.taps == []
+
+    # 4. Failed W18 campaign (`failed=True` / `rank=4`) -> fail closed.
+    d_fail, prior_fail = _make_wave70l_cleared_w18_setup(tmp_path, "w18_failed", week=18, cleared=True, failed=True, rank=4)
+    run_fail = FakeProduceRun(
+        [_wave70l_landscape_tap_to_start_view(400.0)],
+        args={"dry_run": "0", "idol": prior_fail.idol, "resume_campaign": prior_fail.run_id, "max_steps": "5"},
+        data_dir=d_fail,
+    )
+    assert asyncio.run(produce.produce_play(run_fail)) == "stopped safely: unverified receipt (missing matching reward transition)"
+    assert run_fail.taps == []
+
+    # 5. Landscape `TAP TO START` with dialog open -> fail closed.
+    d_dlg, prior_dlg = _make_wave70l_cleared_w18_setup(tmp_path, "dlg_open")
+    v_dlg = View(
+        [
+            _el("dialog", "確認", 0.20, 0.25, 0.60, 0.50),
+            _el("text", "TAP TO START", 0.4281, 0.8889, 0.1448, 0.0426),
+        ],
+        ts=500.0,
+        size=(960, 540),
+    )
+    run_dlg = FakeProduceRun(
+        [v_dlg],
+        args={"dry_run": "0", "idol": prior_dlg.idol, "resume_campaign": prior_dlg.run_id, "max_steps": "5"},
+        data_dir=d_dlg,
+    )
+    assert asyncio.run(produce.produce_play(run_dlg)) == "stopped safely: unverified receipt (missing matching reward transition)"
+    assert run_dlg.taps == []
+
+    # 6. Landscape `TAP TO START` with danger/forbidden cue -> fail closed.
+    for cue_name, cue_text in (("jewel", "ジュエルを消費"), ("retire", "リタイア"), ("ap", "AP消費")):
+        d_bad, prior_bad = _make_wave70l_cleared_w18_setup(tmp_path, f"bad_{cue_name}")
+        v_bad = View(
+            [
+                _el("text", cue_text, 0.30, 0.40, 0.40, 0.05),
+                _el("text", "TAP TO START", 0.4281, 0.8889, 0.1448, 0.0426),
+            ],
+            ts=600.0,
+            size=(960, 540),
+        )
+        run_bad = FakeProduceRun(
+            [v_bad],
+            args={"dry_run": "0", "idol": prior_bad.idol, "resume_campaign": prior_bad.run_id, "max_steps": "5"},
+            data_dir=d_bad,
+        )
+        out_bad = asyncio.run(produce.produce_play(run_bad))
+        assert out_bad.startswith("stopped safely:"), (cue_name, out_bad)
+        assert run_bad.taps == [], cue_name
