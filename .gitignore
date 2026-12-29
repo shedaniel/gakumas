@@ -5,6 +5,11 @@ node_modules/
 .venv/
 __pycache__/
 web/dist/
+site/dist/
+site/public/data/
+site/public/wasm/
 *.so
+*.wasm
 /target/
 web/tsconfig*.tsbuildinfo
+site/tsconfig*.tsbuildinfo

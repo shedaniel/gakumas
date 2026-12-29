@@ -252,3 +252,22 @@ python3 tools/build_computed_wiki.py \
 ```
 
 Options: `--data-dir <dir>` (default `$GK_DATA` / `/media/gakumas/data`), `--rules-dir <dir>`, `--out-dir <dir>`, `--seeds <N>`, `--seed <N>`, `--quick`, `--workers <N>`, `--max-supports <N>`, `--produce-sim <path>`, `--model <path>`.
+
+### 5.2 Static Computed Wiki & Client-Side WASM Optimizer (`site/`)
+
+The static frontend under `site/` (React 19 + TypeScript + Vite + Tailwind CSS v4, zero backend compute, zero manual card/ability ticking UI) reads `./data/{manifest,supports,cards,drinks,idols}.json` (with a built-in `./data-sample/` preview fallback when `site/public/data/` is not yet populated) and runs `gk-wasm` off the main thread in `site/src/worker/engine.worker.ts`.
+
+```bash
+# Install dependencies and run unit tests (cross-checked against tools/box_v1.py)
+cd site && pnpm install && npm test && npm run typecheck
+
+# Generate offline CRN wiki datasets into site/public/data/ (gitignored)
+python3 tools/build_computed_wiki.py --quick --out-dir site/public/data
+
+# Optional: compile crates/gk-wasm into site/public/wasm/ (requires wasm-pack or wasm-bindgen-cli)
+bash site/scripts/build_wasm.sh
+
+# Local dev server or static production build (deploy site/dist/ to GitHub Pages / Cloudflare Pages)
+cd site && npm run dev
+cd site && npm run build
+```

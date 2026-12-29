@@ -1,0 +1,101 @@
+{
+  "schema": "computed_wiki_v1",
+  "kind": "drinks",
+  "scenario": "初 レジェンド",
+  "count": 3,
+  "drinks": [
+    {
+      "id": "p_drink-01-3-001",
+      "name": "プロテイン",
+      "plan": "フリー",
+      "plan_code": "free",
+      "rarity": "SR",
+      "lines": ["スキルカード使用数追加+1"],
+      "sim": {
+        "sense": {
+          "runs_observed": 10,
+          "total_runs": 12,
+          "observation_rate": 0.8333,
+          "final_held_count": 7,
+          "mean_eval_when_held": 18820.0,
+          "delta_vs_plan_mean": 399.5,
+          "se_eval": 88.0
+        },
+        "logic": {
+          "runs_observed": 9,
+          "total_runs": 12,
+          "observation_rate": 0.75,
+          "final_held_count": 6,
+          "mean_eval_when_held": 18240.0,
+          "delta_vs_plan_mean": 330.0,
+          "se_eval": 95.0
+        },
+        "anomaly": {
+          "runs_observed": 8,
+          "total_runs": 8,
+          "observation_rate": 1.0,
+          "final_held_count": 5,
+          "mean_eval_when_held": 18380.0,
+          "delta_vs_plan_mean": 275.0,
+          "se_eval": 110.0
+        }
+      }
+    },
+    {
+      "id": "p_drink-01-3-002",
+      "name": "初星ホエイプロテイン",
+      "plan": "センス",
+      "plan_code": "sense",
+      "rarity": "SSR",
+      "lines": ["集中+5", "スキルカード使用数追加+1"],
+      "sim": {
+        "sense": {
+          "runs_observed": 6,
+          "total_runs": 12,
+          "observation_rate": 0.5,
+          "final_held_count": 5,
+          "mean_eval_when_held": 18990.0,
+          "delta_vs_plan_mean": 569.5,
+          "se_eval": 104.2
+        }
+      }
+    },
+    {
+      "id": "p_drink-02-3-001",
+      "name": "初星スペシャル青汁",
+      "plan": "フリー",
+      "plan_code": "free",
+      "rarity": "SSR",
+      "lines": ["ランダムなSSRスキルカードを生成し手札に加える"],
+      "sim": {
+        "sense": {
+          "runs_observed": 5,
+          "total_runs": 12,
+          "observation_rate": 0.4167,
+          "final_held_count": 3,
+          "mean_eval_when_held": 18650.0,
+          "delta_vs_plan_mean": 229.5,
+          "se_eval": 128.0
+        },
+        "logic": {
+          "runs_observed": 6,
+          "total_runs": 12,
+          "observation_rate": 0.5,
+          "final_held_count": 4,
+          "mean_eval_when_held": 18350.0,
+          "delta_vs_plan_mean": 440.0,
+          "se_eval": 112.0
+        },
+        "anomaly": {
+          "runs_observed": 4,
+          "total_runs": 8,
+          "observation_rate": 0.5,
+          "final_held_count": 2,
+          "mean_eval_when_held": 18290.0,
+          "delta_vs_plan_mean": 185.0,
+          "se_eval": 140.0
+        }
+      }
+    }
+  ]
+}

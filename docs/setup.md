@@ -1621,3 +1621,24 @@ Promoted CRN-verified production loadouts (kept in `/media/gakumas/data/produce/
 - `葛城リーリヤ【白線】` (`ロジック 好印象`): `/media/gakumas/data/produce/loadout_hakusen.json` (Wave 33A Arm H2: `#35`, `#38`, `#113 オトメゴコロ+`, `#121`; `+559.0 ± 236.9`, `t=+2.36`, `p=0.0223`, `33W–17L`, `98%` Final pass).
 
 Then start `produce-play` (from the web console or API) with `idol="葛城リーリヤ【白線】"` (and the matching loadout/preset, `dry_run=0` once verified); `produce.py` automatically resolves the idol's plan (`ロジック`), specialty (`好印象`), starter deck, and Vo/Da/Vi target weights from `$GK_DATA/master/produce_hajime_legend.json`.
+
+### Public Static Computed Wiki & WASM Optimizer (`site/`)
+
+The 100% static client-side site under `site/` requires no backend services or DMM account:
+
+```bash
+cd <repo>/site && pnpm install
+npm test                  # unit tests for #box=v1.<payload> codec vs tools/box_v1.py
+npm run typecheck         # tsc --noEmit
+npm run build             # builds static bundle to site/dist/
+npm run dev               # local Vite dev server
+```
+
+To populate live CRN wiki datasets and optional WASM optimizer artifacts before `npm run build` (both output directories are gitignored):
+
+```bash
+python3 tools/build_computed_wiki.py --quick --out-dir site/public/data
+bash site/scripts/build_wasm.sh   # requires wasm-pack or wasm-bindgen-cli + wasm32-unknown-unknown
+```
+
+Deploy `site/dist/` directly to any static host (GitHub Pages / Cloudflare Pages). See [docs/public-release.md](public-release.md) §5.2 for details.

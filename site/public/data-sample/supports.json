@@ -1,0 +1,192 @@
+{
+  "schema": "computed_wiki_v1",
+  "kind": "supports",
+  "scenario": "初 レジェンド",
+  "seeds": 4,
+  "effort_tier": "sample",
+  "archetypes": {
+    "sense": {
+      "plan": "センス",
+      "idol_id": "i_card-kllj-3-004",
+      "idol_name": "葛城リーリヤ【Agitato】",
+      "baseline": {
+        "n": 4,
+        "mean_eval": 18420.5,
+        "se_eval": 145.2,
+        "p90_eval": 18890.0,
+        "mean_final_score": 148500.0,
+        "pass_rate": 1.0
+      }
+    },
+    "logic": {
+      "plan": "ロジック",
+      "idol_id": "i_card-kllj-3-001",
+      "idol_name": "葛城リーリヤ【白線】",
+      "baseline": {
+        "n": 4,
+        "mean_eval": 17910.0,
+        "se_eval": 162.4,
+        "p90_eval": 18410.0,
+        "mean_final_score": 139200.0,
+        "pass_rate": 1.0
+      }
+    },
+    "anomaly": {
+      "plan": "アノマリー",
+      "idol_id": "i_card-hski-3-002",
+      "idol_name": "花海咲季【Campus mode!!】",
+      "baseline": {
+        "n": 4,
+        "mean_eval": 18105.0,
+        "se_eval": 188.0,
+        "p90_eval": 18620.0,
+        "mean_final_score": 144000.0,
+        "pass_rate": 1.0
+      }
+    }
+  },
+  "rankings": {
+    "sense": [
+      {
+        "id": "s_card-3-0069",
+        "name": "あなたたちのことが好き",
+        "rarity": "SSR",
+        "type": "ビジュアル",
+        "plan": "センス",
+        "evaluated_plan": "センス",
+        "archetype_idol": "葛城リーリヤ【Agitato】",
+        "level": 60,
+        "limit_break": 4,
+        "n": 4,
+        "mean_eval": 18985.5,
+        "se_eval": 120.4,
+        "p90_eval": 19340.0,
+        "mean_final_score": 159800.0,
+        "pass_rate": 1.0,
+        "paired_n": 4,
+        "delta_eval": 565.0,
+        "delta_se": 82.5,
+        "wlt": [4, 0, 0],
+        "lb_curve": {
+          "0": {
+            "level": 40,
+            "n": 4,
+            "mean_eval": 18715.5,
+            "se_eval": 132.0,
+            "p90_eval": 19050.0,
+            "mean_final_score": 154100.0,
+            "pass_rate": 1.0,
+            "paired_n": 4,
+            "delta_eval": 295.0,
+            "delta_se": 74.2,
+            "wlt": [3, 1, 0]
+          },
+          "4": {
+            "level": 60,
+            "n": 4,
+            "mean_eval": 18985.5,
+            "se_eval": 120.4,
+            "p90_eval": 19340.0,
+            "mean_final_score": 159800.0,
+            "pass_rate": 1.0,
+            "paired_n": 4,
+            "delta_eval": 565.0,
+            "delta_se": 82.5,
+            "wlt": [4, 0, 0]
+          }
+        },
+        "lb4_vs_lb0_delta_eval": 270.0
+      }
+    ],
+    "logic": [
+      {
+        "id": "s_card-3-0017",
+        "name": "君は、自慢の生徒です",
+        "rarity": "SSR",
+        "type": "ボーカル",
+        "plan": "ロジック",
+        "evaluated_plan": "ロジック",
+        "archetype_idol": "葛城リーリヤ【白線】",
+        "level": 60,
+        "limit_break": 4,
+        "n": 4,
+        "mean_eval": 18390.0,
+        "se_eval": 141.0,
+        "p90_eval": 18790.0,
+        "mean_final_score": 146500.0,
+        "pass_rate": 1.0,
+        "paired_n": 4,
+        "delta_eval": 480.0,
+        "delta_se": 95.0,
+        "wlt": [4, 0, 0],
+        "lb_curve": {
+          "0": {
+            "level": 40,
+            "n": 4,
+            "mean_eval": 18150.0,
+            "se_eval": 155.0,
+            "p90_eval": 18540.0,
+            "mean_final_score": 142300.0,
+            "pass_rate": 1.0,
+            "paired_n": 4,
+            "delta_eval": 240.0,
+            "delta_se": 88.0,
+            "wlt": [3, 1, 0]
+          },
+          "4": {
+            "level": 60,
+            "n": 4,
+            "mean_eval": 18390.0,
+            "se_eval": 141.0,
+            "p90_eval": 18790.0,
+            "mean_final_score": 146500.0,
+            "pass_rate": 1.0,
+            "paired_n": 4,
+            "delta_eval": 480.0,
+            "delta_se": 95.0,
+            "wlt": [4, 0, 0]
+          }
+        },
+        "lb4_vs_lb0_delta_eval": 240.0
+      }
+    ],
+    "anomaly": [
+      {
+        "id": "s_card-3-0110",
+        "name": "第2形態ヤマダ",
+        "rarity": "SSR",
+        "type": "ダンス",
+        "plan": "アノマリー",
+        "evaluated_plan": "アノマリー",
+        "archetype_idol": "花海咲季【Campus mode!!】",
+        "level": 60,
+        "limit_break": 4,
+        "n": 4,
+        "mean_eval": 18615.0,
+        "se_eval": 160.2,
+        "p90_eval": 19010.0,
+        "mean_final_score": 152400.0,
+        "pass_rate": 1.0,
+        "paired_n": 4,
+        "delta_eval": 510.0,
+        "delta_se": 102.0,
+        "wlt": [4, 0, 0],
+        "lb_curve": {
+          "4": {
+            "level": 60,
+            "n": 4,
+            "mean_eval": 18615.0,
+            "se_eval": 160.2,
+            "p90_eval": 19010.0,
+            "mean_final_score": 152400.0,
+            "pass_rate": 1.0,
+            "paired_n": 4,
+            "delta_eval": 510.0,
+            "delta_se": 102.0,
+            "wlt": [4, 0, 0]
+          }
+        }
+      }
+    ]
+  }
+}

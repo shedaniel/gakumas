@@ -1,0 +1,92 @@
+{
+  "schema": "computed_wiki_v1",
+  "kind": "idols",
+  "scenario": "初 レジェンド",
+  "count": 3,
+  "idols": [
+    {
+      "id": "i_card-kllj-3-004",
+      "full_name": "葛城リーリヤ【Agitato】",
+      "character_name": "葛城リーリヤ",
+      "card_name": "Agitato",
+      "rarity": "SSR",
+      "plan": "センス",
+      "plan_code": "sense",
+      "specialty": "集中",
+      "family": "kllj",
+      "base_stats": { "vo": 120, "da": 135, "vi": 95 },
+      "growth_rate_permil": { "vo": 120, "da": 200, "vi": 40 },
+      "stat_bias": [0.3, 0.5, 0.2],
+      "stamina": 36,
+      "signature_card_id": "p_card-01-ido-3_246",
+      "signature_card_name": "Agitato",
+      "signature_item_name": "白銀のマイク",
+      "plan_archetype_idol": "葛城リーリヤ【Agitato】",
+      "best_rentals": [
+        {
+          "id": "s_card-3-0069",
+          "name": "あなたたちのことが好き",
+          "delta_eval": 565.0,
+          "delta_se": 82.5,
+          "mean_eval": 18985.5
+        }
+      ]
+    },
+    {
+      "id": "i_card-kllj-3-001",
+      "full_name": "葛城リーリヤ【白線】",
+      "character_name": "葛城リーリヤ",
+      "card_name": "白線",
+      "rarity": "SSR",
+      "plan": "ロジック",
+      "plan_code": "logic",
+      "specialty": "好印象",
+      "family": "kllj",
+      "base_stats": { "vo": 130, "da": 100, "vi": 115 },
+      "growth_rate_permil": { "vo": 200, "da": 40, "vi": 120 },
+      "stat_bias": [0.5, 0.2, 0.3],
+      "stamina": 34,
+      "signature_card_id": "p_card-02-ido-3_001",
+      "signature_card_name": "白線",
+      "signature_item_name": "憧れのステージ",
+      "plan_archetype_idol": "葛城リーリヤ【白線】",
+      "best_rentals": [
+        {
+          "id": "s_card-3-0017",
+          "name": "君は、自慢の生徒です",
+          "delta_eval": 480.0,
+          "delta_se": 95.0,
+          "mean_eval": 18390.0
+        }
+      ]
+    },
+    {
+      "id": "i_card-hski-3-002",
+      "full_name": "花海咲季【Campus mode!!】",
+      "character_name": "花海咲季",
+      "card_name": "Campus mode!!",
+      "rarity": "SSR",
+      "plan": "アノマリー",
+      "plan_code": "anomaly",
+      "specialty": "全力",
+      "family": "hski",
+      "base_stats": { "vo": 115, "da": 140, "vi": 110 },
+      "growth_rate_permil": { "vo": 120, "da": 200, "vi": 40 },
+      "stat_bias": [0.3, 0.5, 0.2],
+      "stamina": 38,
+      "signature_card_id": "p_card-03-ido-3_002",
+      "signature_card_name": "Campus mode!!",
+      "signature_item_name": "特訓シューズ",
+      "plan_archetype_idol": "花海咲季【Campus mode!!】",
+      "best_rentals": [
+        {
+          "id": "s_card-3-0110",
+          "name": "第2形態ヤマダ",
+          "delta_eval": 510.0,
+          "delta_se": 102.0,
+          "mean_eval": 18615.0
+        }
+      ]
+    }
+  ]
+}

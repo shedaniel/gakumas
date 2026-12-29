@@ -1,0 +1,82 @@
+{
+  "schema": "computed_wiki_v1",
+  "kind": "cards",
+  "scenario": "初 レジェンド",
+  "count": 3,
+  "cards": [
+    {
+      "id": "p_card-01-men-3_001",
+      "name": "国民的アイドル",
+      "plan": "センス",
+      "plan_code": "sense",
+      "type": "メンタル",
+      "rarity": "SSR",
+      "unlock_plv": 25,
+      "customizable": true,
+      "max_customs": 2,
+      "custom_options": [
+        { "id": "opt_1", "label": "消費体力減少", "points": [40, 80] },
+        { "id": "opt_2", "label": "好調増加", "points": [60] }
+      ],
+      "sim": {
+        "sense": {
+          "offered": 10,
+          "acquired": 9,
+          "pick_rate": 0.9,
+          "final_deck_runs": 9,
+          "mean_eval_when_held": 18940.2,
+          "delta_vs_plan_mean": 519.7,
+          "se_eval": 92.4
+        }
+      }
+    },
+    {
+      "id": "p_card-02-act-3_004",
+      "name": "オトメゴコロ",
+      "plan": "ロジック",
+      "plan_code": "logic",
+      "type": "アクティブ",
+      "rarity": "SSR",
+      "unlock_plv": 30,
+      "customizable": true,
+      "max_customs": 3,
+      "custom_options": [
+        { "id": "opt_1", "label": "パラメータ上昇値増加", "points": [40, 80] }
+      ],
+      "sim": {
+        "logic": {
+          "offered": 8,
+          "acquired": 6,
+          "pick_rate": 0.75,
+          "final_deck_runs": 6,
+          "mean_eval_when_held": 18310.0,
+          "delta_vs_plan_mean": 400.0,
+          "se_eval": 115.5
+        }
+      }
+    },
+    {
+      "id": "p_card-03-act-2_002",
+      "name": "プライド",
+      "plan": "アノマリー",
+      "plan_code": "anomaly",
+      "type": "アクティブ",
+      "rarity": "SR",
+      "unlock_plv": 15,
+      "customizable": false,
+      "max_customs": 0,
+      "custom_options": [],
+      "sim": {
+        "anomaly": {
+          "offered": 6,
+          "acquired": 4,
+          "pick_rate": 0.6667,
+          "final_deck_runs": 4,
+          "mean_eval_when_held": 18290.5,
+          "delta_vs_plan_mean": 185.5,
+          "se_eval": 130.0
+        }
+      }
+    }
+  ]
+}

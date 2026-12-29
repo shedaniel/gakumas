@@ -1,0 +1,22 @@
+{
+  "schema": "computed_wiki_v1",
+  "scenario": "初 レジェンド",
+  "generated_at": "2026-12-29T00:00:00Z",
+  "commit_sha": "sample-fixture",
+  "master_commit": "sample",
+  "master_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "seeds": 4,
+  "seed0": 42,
+  "effort_tier": "sample",
+  "sim_params": {
+    "deals": 1,
+    "exam_rollouts": 8,
+    "lesson_rollouts": 4
+  },
+  "files": {
+    "supports.json": 3,
+    "cards.json": 3,
+    "drinks.json": 3,
+    "idols.json": 3
+  }
+}
