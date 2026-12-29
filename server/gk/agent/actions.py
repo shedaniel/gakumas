@@ -680,9 +680,19 @@ _STAGE_CLEAR_CUE_RE = re.compile(r"(?<![A-Z])(?:PERFECT|CLEAR|FAIL)(?![A-Z])")
 _STAGE_CLEAR_BLOCKED_BUTTONS: tuple[str, ...] = ("決定", "実行する", "はい")
 
 
+def _is_stage_clear_return_label(text: str) -> bool:
+    """True for `一覧に戻る` or icon-clipped `覧に戻る` (when leading `→` clips `一`)."""
+    t = norm(text)
+    if not t or "再挑戦" in t:
+        return False
+    stripped = t.lstrip(_COMMU_CONFIRM_PREFIXES + " ")
+    return stripped in ("一覧に戻る", "覧に戻る") or t.endswith("一覧に戻る")
+
+
 def _stage_clear_return_button(v: View) -> El | None:
-    """Return the unique bottom-center primary `一覧に戻る` button on an Idol Road stage-clear
-    celebration screen (`PERFECT` / `CLEAR` / `FAIL` or bottom secondary `再挑戦`), or None.
+    """Return the unique bottom-center primary `一覧に戻る` (or icon-clipped `覧に戻る`) button on
+    an Idol Road stage-clear celebration screen (`PERFECT` / `CLEAR` / `FAIL` or bottom secondary
+    `再挑戦`), or None.
 
     Strictly fail-closed: rejects open dialogs, `produce_guard.classify_danger()`, in-battle
     views, real-currency prices, purchase/gacha/jewel/destructive/confirm cues, and never selects
@@ -722,8 +732,7 @@ def _stage_clear_return_button(v: View) -> El | None:
         if b.state == "primary"
         and b.centre[1] >= 0.80
         and 0.30 <= b.centre[0] <= 0.70
-        and "一覧に戻る" in norm(b.text)
-        and "再挑戦" not in norm(b.text)
+        and _is_stage_clear_return_label(b.text)
         and not produce_guard.is_forbidden_tap_label(b.text)
     ]
     return cands[0] if len(cands) == 1 else None

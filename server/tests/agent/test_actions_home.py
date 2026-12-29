@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
 
+from gk.agent import produce_guard
 from gk.agent.actions import (
     Failed,
     Run,
@@ -374,3 +377,85 @@ def test_stage_clear_return_rejects_non_primary_or_uncorroborated_return_button(
     )
     assert _stage_clear_return_button(non_primary) is None
     assert _stage_clear_return_button(uncorroborated) is None
+
+
+def test_stage_clear_return_rejects_bare_modoru_label():
+    bare_back = View(
+        _stage24_perfect_clear_elements(
+            return_btn=El("button", (0.3259, 0.8771, 0.3519, 0.0583), "戻る", "primary"),
+        ),
+        ts=1.0,
+    )
+    assert _stage_clear_return_button(bare_back) is None
+
+
+def _road24_perfect_clipped_scene_payload() -> dict:
+    """Exact live `/api/scene` payload from `/tmp/road24_perfect_scene.json` (seq 16404)
+    where the leading `→` icon clipped `一` from `一覧に戻る` -> `覧に戻る`."""
+    return {
+        "ms": 281,
+        "size": [540, 960],
+        "misses": 1,
+        "elements": [
+            {
+                "kind": "button",
+                "box": [0.0278, 0.8833, 0.2556, 0.0437],
+                "text": "再挑戦",
+                "score": 0.98,
+                "fill": [247, 248, 247],
+                "state": "secondary",
+            },
+            {
+                "kind": "button",
+                "box": [0.3259, 0.8771, 0.3519, 0.0583],
+                "text": "覧に戻る",
+                "score": 1.0,
+                "fill": [255, 109, 66],
+                "state": "primary",
+            },
+            {
+                "kind": "text",
+                "box": [0.1815, 0.1323, 0.6333, 0.0792],
+                "text": "PERFECT",
+                "score": 0.999,
+            },
+        ],
+        "ocr_ms": 146,
+        "by": "remote",
+        "ts": 1798526783.508574,
+    }
+
+
+def test_stage_clear_return_replays_clipped_ocr_saved_scene():
+    views = [View.parse(_road24_perfect_clipped_scene_payload())]
+    saved = Path("/tmp/road24_perfect_scene.json")
+    if saved.exists():
+        raw = json.loads(saved.read_text())
+        views.append(View.parse(raw.get("payload", raw)))
+
+    for v in views:
+        assert not produce_guard.classify_danger(v).dangerous
+        target = _stage_clear_return_button(v)
+        assert target is not None
+        assert target.state == "primary"
+        assert norm(target.text) == "覧に戻る"
+        assert "再挑戦" not in norm(target.text)
+        assert target.box == pytest.approx((0.3259, 0.8771, 0.3519, 0.0583), abs=1e-4)
+        assert produce_guard.check_tap(v, target.text, "return to stage list")["decision"] == "allow"
+
+        stage_list = View([El("icon", (0.08, 0.925, 0.08, 0.046), "home")], ts=v.ts + 1.0)
+        run = FakeHomeRun(
+            {
+                "perfect": v,
+                "stage_list": stage_list,
+                "home": View(_home_elements(), ts=v.ts + 2.0),
+            },
+            {
+                ("perfect", "覧に戻る"): "stage_list",
+                ("stage_list", "home"): "home",
+            },
+        )
+        end = asyncio.run(run.home())
+        assert end.is_home
+        assert [label for label, _ in run.taps] == ["覧に戻る", "home"]
+        assert all("再挑戦" not in label for label, _ in run.taps)
