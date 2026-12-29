@@ -2470,3 +2470,191 @@ def test_wave70m_passive_memory_convert_guard_and_replay(tmp_path, monkeypatch):
             produce_guard.check_tap(bad_v, "次へ", f"must block {name}")
 
 
+def test_wave70n_ranking_pt_and_achievement_home_replay_and_guards(monkeypatch):
+    """Wave 70N: replay Run #28 `/tmp/run28_meta_paused14_scene.json` (`ランキングPt更新` + `OK`)
+    and post-produce achievement/title unlock toasts/screens cleanly to Idle Home while failing
+    closed on spend/jewel/purchase/retire/error/confirm/ambiguous `OK` dialogs."""
+    from gk.agent import produce_guard
+
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _fast_sleep)
+
+    # Exact saved payload from Run #28 `/tmp/run28_meta_paused14_scene.json` (plus live file check if present).
+    saved_path = Path("/tmp/run28_meta_paused14_scene.json")
+    if saved_path.is_file():
+        payload = json.loads(saved_path.read_text(encoding="utf-8"))["payload"]
+    else:
+        payload = {
+            "size": [540, 960],
+            "elements": [
+                {"kind": "button", "box": [0.4222, 0.5531, 0.1556, 0.0333], "text": "+338", "state": "secondary"},
+                {"kind": "icon", "box": [0.7296, 0.6229, 0.1907, 0.0729], "text": "3,444pt"},
+                {"kind": "button", "box": [0.3259, 0.8771, 0.3519, 0.0583], "text": "OK", "state": "primary", "fill": [255, 109, 66]},
+                {"kind": "text", "box": [0.213, 0.1333, 0.5759, 0.0552], "text": "プロデューサー"},
+                {"kind": "text", "box": [0.1722, 0.1875, 0.6611, 0.0521], "text": "ランキングPt更新"},
+                {"kind": "text", "box": [0.2444, 0.4531, 0.513, 0.0292], "text": "合計プロデューサーランキングPt"},
+                {"kind": "text", "box": [0.3593, 0.4917, 0.2926, 0.05], "text": "9,417pt"},
+                {"kind": "text", "box": [0.0833, 0.6208, 0.1981, 0.025], "text": "プロデュース"},
+                {"kind": "text", "box": [0.6519, 0.6219, 0.0889, 0.0219], "text": "更新！"},
+                {"kind": "text", "box": [0.7278, 0.6167, 0.1926, 0.0365], "text": "5,973pt"},
+                {"kind": "text", "box": [0.0833, 0.6635, 0.4222, 0.0271], "text": "アイドルへの道ステージ24"},
+                {"kind": "text", "box": [0.5815, 0.7875, 0.3, 0.0271], "text": "ブロデース評"},
+            ],
+            "ts": 1798580738.73,
+        }
+
+    ranking_settled = View.parse(payload)
+    assert actions._is_ranking_pt_update_screen(ranking_settled) is True
+    ok_btn = actions._ranking_pt_update_ok_button(ranking_settled)
+    assert ok_btn is not None
+    assert ok_btn.text == "OK"
+    assert ok_btn.centre == pytest.approx((0.50185, 0.90625), abs=1e-4)
+    assert memory_finish.is_post_memory_completion(ranking_settled) is True
+
+    # Verify ProduceGuard.check_tap == "allow" on the saved frame OK tap.
+    guard = produce_guard.ProduceGuard()
+    verdict = guard.check_tap(ranking_settled, ok_btn.text, "dismiss プロデューサーランキングPt更新")
+    assert verdict["decision"] == "allow"
+
+    # Frame 1: exact Run #28 06:45:08 stop condition — top achievement toast (y < 0.07) + >2 text els, 0 buttons.
+    toast_transition = View(
+        [
+            El("text", (0.10, 0.02, 0.25, 0.025), "噂の才媛"),
+            El("text", (0.10, 0.045, 0.80, 0.022), "氷渡 香名江で最終試験に合格して評価SSS 以上を1回獲得"),
+            El("text", (0.20, 0.45, 0.60, 0.03), "合計プロデューサーランキング"),
+        ],
+        ts=10.0,
+    )
+    assert toast_transition.name != "「?」"
+    assert actions._is_achievement_unlock_screen(toast_transition) is True
+    assert actions._achievement_unlock_dismiss_target(toast_transition) is None
+
+    # Frame 2: animating-in ランキングPt更新 before OK button finishes rendering.
+    ranking_fade_in = View.parse({
+        **payload,
+        "ts": 11.0,
+        "elements": [e for e in payload["elements"] if e.get("text") != "OK"],
+    })
+    assert actions._is_ranking_pt_update_screen(ranking_fade_in) is True
+    assert actions._ranking_pt_update_ok_button(ranking_fade_in) is None
+
+    home_v = _plain_home_view(ts=13.0)
+
+    class _ReplayRun(actions.Run):
+        def __init__(self, views: list[View], *, mode: str = "finish"):
+            self._views = list(views)
+            self.args = {"mode": mode, "pick": "current"}
+            self.taps: list[tuple[str, tuple[float, float]]] = []
+            self.steps_log: list[str] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._views.pop(0) if len(self._views) > 1 else self._views[0]
+
+        async def tap(self, el: El, why: str = "", **kw):
+            pt = kw.get("point") or el.centre
+            self.taps.append((el.text, pt))
+
+        async def step(self, text: str, kind: str = "info") -> None:
+            self.steps_log.append(text)
+
+        async def round_close(self) -> bool:
+            return False
+
+    # 1. `Run.home()` waits through top achievement toast + animating ランキングPt更新, taps OK, reaches Home.
+    home_run = _ReplayRun([toast_transition, ranking_fade_in, ranking_settled, home_v])
+    got = asyncio.run(home_run.home())
+    assert got.is_home
+    assert [lbl for lbl, _ in home_run.taps] == ["OK"]
+
+    # 2. `produce_memory` (`mode=finish` AND `mode=auto`) started directly on `/tmp/run28_meta_paused14_scene.json`.
+    for mode in ("finish", "auto"):
+        mem_run = _ReplayRun([ranking_settled, home_v], mode=mode)
+        res = asyncio.run(memory_finish.produce_memory(mem_run))
+        assert "Home verified" in res
+        assert [lbl for lbl, _ in mem_run.taps] == ["OK"]
+
+    # 3. Achievement/title unlock screens with unique OK / 閉じる / TAP dismiss cleanly via `Run.home()` and `produce_memory`.
+    title_ok_view = View(
+        [
+            El("text", (0.25, 0.20, 0.50, 0.04), "称号獲得"),
+            El("text", (0.15, 0.40, 0.70, 0.04), "新たな称号を獲得しました"),
+            El("button", (0.33, 0.86, 0.34, 0.06), "OK", "primary"),
+        ],
+        ts=20.0,
+    )
+    title_close_view = View(
+        [
+            El("text", (0.20, 0.20, 0.60, 0.04), "アチーブメント達成"),
+            El("button", (0.33, 0.86, 0.34, 0.06), "閉じる", "secondary"),
+        ],
+        ts=21.0,
+    )
+    title_tap_view = View(
+        [
+            El("text", (0.10, 0.30, 0.80, 0.04), "最終試験に合格して評価SS以上を1回獲得"),
+            El("text", (0.40, 0.88, 0.20, 0.04), "TAP"),
+        ],
+        ts=22.0,
+    )
+    ach_home_run = _ReplayRun([title_ok_view, title_close_view, title_tap_view, home_v])
+    assert asyncio.run(ach_home_run.home()).is_home
+    assert [lbl for lbl, _ in ach_home_run.taps] == ["OK", "閉じる", "TAP"]
+
+    ach_mem_run = _ReplayRun([title_ok_view, home_v], mode="finish")
+    assert "Home verified" in asyncio.run(memory_finish.produce_memory(ach_mem_run))
+    assert [lbl for lbl, _ in ach_mem_run.taps] == ["OK"]
+
+    # 4. Strictly fail-closed negative cases: spend/jewel/purchase/retire/error/confirm/ambiguous OK MUST be rejected.
+    forbidden_cues = (
+        "ジュエル100消費",
+        "購入しますか",
+        "¥500",
+        "120円",
+        "リタイアしますか",
+        "通信エラーが発生しました",
+        "処理に失敗しました",
+        "メモリー削除",
+        "DMM決済",
+        "残高不足",
+        "確認",
+    )
+    for cue in forbidden_cues:
+        bad_rank = View.parse({
+            **payload,
+            "elements": [*payload["elements"], {"kind": "text", "box": [0.15, 0.35, 0.70, 0.04], "text": cue}],
+        })
+        assert actions._is_ranking_pt_update_screen(bad_rank) is False, cue
+        assert actions._ranking_pt_update_ok_button(bad_rank) is None, cue
+
+        bad_title = View(
+            [
+                El("text", (0.25, 0.20, 0.50, 0.04), "称号獲得"),
+                El("text", (0.15, 0.40, 0.70, 0.04), cue),
+                El("button", (0.33, 0.86, 0.34, 0.06), "OK", "primary"),
+            ],
+            ts=30.0,
+        )
+        assert actions._is_achievement_unlock_screen(bad_title) is False, cue
+        assert actions._achievement_unlock_dismiss_target(bad_title) is None, cue
+
+    # Duplicate/ambiguous OK buttons must fail closed.
+    dup_ok = View.parse({
+        **payload,
+        "elements": [
+            *payload["elements"],
+            {"kind": "button", "box": [0.10, 0.87, 0.20, 0.05], "text": "OK", "state": "secondary"},
+        ],
+    })
+    assert actions._ranking_pt_update_ok_button(dup_ok) is None
+
+    # Persistent buttonless toast that never settles must still fail closed after transient_waits cap.
+    stuck_run = _ReplayRun([toast_transition])
+    with pytest.raises(actions.Failed, match="no way home from"):
+        asyncio.run(stuck_run.home())
+    assert stuck_run.taps == []
+
+

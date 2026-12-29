@@ -262,6 +262,10 @@ def _commu_skip_confirm_button(v: View) -> El | None:
     return None
 
 
+_EVENT_PT_PRICE_RE = re.compile(
+    r"(?:[¥￥$]\s*[1-9]\d{0,5}|[1-9]\d{0,5}\s*円|\b(?:JPY|USD)\s*[1-9]\d*)",
+    re.IGNORECASE,
+)
 _RANKING_PT_FORBIDDEN_CUES: tuple[str, ...] = (
     "確認",
     "ますか",
@@ -287,49 +291,117 @@ _RANKING_PT_FORBIDDEN_CUES: tuple[str, ...] = (
     "諦める",
     "AP回復",
     "スタミナ回復",
+    "不足",
+    "足り",
+    "支払",
+    "決済",
+    "DMM",
+    "エラー",
+    "失敗",
 )
+_ACHIEVEMENT_UNLOCK_CUES: tuple[str, ...] = (
+    "称号獲得",
+    "称号を獲得",
+    "新たな称号",
+    "アチーブメント達成",
+    "アチーブメント獲得",
+    "最終試験に合格して",
+)
+_ACHIEVEMENT_DISMISS_LABELS: frozenset[str] = frozenset({"OK", "閉じる", "次へ"})
+_TAP_ADVANCE_CUES: tuple[str, ...] = ("タップで次へ", "TAPで次へ", "タップして次へ", "TAPTONEXT")
+
+
+def _has_celebration_forbidden_cues(v: View) -> bool:
+    """True when `v` has a dialog, guard danger, price, cancel/back button, or spend/confirm/error cue."""
+    if v.dialog:
+        return True
+    if produce_guard.classify_danger(v).dangerous:
+        return True
+    raw_joined = " ".join(e.text for e in v.elements if e.text)
+    if _EVENT_PT_PRICE_RE.search(raw_joined):
+        return True
+    joined_up = "".join(norm(e.text) for e in v.elements if e.text).upper()
+    if any(cue.upper() in joined_up for cue in _RANKING_PT_FORBIDDEN_CUES):
+        return True
+    if any(norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + "×✕Xx ") in ("キャンセル", "いいえ", "戻る") for b in v.all("button")):
+        return True
+    return False
+
+
+def _is_ranking_pt_update_screen(v: View) -> bool:
+    """True on a safe, non-transactional `プロデューサーランキングPt更新` post-produce screen
+    (including mid-fade-in frames before the bottom `OK` button finishes animating in)."""
+    if _has_celebration_forbidden_cues(v):
+        return False
+    joined_up = "".join(norm(e.text) for e in v.elements if e.text).upper()
+    has_ranking_pt = (
+        "プロデューサーランキングPT" in joined_up
+        or "合計プロデューサーランキングPT" in joined_up
+        or ("プロデューサー" in joined_up and "ランキングPT" in joined_up)
+        or "ランキングPT更新" in joined_up
+    )
+    return has_ranking_pt and "更新" in joined_up
 
 
 def _ranking_pt_update_ok_button(v: View) -> El | None:
-    """Return the OCR-detected `OK` button on the non-transactional `プロデューサーランキングPt更新`
+    """Return the unique OCR-detected `OK` button on the non-transactional `プロデューサーランキングPt更新`
     post-produce celebration screen, or None if not matched or any safety guard trips.
     """
-    if v.dialog:
-        return None
-    if produce_guard.classify_danger(v).dangerous:
-        return None
-    joined = "".join(norm(e.text) for e in v.elements if e.text)
-    joined_up = joined.upper()
-    if any(cue.upper() in joined_up for cue in _RANKING_PT_FORBIDDEN_CUES):
-        return None
-    has_ranking_pt = "プロデューサーランキングPT" in joined_up or (
-        "プロデューサー" in joined_up and "ランキングPT" in joined_up
-    )
-    has_update_cue = "更新" in joined_up
-    if not (has_ranking_pt and has_update_cue):
-        return None
-    if any(norm(b.text) in ("キャンセル", "いいえ", "戻る") for b in v.all("button")):
+    if not _is_ranking_pt_update_screen(v):
         return None
     cands = [
         b
         for b in v.all("button")
         if b.state != "dim"
         and b.centre[1] >= 0.70
-        and norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES).upper() == "OK"
+        and norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + " ").upper() == "OK"
     ]
-    if not cands:
+    return cands[0] if len(cands) == 1 else None
+
+
+def _is_achievement_unlock_screen(v: View) -> bool:
+    """True on a safe post-produce achievement/title unlock screen or top toast banner
+    (e.g. `称号獲得`, `アチーブメント達成`, `最終試験に合格して評価...を1回獲得`, or
+    `最終試験にN回合格しよう`). Zero hardcoded idol or title names; strictly fail-closed."""
+    if _has_celebration_forbidden_cues(v):
+        return False
+    joined_up = "".join(norm(e.text) for e in v.elements if e.text).upper()
+    if any(cue.upper() in joined_up for cue in _ACHIEVEMENT_UNLOCK_CUES):
+        return True
+    return "最終試験に" in joined_up and "合格しよう" in joined_up
+
+
+def _achievement_unlock_dismiss_target(v: View) -> El | None:
+    """Return the unique safe dismiss button (`OK`/`閉じる`/`次へ`) or `TAP` prompt on a verified
+    post-produce achievement/title unlock screen, or None."""
+    if not _is_achievement_unlock_screen(v):
         return None
-    primaries = [b for b in cands if b.state == "primary"]
-    return primaries[0] if primaries else cands[0]
+    btn_cands = [
+        b
+        for b in v.all("button")
+        if b.state != "dim"
+        and b.centre[1] >= 0.70
+        and norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + "×✕Xx ").upper() in _ACHIEVEMENT_DISMISS_LABELS
+        and not produce_guard.is_forbidden_tap_label(b.text)
+    ]
+    if btn_cands:
+        return btn_cands[0] if len(btn_cands) == 1 else None
+    tap_cands = [
+        e
+        for e in v.elements
+        if e.kind in ("button", "text")
+        and e.state != "dim"
+        and (
+            norm(e.text).upper() == "TAP"
+            or any(cue in norm(e.text).upper() for cue in _TAP_ADVANCE_CUES)
+        )
+        and not produce_guard.is_forbidden_tap_label(e.text)
+    ]
+    return tap_cands[0] if len(tap_cands) == 1 else None
 
 
 _EVENT_PT_SUMMARY_FORBIDDEN_CUES: tuple[str, ...] = (
     *_RANKING_PT_FORBIDDEN_CUES,
-    "不足",
-    "足り",
-    "支払",
-    "決済",
-    "DMM",
     "チケット",
 )
 _EVENT_PT_SUMMARY_BLOCKED_BUTTONS: frozenset[str] = frozenset({
@@ -350,10 +422,6 @@ _EVENT_PT_SUMMARY_DIALOG_TITLES: tuple[str, ...] = (
     "累計イベントPT",
     "イベントポイント",
     "イベント報酬進",
-)
-_EVENT_PT_PRICE_RE = re.compile(
-    r"(?:[¥￥$]\s*[1-9]\d{0,5}|[1-9]\d{0,5}\s*円|\b(?:JPY|USD)\s*[1-9]\d*)",
-    re.IGNORECASE,
 )
 _EVENT_PT_REWARD_JEWEL_RE = re.compile(r"^ジュエル(?:[×xX]?\d+)?$")
 _EVENT_PT_REWARD_TICKET_RE = re.compile(r"^.+チケット(?:[×xX]?\d+)?$")
@@ -1336,11 +1404,29 @@ class Run:
                 steps += 1
                 await self.tap(return_btn, f"return to stage list from {v.name}")
                 continue
-            if ok_btn := _ranking_pt_update_ok_button(v):
-                transient_waits = 0
-                steps += 1
-                await self.tap(ok_btn, f"dismiss プロデューサーランキングPt更新 on {v.name}")
+            if _is_ranking_pt_update_screen(v):
+                if ok_btn := _ranking_pt_update_ok_button(v):
+                    transient_waits = 0
+                    steps += 1
+                    await self.tap(ok_btn, f"dismiss プロデューサーランキングPt更新 on {v.name}")
+                else:
+                    waits += 1
+                    self.tapped_at = v.ts
                 continue
+            if _is_achievement_unlock_screen(v):
+                if dismiss_el := _achievement_unlock_dismiss_target(v):
+                    transient_waits = 0
+                    steps += 1
+                    await self.tap(dismiss_el, f"dismiss achievement/title screen on {v.name}")
+                    continue
+                if not v.all("button") and transient_waits < 6:
+                    # Top achievement/mission toast banner (y < 0.07) while the underlying
+                    # post-produce celebration screen (e.g. ランキングPt更新) is still fading in.
+                    transient_waits += 1
+                    waits += 1
+                    self.tapped_at = v.ts
+                    await asyncio.sleep(0.8)
+                    continue
             if start := next(
                 (e for e in v.elements
                  if any(w in norm(e.text).upper() for w in ("タップしてスタート", "TAPTOSTART", "タップでスタート"))),

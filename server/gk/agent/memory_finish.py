@@ -564,9 +564,10 @@ def has_reroll_comparison(v: View) -> bool:
 
 def is_post_memory_completion(v: View) -> bool:
     from gk.agent.actions import (
+        _is_achievement_unlock_screen,
         _is_completion_screen,
+        _is_ranking_pt_update_screen,
         _is_scenario_event_pt_summary,
-        _ranking_pt_update_ok_button,
     )
 
     if _is_memory_confirm_modal(v) or is_generated_memory_detail(v) or has_reroll_comparison(v):
@@ -575,7 +576,11 @@ def is_post_memory_completion(v: View) -> bool:
         return True
     if v.dialog:
         return False
-    if _is_completion_screen(v) or _ranking_pt_update_ok_button(v) is not None:
+    if (
+        _is_completion_screen(v)
+        or _is_ranking_pt_update_screen(v)
+        or _is_achievement_unlock_screen(v)
+    ):
         return True
     comp = _compact(v)
     return any(tok in comp for tok in ("獲得アイテム", "ファン数", "親愛度", "プロデューサーLv", "ミッション達成"))
@@ -2950,6 +2955,24 @@ async def run_auto_memory(
             left_memory_detail = True
             continue
 
+        if ok_btn := _actions._ranking_pt_update_ok_button(v):
+            wait_streak = 0
+            await _tap(v, ok_btn, "dismiss プロデューサーランキングPt更新")
+            left_memory_detail = True
+            continue
+
+        if dismiss_el := _actions._achievement_unlock_dismiss_target(v):
+            wait_streak = 0
+            is_close = like(dismiss_el.text, "閉じる")
+            await _tap(
+                v,
+                dismiss_el,
+                "dismiss post-produce achievement/title screen",
+                allow_cancel=is_close,
+            )
+            left_memory_detail = True
+            continue
+
         modal_ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"))
         if v.dialog or (modal_ok_btn is not None and _has_unverified_modal_cues(v)):
             wait_streak = 0
@@ -3224,6 +3247,23 @@ async def _run_choose(r: Run, pick: str) -> str:
                 "close post-produce reward popup",
                 allow_cancel=is_close,
                 allow_unknown_dialog=not is_close,
+            )
+            left_memory_detail = True
+            continue
+
+        if ok_btn := _actions._ranking_pt_update_ok_button(v):
+            await _guarded_tap(r, v, ok_btn, "dismiss プロデューサーランキングPt更新")
+            left_memory_detail = True
+            continue
+
+        if dismiss_el := _actions._achievement_unlock_dismiss_target(v):
+            is_close = like(dismiss_el.text, "閉じる")
+            await _guarded_tap(
+                r,
+                v,
+                dismiss_el,
+                "dismiss post-produce achievement/title screen",
+                allow_cancel=is_close,
             )
             left_memory_detail = True
             continue
