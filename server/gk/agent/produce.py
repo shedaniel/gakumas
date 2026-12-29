@@ -2820,8 +2820,10 @@ def inspect_produce_screen(
     """Classify a produce screen from `Scene` / `View` OCR via Rust `gk-produce::screen`."""
     _ = guard  # `gk_produce::inspect_produce_screen` invokes `classify_danger` directly in Rust.
     v = _as_view(scene)
+    from gk.agent import slot20
+    v_guard = slot20.sanitize_challenge_badge_view(v)
     raw = _rust.load().inspect_produce_screen(
-        v,
+        v_guard,
         lib=_rust.library(),
         post_produce=bool(post_produce),
         in_consult=bool(in_consult),
@@ -13930,8 +13932,9 @@ async def guarded_tap(
         elif card_reroll:
             audit = guard.check_card_reroll(view, reason, prior_count=prior_count)
         else:
+            from gk.agent import slot20
             audit = guard.check_tap(
-                view,
+                slot20.sanitize_challenge_badge_view(view),
                 el.text,
                 reason,
                 allow_cancel=allow_cancel,
@@ -18773,7 +18776,8 @@ async def produce_play(r: Run) -> str:
             prev_sig = sig
 
             # Immediate scene-level guardrail gate before any decision.
-            danger = guard.classify(v)
+            from gk.agent import slot20
+            danger = guard.classify(slot20.sanitize_challenge_badge_view(v))
             if danger.dangerous:
                 first = danger.matches[0]
                 await guarded_tap(

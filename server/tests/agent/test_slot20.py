@@ -2131,3 +2131,187 @@ def test_wave58n_step4_persistent_missing_or_empty_challenge_panel_fails_closed(
     assert st_reset._step4_challenge_panel_waits == 0
 
 
+# ── Wave 67E: Challenge P-item slot-badge currency OCR misread (`$30` -> `↑30`) ──
+
+# Exact Live Run #26 Step 10 scene (`20261229-071343-初-legend-氷渡香名江_メタモルフォーゼ_`):
+# OCR misread the circled-up-arrow `↑30` badge on slot 2 as `$30`, tripping Rust `price_jpy` (`real_money`).
+_X11_CHALLENGE_PICKER_DOLLAR30_20261229 = {
+    "ts": 1798528495.9015808,
+    "size": [540, 960],
+    "elements": [
+        {"kind": "text", "box": [0.7296, 0.1469, 0.2389, 0.0177], "text": "通常・SPレッスン上限"},
+        {"kind": "text", "box": [0.3204, 0.1885, 0.0852, 0.0229], "text": "④30"},
+        {"kind": "text", "box": [0.4574, 0.1875, 0.0926, 0.026], "text": "$30"},
+        {"kind": "text", "box": [0.5963, 0.1885, 0.0944, 0.026], "text": "30"},
+        {"kind": "text", "box": [0.7222, 0.1802, 0.2352, 0.0323], "text": "合計④）+90"},
+        {"kind": "button", "box": [0.7926, 0.4677, 0.1481, 0.0312], "text": "外す", "state": "secondary"},
+        {"kind": "button", "box": [0.0556, 0.5146, 0.5685, 0.0521], "text": "@ ライバルのスコア", "state": "secondary"},
+        {"kind": "button", "box": [0.6241, 0.5146, 0.3204, 0.0521], "text": "+20", "state": "secondary"},
+        {"kind": "button", "box": [0.0556, 0.5854, 0.8889, 0.0833], "text": "圓 ボーカル上昇 通常・SPレッス上限 0 ライバルのスコア ④ +30", "state": "secondary"},
+        {"kind": "button", "box": [0.0556, 0.6875, 0.8889, 0.0833], "text": "ダンス上昇 通常·SPレス上限 @ ライバルのスコア ④ +30", "state": "secondary"},
+        {"kind": "text", "box": [0.2537, 0.8031, 0.1667, 0.0219], "text": "ピアル上昇"},
+        {"kind": "text", "box": [0.6926, 0.7958, 0.2444, 0.0229], "text": "通常·SPス上限"},
+        {"kind": "text", "box": [0.25, 0.8344, 0.1907, 0.024], "text": "ライバルのスコア"},
+        {"kind": "text", "box": [0.8037, 0.8292, 0.0889, 0.026], "text": "+30"},
+        {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "Y キャンセル", "state": "secondary"},
+        {"kind": "button", "box": [0.5222, 0.8771, 0.3519, 0.0583], "text": "決定", "state": "primary"},
+        {"kind": "text", "box": [0.1407, 0.0406, 0.2537, 0.0344], "text": "氷渡香名江"},
+        {"kind": "text", "box": [0.1463, 0.0219, 0.2333, 0.024], "text": "メタモルフォーゼ"},
+        {"kind": "text", "box": [0.3222, 0.2281, 0.3741, 0.0281], "text": "メイクアップミラー"},
+        {"kind": "text", "box": [0.3333, 0.2615, 0.15, 0.0219], "text": "【高難易度】"},
+        {"kind": "text", "box": [0.3241, 0.4156, 0.2981, 0.024], "text": "通常・SPレッスン上限"},
+        {"kind": "text", "box": [0.7796, 0.4135, 0.1, 0.026], "text": "+30"},
+        {"kind": "text", "box": [0.0519, 0.4719, 0.3926, 0.024], "text": "チャレンジPアイテム選択"},
+    ],
+}
+
+
+def test_wave67e_slot20_writer_reads_and_taps_challenge_picker_with_dollar30_badge():
+    """Wave 67E: Live Run #26 Step 10 replay — `$30` OCR misread of the slot 2 `↑30` Challenge P-item
+    badge is sanitized to `↑30` so `slot20.Writer.read` and `Writer.tap` proceed without false
+    `real_money` / `unexpected screen during the inventory scrape` stops."""
+    raw = _X11_CHALLENGE_PICKER_DOLLAR30_20261229
+    sanitized = z.sanitize_challenge_badge_scene(raw)
+    assert sanitized is not raw
+    assert any(e["text"] == "$30" for e in raw["elements"])  # input not mutated
+    assert not any(e["text"] == "$30" for e in sanitized["elements"])
+    assert any(e["text"] == "↑30" for e in sanitized["elements"])
+
+    tapped: list[tuple[str, tuple[float, float]]] = []
+
+    class PickerRun:
+        def __init__(self, sc):
+            self.service = SimpleNamespace(scene_raw=sc)
+            self.tapped_at = 0.0
+
+        async def scene(self, want, what, timeout=12.0):
+            return View.parse(self.service.scene_raw)
+
+        async def tap(self, el, why, point=None):
+            tapped.append((el.text, point))
+
+    guard = ProduceGuard()
+    w = z.Writer(PickerRun(raw), guard, "センス")
+    got = asyncio.run(w.read(lambda s: z.challenge_picker(s) is not None, "the Challenge P-item picker"))
+    cp = z.challenge_picker(got)
+    assert cp is not None and cp["selected"] == "メイクアップミラー" and cp["confirm"] is not None
+    asyncio.run(w.tap_el(got, cp["confirm"], "equip メイクアップミラー"))
+    assert len(tapped) == 1 and tapped[0][0] == "決定"
+    assert guard.blocked_count == 0
+    assert guard.audit_log[-1]["decision"] == "allow"
+
+
+def test_wave67e_produce_startup_dismisses_parked_challenge_picker_with_dollar30_badge():
+    """Wave 67E: re-enqueuing `produce-play` while parked on `チャレンジPアイテム選択` with a `$30`
+    slot-badge OCR misread classifies as `setup_wizard` (`challenge_item_picker`), plans
+    `cancel_setup_picker` (`Y キャンセル`), and passes `produce.guarded_tap` cleanly."""
+    v = View.parse(_X11_CHALLENGE_PICKER_DOLLAR30_20261229)
+    guard = ProduceGuard()
+
+    info = produce.inspect_produce_screen(v, guard=guard)
+    assert info.kind == "setup_wizard"
+    assert info.setup_step == "challenge_item_picker"
+    assert not info.danger.dangerous
+
+    st = produce.ProduceState(run_id="wave67e-parked", difficulty="legend")
+    rep = produce.scout_scene(v, st, deals=16, guard=guard)
+    assert rep["screen"] == "setup_wizard"
+    assert rep["recommendation"] == {"action": "cancel_setup_picker", "step": "challenge_item_picker"}
+    assert rep["planned_tap"] is not None
+    assert "キャンセル" in rep["planned_tap"]["label"]
+
+    taps: list[tuple[str, tuple[float, float]]] = []
+
+    class FakeRun:
+        async def step(self, msg, level="info"):
+            pass
+
+        async def tap(self, el, reason, point=None):
+            taps.append((el.text, point or el.centre))
+
+    cancel_el = z.picker_footer_buttons(_X11_CHALLENGE_PICKER_DOLLAR30_20261229)[0]
+    assert cancel_el is not None
+    audit = asyncio.run(
+        produce.guarded_tap(
+            FakeRun(),
+            guard,
+            v,
+            cancel_el,
+            rep["planned_tap"]["reason"],
+            point=tuple(rep["planned_tap"]["point"]),
+            state=st,
+        )
+    )
+    assert audit["decision"] == "allow"
+    assert len(taps) == 1 and "キャンセル" in taps[0][0]
+
+
+def test_wave67e_challenge_badge_sanitizer_strictly_fail_closed():
+    """Wave 67E: real billing dialogs, shop/jewel cues, non-bonus prices, button elements, and
+    out-of-band `$30` labels are NEVER sanitized and remain blocked by `ProduceGuard`."""
+    guard = ProduceGuard()
+
+    # 1. Dialog open on screen -> never sanitized.
+    sc_dialog = {
+        **_X11_CHALLENGE_PICKER_DOLLAR30_20261229,
+        "elements": [*_X11_CHALLENGE_PICKER_DOLLAR30_20261229["elements"],
+                     {"kind": "dialog", "box": [0.1, 0.3, 0.8, 0.4], "text": "確認"}],
+    }
+    assert z.sanitize_challenge_badge_scene(sc_dialog) is sc_dialog
+    assert guard.classify(z.sanitize_challenge_badge_scene(sc_dialog)).dangerous
+
+    # 2. Billing / shop / jewel cue on screen -> never sanitized.
+    for cue in ("購入", "ショップ", "ジュエル", "ガシャ", "300円"):
+        sc_cue = {
+            **_X11_CHALLENGE_PICKER_DOLLAR30_20261229,
+            "elements": [*_X11_CHALLENGE_PICKER_DOLLAR30_20261229["elements"],
+                         {"kind": "text", "box": [0.1, 0.1, 0.2, 0.03], "text": cue}],
+        }
+        assert z.sanitize_challenge_badge_scene(sc_cue) is sc_cue
+        assert guard.classify(z.sanitize_challenge_badge_scene(sc_cue)).dangerous
+
+    # 3. Non-bonus prices ($9.99, ¥160, $100) even inside the banner band -> never sanitized.
+    for price in ("$9.99", "¥160", "$100", "¥1,000"):
+        sc_price = {
+            **_X11_CHALLENGE_PICKER_DOLLAR30_20261229,
+            "elements": [
+                {**e, "text": price} if e["text"] == "$30" else e
+                for e in _X11_CHALLENGE_PICKER_DOLLAR30_20261229["elements"]
+            ],
+        }
+        assert z.sanitize_challenge_badge_scene(sc_price) is sc_price
+        assert guard.classify(z.sanitize_challenge_badge_scene(sc_price)).dangerous
+
+    # 4. `$30` outside the banner band or as a button or on an unrelated screen -> never sanitized.
+    sc_out_of_band = {
+        **_X11_CHALLENGE_PICKER_DOLLAR30_20261229,
+        "elements": [
+            {**e, "box": [0.4574, 0.62, 0.0926, 0.026]} if e["text"] == "$30" else e
+            for e in _X11_CHALLENGE_PICKER_DOLLAR30_20261229["elements"]
+        ],
+    }
+    assert z.sanitize_challenge_badge_scene(sc_out_of_band) is sc_out_of_band
+    assert guard.classify(z.sanitize_challenge_badge_scene(sc_out_of_band)).dangerous
+
+    sc_button = {
+        **_X11_CHALLENGE_PICKER_DOLLAR30_20261229,
+        "elements": [
+            {**e, "kind": "button"} if e["text"] == "$30" else e
+            for e in _X11_CHALLENGE_PICKER_DOLLAR30_20261229["elements"]
+        ],
+    }
+    assert z.sanitize_challenge_badge_scene(sc_button) is sc_button
+    assert guard.classify(z.sanitize_challenge_badge_scene(sc_button)).dangerous
+
+    sc_unrelated = {
+        "ts": 100.0,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "text", "box": [0.45, 0.18, 0.09, 0.026], "text": "$30"},
+            {"kind": "button", "box": [0.3, 0.85, 0.4, 0.06], "text": "決定", "state": "primary"},
+        ],
+    }
+    assert z.sanitize_challenge_badge_scene(sc_unrelated) is sc_unrelated
+    assert produce.inspect_produce_screen(View.parse(sc_unrelated), guard=guard).kind == "danger"
+
+

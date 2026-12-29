@@ -471,6 +471,139 @@ def challenge_anchor(scene: dict) -> E | None:
 
 
 _CHALLENGE_BADGE_RE = re.compile(r"^[①-⑳↑⇑⬆+＋^∧△▲○◎●⊕]?[+＋]?(?:10|20|30|40|50)$")
+_CHALLENGE_BADGE_CURRENCY_MISREAD_RE = re.compile(r"^[$＄¥￥](10|20|30|40|50)$")
+_CHALLENGE_BADGE_SANITIZE_DISQUALIFIERS: tuple[str, ...] = (
+    "購入", "課金", "ショップ", "ガシャ", "ガチャ", "ジュエル", "有償",
+    "AP回復", "リアルマネー", "決済", "円", "USD", "JPY",
+)
+
+
+def _challenge_badge_misread_band(scene: dict) -> tuple[float, float, float, float] | None:
+    """Anchor-derived `(x0, y0, x1, y1)` band of equipped Challenge P-item slot badges where OCR can
+    misread the circled `↑` icon in `↑10`..`↑50` as `$`/`¥` (e.g. `$30`), or `None` outside a verified
+    dialog-free Challenge P-item picker / setup panel. Strictly fail-closed on dialogs or billing cues."""
+    raw_els = scene.get("elements") or ()
+    if any(isinstance(e, dict) and e.get("kind") == "dialog" for e in raw_els):
+        return None
+    for e in raw_els:
+        if not isinstance(e, dict):
+            continue
+        raw_t = str(e.get("text") or "")
+        nt = _n(raw_t)
+        if any(q in raw_t or q in nt for q in _CHALLENGE_BADGE_SANITIZE_DISQUALIFIERS):
+            return None
+    if challenge_picker(scene) is not None:
+        cap_el = first([
+            e for e in els(scene, ("text", "button"))
+            if "通常" in _n(e.text) and "上限" in _n(e.text)
+        ])
+        if cap_el is not None:
+            total_el = first([
+                e for e in els(scene, ("text", "button"))
+                if _parse_challenge_total(e.text) is not None
+                and abs(e.cx - cap_el.cx) < 0.15
+                and 0.0 <= e.y0 - cap_el.y0 < 0.08
+            ])
+            if total_el is not None:
+                return (0.0, cap_el.y0 - 0.01, min(cap_el.x0, total_el.x0) + 0.01, total_el.y1 + 0.025)
+    anchor = challenge_anchor(scene)
+    if anchor is not None:
+        return (anchor.x1 - 0.01, anchor.y0 - 0.015, 1.0, anchor.y1 + 0.025)
+    return None
+
+
+def _challenge_badge_currency_replacement(
+    raw_text: str,
+    kind: str,
+    box: Any,
+    band: tuple[float, float, float, float],
+) -> str | None:
+    """Return `↑N` when `(raw_text, kind, box)` is an equipped Challenge P-item slot badge whose
+    leading `↑` icon was misread as `$`/`¥` inside `band`, else `None`."""
+    if kind not in ("text", "icon") or not box or len(box) != 4:
+        return None
+    if any(ch in raw_text for ch in (",", ".", "円")):
+        return None
+    m = _CHALLENGE_BADGE_CURRENCY_MISREAD_RE.match(re.sub(r"\s+", "", raw_text))
+    if m is None:
+        return None
+    bx0, by0, bx1, by1 = band
+    x0, y0, w, h = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+    x1, y1 = x0 + w, y0 + h
+    if not (bx0 <= x0 and x1 <= bx1 and by0 <= y0 and y1 <= by1):
+        return None
+    return f"↑{m.group(1)}"
+
+
+def sanitize_challenge_badge_view(view: View) -> View:
+    """Pure, fail-closed copy of `view` rewriting verified Challenge P-item slot-badge `$30`/`¥30`
+    OCR misreads to `↑30` so `ProduceGuard` does not false-positive on `price_jpy`."""
+    if view.dialog is not None:
+        return view
+    if not any(
+        e.kind in ("text", "icon")
+        and _CHALLENGE_BADGE_CURRENCY_MISREAD_RE.match(re.sub(r"\s+", "", e.text or ""))
+        for e in view.elements
+    ):
+        return view
+    scene = {
+        "ts": view.ts,
+        "elements": [
+            {"kind": e.kind, "box": list(e.box), "text": e.text, "state": e.state}
+            for e in view.elements
+        ],
+    }
+    band = _challenge_badge_misread_band(scene)
+    if band is None:
+        return view
+    changed = False
+    new_els: list[El] = []
+    for e in view.elements:
+        repl = _challenge_badge_currency_replacement(e.text or "", e.kind, e.box, band)
+        if repl is not None:
+            changed = True
+            new_els.append(El(e.kind, e.box, repl, e.state, e.badge, e.tile_class, e.score, e.ref))
+        else:
+            new_els.append(e)
+    return View(elements=new_els, ts=view.ts, size=view.size) if changed else view
+
+
+def sanitize_challenge_badge_scene(scene: Any) -> Any:
+    """Pure, fail-closed copy of a raw scene dict (or `View`) rewriting verified Challenge P-item
+    slot-badge `$30`/`¥30` OCR misreads to `↑30`."""
+    if isinstance(scene, View):
+        return sanitize_challenge_badge_view(scene)
+    if not isinstance(scene, dict):
+        return scene
+    raw_els = scene.get("elements")
+    if not raw_els:
+        return scene
+    if not any(
+        isinstance(e, dict)
+        and e.get("kind") in ("text", "icon")
+        and _CHALLENGE_BADGE_CURRENCY_MISREAD_RE.match(re.sub(r"\s+", "", str(e.get("text") or "")))
+        for e in raw_els
+    ):
+        return scene
+    band = _challenge_badge_misread_band(scene)
+    if band is None:
+        return scene
+    changed = False
+    new_els = []
+    for e in raw_els:
+        if isinstance(e, dict):
+            repl = _challenge_badge_currency_replacement(
+                str(e.get("text") or ""),
+                str(e.get("kind") or ""),
+                e.get("box"),
+                band,
+            )
+            if repl is not None:
+                changed = True
+                new_els.append({**e, "text": repl})
+                continue
+        new_els.append(e)
+    return {**scene, "elements": new_els} if changed else scene
 
 
 def _extract_slot_squares(mask: np.ndarray, side: float) -> list[tuple[float, float]]:
@@ -552,6 +685,7 @@ def _equipped_challenge_slots(scene: dict, anchor: E) -> tuple[tuple[float, floa
     """Detect all 3 equipped Challenge P-item slot centres right of `anchor` from scene elements:
     bonus badges (`↑20`/`④20`/`↑30`/`+20`/`+30`, matched before NFKC so `④` is not folded to `4`)
     and detected `tile` items (`class == 'item'`)."""
+    scene = sanitize_challenge_badge_scene(scene)
     cands: list[tuple[float, int]] = []  # (cx, priority: 1 for tile/icon/button, 0 for text)
     for raw in scene.get("elements", []):
         box = raw.get("box")
@@ -1062,6 +1196,23 @@ class Stop(Exception):
     """Setting slot 20 cannot go on safely; the message says why (the produce run stops with it)."""
 
 
+class _ChallengeBadgeGuardProxy:
+    """Thin `ProduceGuard` proxy for `slot20.Writer` / `inv.Scraper` that normalizes verified
+    Challenge P-item slot-badge currency OCR misreads (`$30` -> `↑30`) before guardrail checks."""
+
+    def __init__(self, guard: ProduceGuard) -> None:
+        self._guard = guard
+
+    def classify(self, scene: Any):
+        return self._guard.classify(sanitize_challenge_badge_scene(scene))
+
+    def check_tap(self, scene: Any, label: str, reason: str = "", **kwargs: Any):
+        return self._guard.check_tap(sanitize_challenge_badge_scene(scene), label, reason, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._guard, name)
+
+
 @dataclass
 class Writer:
     r: Run
@@ -1070,10 +1221,12 @@ class Writer:
     log_step: Callable[[str], Any] | None = None
     master_dir: Path | None = None
     taps: int = 0
+    _guard: _ChallengeBadgeGuardProxy = field(init=False)
     scraper: inv.Scraper = field(init=False)
 
     def __post_init__(self):
-        self.scraper = inv.Scraper(self.r, self.guard)
+        self._guard = _ChallengeBadgeGuardProxy(self.guard)
+        self.scraper = inv.Scraper(self.r, self._guard)
 
     async def say(self, text: str) -> None:
         log.info(text)
@@ -1092,7 +1245,7 @@ class Writer:
         """A guarded tap at normalised (x, y): the never-tap words, then ProduceGuard on `scene`."""
         if (w := forbidden_label(label)):
             raise Stop(f"refused to tap 「{label}」 ({w})")
-        self.guard.check_tap(scene, label, why)
+        self._guard.check_tap(scene, label, why)
         self.taps += 1
         await self.r.tap(El("icon", (x - 0.01, y - 0.01, 0.02, 0.02), label), why, point=(x, y))
 
@@ -1141,7 +1294,7 @@ class Writer:
             ok = first(find(s, lambda t: t.upper() == "OK", ("button",)))
             if ok is None:
                 raise Stop("no OK on キャンセル確認")
-            self.guard.check_tap(s, "OK", "discard the picker's unsaved selection")
+            self._guard.check_tap(s, "OK", "discard the picker's unsaved selection")
             self.taps += 1
             await self.r.tap(El("icon", (ok.cx - 0.01, ok.cy - 0.01, 0.02, 0.02), "OK"),
                              "discard the picker's unsaved selection (キャンセル確認)", point=(ok.cx, ok.cy))
