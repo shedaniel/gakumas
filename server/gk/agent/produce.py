@@ -2900,6 +2900,17 @@ def inspect_produce_screen(
         kind = "consult"
         cues = ("相談", "card_receipt")
         summary = "相談 (card receipt overlay)"
+    elif (
+        not danger.dangerous
+        and kind in ("unknown", "event_choice")
+        and v.dialog is None
+        and not danger.in_consult_shop
+        and (unlabeled_receipt := _unlabeled_card_receipt_layout(v)) is not None
+    ):
+        _, acquired_card = unlabeled_receipt
+        kind = "popup_reward"
+        cues = ("card_popup",)
+        summary = f"reward popup (card_popup: {acquired_card})"
     if not danger.dangerous and kind != "lesson_or_exam":
         from gk.agent import battle_targets
 
@@ -8781,15 +8792,29 @@ def _consult_exit_button(v: View) -> El | None:
 
 
 _CONSULT_RECEIPT_FORBIDDEN_WORDS = ("交換しますか", "決定", "キャンセル", "受け取", "捨てる")
+_UNLABELED_CARD_RECEIPT_FORBIDDEN_BUTTON_WORDS = (
+    "決定", "選択", "交換", "削除", "強化", "終了", "再挑戦", "再抽選", "スキップ",
+    "キャンセル", "受け取", "おでかけ", "レッスン", "授業", "相談", "休む",
+    "活動支給", "試験", "特別指導", "次へ", "戻る", "閉じる",
+)
+_PRODUCE_HUD_CUE_WORDS = ("最終まで", "中間まで", "審査基準", "審查基準")
 
 
-def _consult_card_receipt_layout(
+def _card_receipt_overlay_layout(
     v: View,
     *,
     cs: Any | None = None,
     expected_name: str | None = None,
+    require_consult_header: bool = True,
 ) -> tuple[El, str] | None:
-    """Match a centered `相談` skill-card acquisition receipt overlay (fail-closed)."""
+    """Match a centered skill-card acquisition receipt overlay (fail-closed).
+
+    When `require_consult_header` is True (default), requires the `相談` top-left header
+    (unless `expected_name` is supplied from a verified purchase) and allows dimmed shop
+    tiles in the background. When False, matches an unlabeled in-produce earned skill-card
+    receipt overlay over a produce HUD/event background with stricter single-tile and
+    non-actionable-control guards.
+    """
     if v.dialog:
         return None
     if cs is None:
@@ -8807,14 +8832,38 @@ def _consult_card_receipt_layout(
         )
     ):
         return None
-    if expected_name is None and not any(
-        e.kind in ("button", "text")
-        and e.box[0] <= 0.30
-        and e.box[1] <= 0.15
-        and "相談" in _clean(e.text)
-        for e in v.elements
-    ):
-        return None
+    if expected_name is None:
+        if require_consult_header:
+            if not any(
+                e.kind in ("button", "text")
+                and e.box[0] <= 0.30
+                and e.box[1] <= 0.15
+                and "相談" in _clean(e.text)
+                for e in v.elements
+            ):
+                return None
+        else:
+            if _is_blocked_reward_view(v):
+                return None
+            if len([t for t in v.all("tile") if t.tile_class == "card"]) != 1:
+                return None
+            has_hud_cue = any(
+                e.kind in ("button", "text")
+                and e.box[1] <= 0.15
+                and (
+                    any(word in _clean(e.text) for word in _PRODUCE_HUD_CUE_WORDS)
+                    or bool(re.search(r"\d+\s*週", _clean(e.text)))
+                )
+                for e in v.elements
+            )
+            has_new_badge = any(
+                e.kind in ("button", "text")
+                and 0.45 <= e.centre[1] <= 0.72
+                and _clean(e.text).upper() == "NEW"
+                for e in v.elements
+            )
+            if not (has_hud_cue or has_new_badge):
+                return None
     card_db = rulelang.card_db()
     if expected_name is not None:
         if expected_name not in card_db:
@@ -8827,6 +8876,7 @@ def _consult_card_receipt_layout(
     def _matches_targets(text: str, targets: tuple[str, ...]) -> bool:
         return (
             resolve.rules_canonical("card", text) in targets
+            or _resolve_card_from_banner_text(text) in targets
             or any(_matches_banner_title(text, target) for target in targets)
         )
 
@@ -8902,6 +8952,15 @@ def _consult_card_receipt_layout(
         return None
     banner = banners[0]
 
+    if expected_name is None and not require_consult_header:
+        if any(
+            e is not banner
+            and e.state != "dim"
+            and any(word in _clean(e.text) for word in _UNLABELED_CARD_RECEIPT_FORBIDDEN_BUTTON_WORDS)
+            for e in v.all("button")
+        ):
+            return None
+
     if expected_name is not None:
         canonical_name = expected_name
     else:
@@ -8941,6 +9000,21 @@ def _consult_card_receipt_layout(
     ):
         return None
     return banner, canonical_name
+
+
+def _consult_card_receipt_layout(
+    v: View,
+    *,
+    cs: Any | None = None,
+    expected_name: str | None = None,
+) -> tuple[El, str] | None:
+    """Match a centered `相談` skill-card acquisition receipt overlay (fail-closed)."""
+    return _card_receipt_overlay_layout(v, cs=cs, expected_name=expected_name, require_consult_header=True)
+
+
+def _unlabeled_card_receipt_layout(v: View) -> tuple[El, str] | None:
+    """Match an unlabeled in-produce earned skill-card receipt overlay (fail-closed)."""
+    return _card_receipt_overlay_layout(v, require_consult_header=False)
 
 
 def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = None) -> tuple[El, str, str] | None:

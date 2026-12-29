@@ -6794,3 +6794,208 @@ def test_run23_w13_consult_card_receipt_sale_bg_and_restore_error(tmp_path):
     assert "card_receipt" not in shop_info.cues
     assert p._consult_purchase_receipt(v_live_shop, saved) is None
 
+
+def test_wave65h_run25_w15_unlabeled_event_card_receipt_replay(tmp_path):
+    """Wave 65H: Live Run #25 W15 post-`授業` support-event earned skill card receipt
+    (`夏夜に咲く思い出+` with `NEW` badge, centered reveal tile, rainbow header, and produce
+    HUD, without a `スキルカード獲得` banner) must promote to `popup_reward`, record the
+    gained card once, pass `ProduceGuard.check_tap`, and resume cleanly via `resume_campaign`."""
+    guard = p.ProduceGuard()
+
+    def _run25_w15_receipt_view(
+        *,
+        ts: float = 1798512763.1074827,
+        tile_text: str = "夏夜に咲く思い出",
+        banner_text: str = "夏夜に咲く思い出+",
+        include_nameplate: bool = True,
+        include_new: bool = True,
+        include_hud: bool = True,
+        include_effects: bool = True,
+        extra: tuple[p.El, ...] = (),
+    ) -> p.View:
+        els: list[p.El] = []
+        if include_hud:
+            els.extend([
+                _el("button", "最終まで 3週", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("button", "審查基準 950", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+                _el("text", "36/36", (0.4074, 0.051, 0.1926, 0.0281)),
+                _el("text", "125", (0.5111, 0.0823, 0.0981, 0.0302)),
+            ])
+        els.append(_el("button", banner_text, (0.1056, 0.6594, 0.7889, 0.0448), "primary"))
+        if include_nameplate:
+            els.append(_el("text", "夏夜に咲く思い出+", (0.363, 0.6135, 0.2722, 0.024)))
+        if include_new:
+            els.append(_el("text", "NEW", (0.0981, 0.6292, 0.1093, 0.0302)))
+        if include_effects:
+            els.extend([
+                _el("text", "ランダムな山札か捨札の眠気を除外に移動", (0.1426, 0.7125, 0.6815, 0.025)),
+                _el("text", "スキルカード使用数追加+1", (0.1944, 0.7438, 0.4704, 0.0208)),
+                _el("text", "以降、スキルカードを5回使用するごとに、パ", (0.1444, 0.7719, 0.7333, 0.0208)),
+                _el("text", "ラメータ+4", (0.1204, 0.799, 0.1852, 0.024)),
+                _el("text", "重複不可レッスン中1回", (0.1167, 0.8271, 0.3685, 0.0229)),
+            ])
+        els.append(
+            p.El(
+                "tile",
+                (0.3556, 0.4292, 0.2907, 0.1823),
+                tile_text,
+                "",
+                False,
+                "card",
+                0.804,
+                {"kind": "card", "id": 416} if tile_text else None,
+            )
+        )
+        els.extend(extra)
+        return p.View(els, ts=ts)
+
+    # 1. Exact Run #25 W15 frame, icon-prefixed banner, and glowing unlabeled tile all promote cleanly.
+    v1 = _run25_w15_receipt_view()
+    v2 = _run25_w15_receipt_view(ts=v1.ts + 1.0)
+    v_icon_banner = _run25_w15_receipt_view(banner_text="} 夏夜に咲く思い出+")
+    v_unlabeled_tile = _run25_w15_receipt_view(tile_text="", include_nameplate=False)
+    for vw in (v1, v_icon_banner, v_unlabeled_tile):
+        info = p.inspect_produce_screen(vw, guard=guard)
+        assert info.kind == "popup_reward"
+        assert info.cues == ("card_popup",)
+        assert info.acquired_card == "夏夜に咲く思い出+"
+        assert not info.danger.dangerous
+
+    # 2. Live scout_scene records gained card once, plans guarded dismiss tap, and settles on repeat frame.
+    st = p.ProduceState(
+        run_id="run25-w15-live",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        week=15,
+        stamina=36,
+        max_stamina=36,
+        p_points=125,
+        deck=["ステップの基本+", "願いの力+"],
+    )
+    rep = p.scout_scene(v1, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["parsed"]["acquired_card"] == "夏夜に咲く思い出+"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    assert rep["recommendation"]["acquired_card"] == "夏夜に咲く思い出+"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "夏夜に咲く思い出+"
+    assert guard.check_tap(v1, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+    assert st.deck.count("夏夜に咲く思い出+") == 1
+
+    # 3. Isolated `resume_campaign` replay (`dry_run=1` verifies checkpoint, `dry_run=0` sends 1 guarded tap).
+    cid = "20261229-024538-初-legend-葛城リーリヤ_Agitato_"
+    saved = p.ProduceState(
+        run_id=cid,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【Agitato】",
+        plan="センス",
+        dry_run=False,
+        status="stopped",
+        week=15,
+        stamina=36,
+        max_stamina=36,
+        p_points=125,
+        stats={"vo": 800, "da": 750, "vi": 1400},
+        deck=["ステップの基本+", "願いの力+"],
+        drinks=["厳選初星マキアート"],
+        items=["天性の才能"],
+        history=[],
+    )
+    p.save_run(tmp_path, saved)
+
+    r_dry = FakeProduceRun(
+        [v1, v2],
+        args={"dry_run": "1", "scenario": "初", "difficulty": "legend", "resume_campaign": cid, "max_steps": "1"},
+        data_dir=tmp_path,
+    )
+    assert asyncio.run(p.produce_play(r_dry)) == "dry_run: matching campaign checkpoint"
+    assert r_dry.taps == []
+
+    r_live = FakeProduceRun(
+        [v1, v2],
+        args={"dry_run": "0", "scenario": "初", "difficulty": "legend", "resume_campaign": cid, "max_steps": "1"},
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(p.produce_play(r_live))
+    assert not out.startswith("stopped safely"), out
+    assert len(r_live.taps) == 1
+    assert r_live.taps[0][0] == "夏夜に咲く思い出+"
+
+
+def test_wave65h_unlabeled_card_receipt_fail_closed_negatives():
+    """Wave 65H fail-closed negatives: `card_pick`, `event_choice`, `week_schedule`, dialogs,
+    danger cues, actionable buttons, and `unknown` without a centered card reveal or HUD/NEW
+    cues MUST NOT match `_unlabeled_card_receipt_layout`."""
+    guard = p.ProduceGuard()
+
+    base_els = [
+        _el("button", "最終まで 3週", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+        _el("button", "審查基準 950", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+        _el("button", "夏夜に咲く思い出+", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+        _el("text", "夏夜に咲く思い出+", (0.363, 0.6135, 0.2722, 0.024)),
+        _el("text", "NEW", (0.0981, 0.6292, 0.1093, 0.0302)),
+        _el("text", "ランダムな山札か捨札の眠気を除外に移動", (0.1426, 0.7125, 0.6815, 0.025)),
+        _el("text", "スキルカード使用数追加+1", (0.1944, 0.7438, 0.4704, 0.0208)),
+        _el("text", "重複不可レッスン中1回", (0.1167, 0.8271, 0.3685, 0.0229)),
+        p.El("tile", (0.3556, 0.4292, 0.2907, 0.1823), "夏夜に咲く思い出", "", False, "card", 0.804, {"kind": "card", "id": 416}),
+    ]
+
+    # 1. Real `card_pick` (second card tile or `決定`/`選択` button) must NOT match.
+    v_card_pick_multi = p.View(
+        [*base_els, p.El("tile", (0.06, 0.43, 0.25, 0.18), "願いの力+", "", False, "card", 0.9, None)],
+        ts=100.0,
+    )
+    assert p._unlabeled_card_receipt_layout(v_card_pick_multi) is None
+    assert p.inspect_produce_screen(v_card_pick_multi, guard=guard).kind != "popup_reward"
+
+    for btn_word in ("決定", "選択", "交換", "削除", "強化", "終了", "再挑戦", "キャンセル"):
+        v_btn = p.View([*base_els, _el("button", btn_word, (0.35, 0.86, 0.30, 0.06), "secondary")], ts=100.0)
+        assert p._unlabeled_card_receipt_layout(v_btn) is None, f"must reject {btn_word}"
+
+    # 2. Real `event_choice` (with SKIP or extra choice button) must NOT match.
+    v_event = p.View(
+        [*base_els, _el("button", "SKIP", (0.78, 0.90, 0.18, 0.05), "secondary")],
+        ts=100.0,
+    )
+    assert p._unlabeled_card_receipt_layout(v_event) is None
+    assert p.inspect_produce_screen(v_event, guard=guard).kind != "popup_reward"
+
+    # 3. `week_schedule` (activity buttons present) must NOT match.
+    v_schedule = p.View(
+        [
+            *base_els,
+            _el("button", "授業", (0.10, 0.76, 0.22, 0.12), "secondary"),
+            _el("button", "おでかけ", (0.38, 0.76, 0.22, 0.12), "secondary"),
+        ],
+        ts=100.0,
+    )
+    assert p._unlabeled_card_receipt_layout(v_schedule) is None
+
+    # 4. Dialog present or danger text must NOT match / must stay danger.
+    v_dialog = p.View([*base_els, _el("dialog", "確認", (0.10, 0.30, 0.80, 0.40))], ts=100.0)
+    assert v_dialog.dialog is not None
+    assert p._unlabeled_card_receipt_layout(v_dialog) is None
+
+    v_danger = p.View([*base_els, _el("text", "ジュエル購入", (0.20, 0.20, 0.40, 0.04))], ts=100.0)
+    assert p.inspect_produce_screen(v_danger, guard=guard).kind == "danger"
+
+    # 5. Missing centered card tile, missing effects, or missing HUD/NEW cues must NOT promote.
+    v_no_tile = p.View([e for e in base_els if e.kind != "tile"], ts=100.0)
+    assert p._unlabeled_card_receipt_layout(v_no_tile) is None
+    assert p.inspect_produce_screen(v_no_tile, guard=guard).kind != "popup_reward"
+
+    v_no_effects = p.View([e for e in base_els if e.centre[1] < 0.70], ts=100.0)
+    assert p._unlabeled_card_receipt_layout(v_no_effects) is None
+    assert p.inspect_produce_screen(v_no_effects, guard=guard).kind != "popup_reward"
+
+    v_no_hud_or_new = p.View(
+        [e for e in base_els if e.box[1] > 0.15 and e.text != "NEW"],
+        ts=100.0,
+    )
+    assert p._unlabeled_card_receipt_layout(v_no_hud_or_new) is None
+    assert p.inspect_produce_screen(v_no_hud_or_new, guard=guard).kind != "popup_reward"
+
