@@ -44,6 +44,7 @@ from gk.agent.produce_guard import (
     ProduceGuard,
     _report_from_rust,
     card_reroll_allowed,
+    classify_danger,
     is_forbidden_tap_label,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
@@ -15851,6 +15852,10 @@ def _battle_utility_for(state: ProduceState, battle_spec: Mapping[str, Any], is_
 UNKNOWN_LOADING_RETRY_SLEEP_S = 0.25
 UNKNOWN_LOADING_MAX_RETRIES = 188  # 47.0s sleep-only (>= 45s loading budget)
 UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES = 528  # 132.0s sleep-only (>= 130s ending concert MV budget)
+LANDSCAPE_MV_REVEAL_MAX_TAPS = 2
+LANDSCAPE_MV_REVEAL_MIN_FRAME_GAP = 3
+LANDSCAPE_MV_REVEAL_MIN_ELAPSED_S = 5.0
+LANDSCAPE_MV_SKIP_MAX_TAPS = 4
 UNKNOWN_HUD_MAX_RETRIES = 10
 IN_PRODUCE_TRANSITION_MAX_RETRIES = 54  # 10.8s sleep-only (~30s wall-clock budget for multi-stat + rank-up animations)
 ANIMATION_SKIP_MAX_STREAK = 6
@@ -16209,9 +16214,54 @@ def _is_loading_or_transition_scene(v: View, *, include_loading_text: bool = Tru
     return all(not _clean(e.text) or _is_transition_art_element(e) for e in remaining)
 
 
-def _is_landscape_mv_scene(v: View, r: Any = None, *, danger: Any = None) -> bool:
-    """Return True when the current scene is a landscape frame (e.g. `960x540` post-Final-Exam
-    Live Concert MV) with no dialog, system interrupt, or dangerous overlay."""
+_LANDSCAPE_MV_FORBIDDEN_CUES: tuple[str, ...] = (
+    "ジュエル",
+    "ショップ",
+    "課金",
+    "購入",
+    "消費",
+    "リタイア",
+    "諦め",
+    "あきらめ",
+    "中止",
+    "破棄",
+    "削除",
+    "変換",
+    "上書き",
+    "メモリー",
+    "ガシャ",
+    "AP",
+    "円",
+    "¥",
+    "￥",
+    "$",
+    "＄",
+)
+_LANDSCAPE_MV_NON_WATERMARK_CUES: tuple[str, ...] = (
+    "TAPTOSTART",
+    "TAPで次へ",
+    "キャンセル",
+    "確認",
+    "決定",
+    "完了",
+    "次へ",
+    *_LANDSCAPE_MV_FORBIDDEN_CUES,
+)
+_LANDSCAPE_MV_SKIP_CONFIRM_PROMPTS: tuple[str, ...] = (
+    "ライブをスキップ",
+    "スキップしますか",
+)
+_LANDSCAPE_MV_SKIP_CONFIRM_LABELS: frozenset[str] = frozenset({
+    "スキップ",
+    "スキップする",
+    "はい",
+    "決定",
+    "決定する",
+})
+
+
+def _view_size(v: View, r: Any = None) -> tuple[float, float] | None:
+    """Return `(w, h)` for `v` (falling back to `r.service.scene_raw['size']`) when valid."""
     size = getattr(v, "size", None)
     if size is None and r is not None:
         raw = getattr(getattr(r, "service", None), "scene_raw", None)
@@ -16220,12 +16270,26 @@ def _is_landscape_mv_scene(v: View, r: Any = None, *, danger: Any = None) -> boo
             if isinstance(raw_size, (list, tuple)) and len(raw_size) == 2:
                 size = raw_size
     if not size or len(size) != 2:
-        return False
+        return None
     try:
         w, h = float(size[0]), float(size[1])
     except (TypeError, ValueError):
-        return False
-    if not (w > h > 0):
+        return None
+    if not (w > 0 and h > 0):
+        return None
+    return (w, h)
+
+
+def _is_landscape_frame(v: View, r: Any = None) -> bool:
+    """Return True when `v` has a valid landscape frame size (`w > h > 0`)."""
+    size = _view_size(v, r)
+    return size is not None and size[0] > size[1] > 0
+
+
+def _is_landscape_mv_scene(v: View, r: Any = None, *, danger: Any = None) -> bool:
+    """Return True when the current scene is a landscape frame (e.g. `960x540` post-Final-Exam
+    Live Concert MV) with no dialog, system interrupt, or dangerous overlay."""
+    if not _is_landscape_frame(v, r):
         return False
     if v.dialog is not None:
         return False
@@ -16234,6 +16298,103 @@ def _is_landscape_mv_scene(v: View, r: Any = None, *, danger: Any = None) -> boo
     if _has_system_interrupt_text(v):
         return False
     return True
+
+
+def _is_landscape_mv_reveal_candidate(v: View, r: Any = None, *, danger: DangerReport | None = None) -> bool:
+    """Return True when a post-final landscape MV frame is safe for a bounded center reveal tap:
+    landscape (`w > h`), no dialog, no danger/caution, no loading/interrupt, zero interactive
+    controls, and empty or minimal watermark-only OCR."""
+    checked_danger = danger if danger is not None else classify_danger(v)
+    if checked_danger.dangerous or checked_danger.matches:
+        return False
+    if not _is_landscape_mv_scene(v, r, danger=checked_danger):
+        return False
+    if _has_loading_text(v):
+        return False
+    if any(e.kind in ("button", "tile") for e in v.elements):
+        return False
+    non_empty = [e for e in v.elements if _clean(e.text)]
+    if len(non_empty) > 2:
+        return False
+    for e in non_empty:
+        ct = _clean(e.text)
+        if len(ct) > 32 or _is_skip_control_text(ct):
+            return False
+        upper = ct.upper()
+        if any(cue in ct or cue in upper for cue in _LANDSCAPE_MV_NON_WATERMARK_CUES):
+            return False
+    return True
+
+
+def _landscape_mv_skip_control(
+    v: View,
+    r: Any = None,
+    *,
+    danger: DangerReport | None = None,
+) -> tuple[str, El, str, bool] | None:
+    """Return `(action, el, reason, allow_unknown_dialog)` for a revealed landscape MV skip
+    button (`スキップ`/`SKIP`/`スキップする`) or its confirmation dialog (`ライブをスキップ`/
+    `スキップしますか` with `キャンセル` + unique confirm button). Strictly fail-closed."""
+    if not _is_landscape_frame(v, r):
+        return None
+    checked_danger = danger if danger is not None else classify_danger(v)
+    if checked_danger.dangerous or checked_danger.matches:
+        return None
+    if _has_system_interrupt_text(v) or _has_loading_text(v):
+        return None
+
+    if v.dialog is not None:
+        all_text = " ".join(_clean(e.text) for e in v.elements if e.text)
+        all_upper = all_text.upper()
+        if any(cue in all_text or cue in all_upper for cue in _LANDSCAPE_MV_FORBIDDEN_CUES):
+            return None
+        if not any(prompt in all_text for prompt in _LANDSCAPE_MV_SKIP_CONFIRM_PROMPTS):
+            return None
+        has_cancel = any(
+            e.kind == "button"
+            and e.state not in ("dim", "disabled")
+            and "キャンセル" in _clean(e.text)
+            for e in v.elements
+        )
+        if not has_cancel:
+            return None
+        confirm_btns = [
+            e
+            for e in v.elements
+            if e.kind == "button"
+            and e.state not in ("dim", "disabled")
+            and "キャンセル" not in _clean(e.text)
+            and (
+                _clean(e.text) in _LANDSCAPE_MV_SKIP_CONFIRM_LABELS
+                or _clean(e.text).upper() == "SKIP"
+            )
+        ]
+        if len(confirm_btns) != 1:
+            return None
+        confirm_el = confirm_btns[0]
+        allow_unknown_dialog = not _is_skip_control_text(confirm_el.text)
+        return (
+            "confirm_skip_landscape_mv",
+            confirm_el,
+            "confirm skip post-final landscape MV",
+            allow_unknown_dialog,
+        )
+
+    skip_btns = [
+        e
+        for e in v.elements
+        if e.kind == "button"
+        and e.state not in ("dim", "disabled")
+        and _is_skip_control_text(e.text)
+    ]
+    if len(skip_btns) != 1:
+        return None
+    return (
+        "skip_landscape_mv",
+        skip_btns[0],
+        "skip post-final landscape MV",
+        False,
+    )
 
 
 def _has_loading_text(v: View) -> bool:
@@ -19470,6 +19631,10 @@ async def produce_play(r: Run) -> str:
             for row in state.prior_history
         )
     )
+    mv_reveal_taps = 0
+    last_mv_reveal_frame = -LANDSCAPE_MV_REVEAL_MIN_FRAME_GAP
+    last_mv_reveal_ts: float | None = None
+    mv_skip_taps = 0
     seen_result = False
     steps_taken = 0
 
@@ -19574,6 +19739,74 @@ async def produce_play(r: Run) -> str:
                     and not state.retry_entry
                 ):
                     post_final_mv_budget = True
+            post_final_mv_active = (
+                not dry_run
+                and not state.retry_context
+                and not state.retry_entry
+                and state.week >= state.total_weeks
+                and (post_final_mv_budget or state.post_produce)
+            )
+            mv_skip = (
+                _landscape_mv_skip_control(v, r, danger=danger)
+                if (
+                    post_final_mv_active
+                    and mv_skip_taps < LANDSCAPE_MV_SKIP_MAX_TAPS
+                    and screen not in ("popup_reward", "result", "exam_ranking", "lesson_or_exam")
+                )
+                else None
+            )
+            if mv_skip is not None:
+                mv_action, mv_el, mv_reason, mv_allow_unknown_dlg = mv_skip
+                steps_taken += 1
+                await guarded_tap(
+                    r,
+                    guard,
+                    v,
+                    mv_el,
+                    mv_reason,
+                    allow_unknown_dialog=mv_allow_unknown_dlg,
+                    state=state,
+                    data_dir=data_dir,
+                )
+                mv_skip_taps += 1
+                unknown_streak = 0
+                unknown_streak_start_ts = None
+                no_tap_streak = 0
+                settling_streak = 0
+                post_skip_transition = True
+                event = {
+                    "ts": time.time(),
+                    "step": step_idx,
+                    "screen": screen,
+                    "week": state.week,
+                    "stamina": state.stamina,
+                    "max_stamina": state.max_stamina,
+                    "p_points": state.p_points,
+                    "stats": dict(state.stats),
+                    "dry_run": dry_run,
+                    "recommendation": {"action": mv_action, "reason": mv_reason},
+                    "planned_tap": {
+                        "label": mv_el.text,
+                        "point": list(mv_el.centre),
+                        "reason": mv_reason,
+                    },
+                }
+                state.history.append(event)
+                state.guard_audit = list(guard.audit_log)
+                save_run(data_dir, state, event)
+                await r.step(f"step {step_idx}: {mv_action} ({mv_el.text})")
+                await _emit_produce_live(
+                    r,
+                    state,
+                    active=True,
+                    screen=screen,
+                    step=step_idx,
+                    recommendation=event["recommendation"],
+                    planned_tap=event["planned_tap"],
+                )
+                _apply_post_tap_settle(r, SETTLE_MODERATE_S)
+                await nap(r, SETTLE_MODERATE_S)
+                continue
             if screen == "setup_wizard" and (report.get("parsed") or {}).get("detected_card_id"):
                 resolved = exact_idol(state.idol)
                 if resolved and resolved.id == report["parsed"]["detected_card_id"]:
@@ -19924,6 +20157,50 @@ async def produce_play(r: Run) -> str:
                     state.status = "stopped"
                     state.guard_audit = list(guard.audit_log)
                     event["reason"] = f"{wait_kind.capitalize()} limit reached ({attempts}/{limit}) · {summary}"
+                can_reveal_mv = (
+                    not reached_limit
+                    and is_landscape_mv
+                    and post_final_mv_active
+                    and mv_reveal_taps < LANDSCAPE_MV_REVEAL_MAX_TAPS
+                    and (
+                        mv_reveal_taps == 0
+                        or (
+                            (loading_streak - last_mv_reveal_frame) >= LANDSCAPE_MV_REVEAL_MIN_FRAME_GAP
+                            and last_mv_reveal_ts is not None
+                            and (v.ts - last_mv_reveal_ts) >= LANDSCAPE_MV_REVEAL_MIN_ELAPSED_S
+                        )
+                    )
+                    and _is_landscape_mv_reveal_candidate(v, r, danger=danger)
+                )
+                if can_reveal_mv:
+                    reveal_el = El("button", (0.5, 0.5, 0.0, 0.0), "MV画面", state="primary")
+                    reveal_reason = "reveal post-final landscape MV skip control"
+                    await guarded_tap(
+                        r,
+                        guard,
+                        v,
+                        reveal_el,
+                        reveal_reason,
+                        point=reveal_el.centre,
+                        state=state,
+                        data_dir=data_dir,
+                    )
+                    mv_reveal_taps += 1
+                    last_mv_reveal_frame = loading_streak
+                    last_mv_reveal_ts = v.ts
+                    event["recommendation"] = {
+                        "action": "reveal_landscape_mv_skip",
+                        "attempt": mv_reveal_taps,
+                        "reason": reveal_reason,
+                    }
+                    event["planned_tap"] = {
+                        "label": reveal_el.text,
+                        "point": list(reveal_el.centre),
+                        "reason": reveal_reason,
+                    }
+                    state.guard_audit = list(guard.audit_log)
+                    _apply_post_tap_settle(r, SETTLE_MODERATE_S)
+                    did_skip_tap = True
                 state.history.append(event)
                 save_run(data_dir, state, event)
                 await r.step(f"step {step_idx}: {wait_kind} ({attempts}/{limit}): {summary}")
@@ -19935,8 +20212,8 @@ async def produce_play(r: Run) -> str:
                     active=True,
                     screen=screen,
                     step=step_idx,
-                    recommendation=report["recommendation"],
-                    planned_tap=report["planned_tap"],
+                    recommendation=event["recommendation"],
+                    planned_tap=event["planned_tap"],
                 )
                 if is_hud_transition and not dry_run and animation_skip_streak < ANIMATION_SKIP_MAX_STREAK:
                     skip = _animation_control(v, danger=danger, post_produce=state.post_produce)
@@ -20013,6 +20290,10 @@ async def produce_play(r: Run) -> str:
                             return "stopped safely: expected the repeated final"
                         state.post_produce = False
                         post_final_mv_budget = False
+                        mv_reveal_taps = 0
+                        last_mv_reveal_frame = -LANDSCAPE_MV_REVEAL_MIN_FRAME_GAP
+                        last_mv_reveal_ts = None
+                        mv_skip_taps = 0
                         state.retry_context = None
                         reference = getattr(state, "_retry_roster", None)
                         if reference and reference[:2] == (state.campaign_origin, state.idol):

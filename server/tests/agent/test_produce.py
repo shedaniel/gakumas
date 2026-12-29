@@ -11484,7 +11484,7 @@ def test_keep_final_arms_post_final_mv_budget_normal_and_review_resume(tmp_path:
     )
     summary1 = asyncio.run(produce.produce_play(run1))
     assert "produce complete: rank SS, score 17,128" in summary1
-    assert [lbl for lbl, _, _ in run1.taps] == ["次へ", "SKIP", "TAPで次へ", "完了"]
+    assert [lbl for lbl, _, _ in run1.taps] == ["次へ", "MV画面", "MV画面", "SKIP", "TAPで次へ", "完了"]
     assert any(f"(95/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run1.steps)
 
     # 2. Normal in-run path (battle handoff sets `state.retry_context`, then W18 `exam_ranking`
@@ -11530,7 +11530,7 @@ def test_keep_final_arms_post_final_mv_budget_normal_and_review_resume(tmp_path:
     )
     summary2 = asyncio.run(produce.produce_play(run2))
     assert "produce complete: rank SS, score 17,128" in summary2
-    assert [lbl for lbl, _, _ in run2.taps] == ["SKIP", "次へ", "SKIP", "TAPで次へ", "完了"]
+    assert [lbl for lbl, _, _ in run2.taps] == ["SKIP", "次へ", "MV画面", "MV画面", "SKIP", "TAPで次へ", "完了"]
     assert any(f"(95/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run2.steps)
 
     # 3. Negative check: failed W18 `keep_final` (rank 4) on portrait empty frames stays bounded at 85.
@@ -23855,3 +23855,264 @@ def test_wave67r_merged_lower_stat_correction_negative_fail_closed(monkeypatch):
     assert "da" not in _run_case(base_v, ["1238", "1236", "1236", "1236", "1236", "1236"])
     # 7. Two overlapping merged boxes -> ambiguous, `da` rejected.
     assert "da" not in _run_case(_view_with_merged("138012362066", extra_merged=True), ["1236"] * 6)
+
+
+def _wave67t_exam_ranking_view(ts: float, *, failed: bool = False) -> View:
+    els = [
+        _el("text", "1st 葛城リーリヤ 386,351Pt", 0.1, 0.25, 0.6, 0.04),
+        _el("text", "2nd 有村麻央 267,673Pt", 0.1, 0.35, 0.6, 0.04),
+        _el("button", "次へ", 0.55, 0.86, 0.30, 0.06, state="primary"),
+    ]
+    if failed:
+        els.insert(0, _el("text", "不合格", 0.04, 0.10, 0.20, 0.04))
+    return View(els, ts=ts, size=(540, 960))
+
+
+def _make_wave67t_post_final_setup(tmp_path: Path, name: str, *, week: int = 18) -> tuple[Path, produce.ProduceState]:
+    d = tmp_path / name
+    prior = produce.ProduceState(
+        run_id=f"prior-{name}",
+        idol="葛城リーリヤ【白線】",
+        dry_run=False,
+        campaign_origin=f"prior-{name}",
+        week=week,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=20,
+        max_stamina=36,
+        history=[{"week": week, "screen": "lesson_or_exam" if week == 18 else "week_schedule"}],
+    )
+    produce.save_run(d, prior)
+    return d, prior
+
+
+def _wave67t_result_views(start_ts: float) -> list[View]:
+    return [
+        produce._as_view({
+            "ts": start_ts,
+            "size": [540, 960],
+            "elements": [
+                {"kind": "text", "box": [0.22, 0.14, 0.56, 0.045], "text": "最終プロデュース評価"},
+                {"kind": "text", "box": [0.36, 0.36, 0.28, 0.06], "text": "18200"},
+                {"kind": "text", "box": [0.43, 0.25, 0.14, 0.08], "text": "SS"},
+                {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAPで次へ"},
+            ],
+        }),
+        View(
+            [
+                _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+                _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+            ],
+            ts=start_ts + 1.0,
+            size=(540, 960),
+        ),
+    ]
+
+
+def test_wave67t_post_final_landscape_mv_bounded_reveal_and_passive_fallback(tmp_path: Path, monkeypatch):
+    """Post-final landscape MV empty/watermark OCR performs at most 2 bounded center reveal taps
+    (spaced >= 3 frames and >= 5s) then falls back seamlessly to passive wait on unskippable MV."""
+    async def fake_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "SETTLE_MODERATE_S", 0.0)
+
+    d, prior = _make_wave67t_post_final_setup(tmp_path, "unskippable_mv", week=18)
+    views: list[View] = [_wave67t_exam_ranking_view(999.0)]
+    ts = 1000.0
+    for i in range(25):
+        els = [_el("text", "♪", 0.45, 0.85, 0.10, 0.04)] if i % 5 == 0 else []
+        views.append(View(els, ts=ts, size=(960, 540)))
+        ts += 1.0
+    views.extend(_wave67t_result_views(ts + 1.0))
+
+    run = FakeProduceRun(
+        views,
+        args={"dry_run": "0", "idol": prior.idol, "resume_campaign": prior.run_id, "max_steps": "40"},
+        data_dir=d,
+    )
+    summary = asyncio.run(produce.produce_play(run))
+    assert "produce complete: rank SS, score 18,200" in summary
+
+    reveal_taps = [(lbl, pt) for lbl, _, pt in run.taps if lbl == "MV画面"]
+    assert len(reveal_taps) == produce.LANDSCAPE_MV_REVEAL_MAX_TAPS == 2
+    assert all(pt == pytest.approx((0.5, 0.5)) for _, pt in reveal_taps)
+    assert [lbl for lbl, _, _ in run.taps] == ["次へ", "MV画面", "MV画面", "TAPで次へ", "完了"]
+    assert any(f"(25/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run.steps)
+
+
+def test_wave67t_post_final_landscape_mv_reveal_skip_and_confirm_dialog(tmp_path: Path, monkeypatch):
+    """Post-final landscape MV reveal tap -> unique enabled `スキップ`/`SKIP`/`スキップする` tap
+    -> optional `ライブをスキップ`/`スキップしますか` confirmation dialog -> clean completion."""
+    async def fake_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "SETTLE_MODERATE_S", 0.0)
+
+    cases = [
+        ("skip_jp", "スキップ", 0.05, "ライブをスキップ", "スキップ"),
+        ("skip_en", "SKIP", 0.05, "スキップ確認", "はい"),
+        ("skip_mid_btn", "スキップする", 0.50, "確認", "決定"),
+    ]
+    for name, skip_lbl, skip_y, dlg_title, confirm_lbl in cases:
+        d, prior = _make_wave67t_post_final_setup(tmp_path, name, week=18)
+        skip_btn = _el("button", skip_lbl, 0.82, skip_y, 0.14, 0.08, state="primary")
+        confirm_btn = _el("button", confirm_lbl, 0.55, 0.62, 0.20, 0.09, state="primary")
+        views = [
+            _wave67t_exam_ranking_view(1999.0),
+            View([], ts=2000.0, size=(960, 540)),
+            View([skip_btn], ts=2001.0, size=(960, 540)),
+            View(
+                [
+                    _el("dialog", dlg_title, 0.20, 0.25, 0.60, 0.50),
+                    _el("text", "ライブをスキップしますか？", 0.25, 0.40, 0.50, 0.08),
+                    _el("button", "キャンセル", 0.25, 0.62, 0.20, 0.09, state="secondary"),
+                    confirm_btn,
+                ],
+                ts=2002.0,
+                size=(960, 540),
+            ),
+            *_wave67t_result_views(2003.0),
+        ]
+        run = FakeProduceRun(
+            views,
+            args={"dry_run": "0", "idol": prior.idol, "resume_campaign": prior.run_id, "max_steps": "20"},
+            data_dir=d,
+        )
+        summary = asyncio.run(produce.produce_play(run))
+        assert "produce complete: rank SS, score 18,200" in summary, name
+        assert [lbl for lbl, _, _ in run.taps] == ["次へ", "MV画面", skip_lbl, confirm_lbl, "TAPで次へ", "完了"], name
+        assert run.taps[2][2] == pytest.approx(skip_btn.centre), name
+        assert run.taps[3][2] == pytest.approx(confirm_btn.centre), name
+
+
+def test_wave67t_landscape_mv_skip_fail_closed_negatives(tmp_path: Path, monkeypatch):
+    """Fail-closed negative cases: portrait frames, pre-W18 weeks, uncleared W18, dangerous/retire/
+    billing dialogs, ambiguous/dim skip buttons, and loading overlays MUST NOT reveal-tap or confirm."""
+    async def fake_sleep(seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "SETTLE_MODERATE_S", 0.0)
+
+    # 1. Pure helper negatives.
+    v_portrait = View([], ts=10.0, size=(540, 960))
+    assert not produce._is_landscape_mv_reveal_candidate(v_portrait)
+    assert produce._landscape_mv_skip_control(
+        View([_el("button", "スキップ", 0.82, 0.05, 0.14, 0.08, state="primary")], ts=10.0, size=(540, 960))
+    ) is None
+
+    v_loading = View([_el("text", "NOW LOADING", 0.4, 0.5, 0.2, 0.05)], ts=10.0, size=(960, 540))
+    assert not produce._is_landscape_mv_reveal_candidate(v_loading)
+
+    v_with_btn = View([_el("button", "カメラ", 0.1, 0.1, 0.1, 0.06, state="secondary")], ts=10.0, size=(960, 540))
+    assert not produce._is_landscape_mv_reveal_candidate(v_with_btn)
+
+    v_dim_skip = View([_el("button", "スキップ", 0.82, 0.05, 0.14, 0.08, state="dim")], ts=10.0, size=(960, 540))
+    assert produce._landscape_mv_skip_control(v_dim_skip) is None
+
+    v_dup_skip = View(
+        [
+            _el("button", "スキップ", 0.82, 0.05, 0.14, 0.08, state="primary"),
+            _el("button", "SKIP", 0.10, 0.05, 0.14, 0.08, state="primary"),
+        ],
+        ts=10.0,
+        size=(960, 540),
+    )
+    assert produce._landscape_mv_skip_control(v_dup_skip) is None
+
+    # Dialogs with jewel / shop / billing / retire cues or missing cancel/prompt MUST be rejected.
+    for bad_body in (
+        "ジュエルを消費してスキップしますか？",
+        "ショップへ移動してライブをスキップしますか？",
+        "リタイアしてライブをスキップしますか？",
+        "プロデュースを諦めますか？ ライブをスキップ",
+        "¥1,000 ライブをスキップしますか？",
+    ):
+        v_bad_dlg = View(
+            [
+                _el("dialog", "確認", 0.20, 0.25, 0.60, 0.50),
+                _el("text", bad_body, 0.25, 0.40, 0.50, 0.08),
+                _el("button", "キャンセル", 0.25, 0.62, 0.20, 0.09, state="secondary"),
+                _el("button", "はい", 0.55, 0.62, 0.20, 0.09, state="primary"),
+            ],
+            ts=10.0,
+            size=(960, 540),
+        )
+        assert not produce._is_landscape_mv_reveal_candidate(v_bad_dlg), bad_body
+        assert produce._landscape_mv_skip_control(v_bad_dlg) is None, bad_body
+
+    v_no_cancel_dlg = View(
+        [
+            _el("dialog", "確認", 0.20, 0.25, 0.60, 0.50),
+            _el("text", "ライブをスキップしますか？", 0.25, 0.40, 0.50, 0.08),
+            _el("button", "はい", 0.55, 0.62, 0.20, 0.09, state="primary"),
+        ],
+        ts=10.0,
+        size=(960, 540),
+    )
+    assert produce._landscape_mv_skip_control(v_no_cancel_dlg) is None
+
+    # 2. End-to-end portrait frames after W18 cleared -> zero reveal taps.
+    d_port, prior_port = _make_wave67t_post_final_setup(tmp_path, "portrait_post_final", week=18)
+    port_views = [_wave67t_exam_ranking_view(2999.0), *[View([], ts=3000.0 + i, size=(540, 960)) for i in range(8)]]
+    port_views.extend(_wave67t_result_views(3010.0))
+    run_port = FakeProduceRun(
+        port_views,
+        args={"dry_run": "0", "idol": prior_port.idol, "resume_campaign": prior_port.run_id, "max_steps": "20"},
+        data_dir=d_port,
+    )
+    summary_port = asyncio.run(produce.produce_play(run_port))
+    assert "produce complete" in summary_port
+    assert "MV画面" not in [lbl for lbl, _, _ in run_port.taps]
+
+    # 3. End-to-end pre-W18 week (W10) with landscape empty frames -> zero reveal taps.
+    d_w10, prior_w10 = _make_wave67t_post_final_setup(tmp_path, "pre_w18_landscape", week=10)
+    w10_views = [_wave67t_exam_ranking_view(3999.0), *[View([], ts=4000.0 + i, size=(960, 540)) for i in range(6)]]
+    run_w10 = FakeProduceRun(
+        w10_views,
+        args={"dry_run": "0", "idol": prior_w10.idol, "resume_campaign": prior_w10.run_id, "max_steps": "5"},
+        data_dir=d_w10,
+    )
+    asyncio.run(produce.produce_play(run_w10))
+    assert "MV画面" not in [lbl for lbl, _, _ in run_w10.taps]
+
+    # 4. End-to-end W18 failed exam_ranking (not cleared) -> zero reveal taps.
+    d_pre, prior_pre = _make_wave67t_post_final_setup(tmp_path, "w18_failed_landscape", week=18)
+    pre_views = [_wave67t_exam_ranking_view(4999.0, failed=True), *[View([], ts=5000.0 + i, size=(960, 540)) for i in range(6)]]
+    run_pre = FakeProduceRun(
+        pre_views,
+        args={"dry_run": "0", "idol": prior_pre.idol, "resume_campaign": prior_pre.run_id, "max_steps": "5"},
+        data_dir=d_pre,
+    )
+    asyncio.run(produce.produce_play(run_pre))
+    assert "MV画面" not in [lbl for lbl, _, _ in run_pre.taps]
+
+    # 5. End-to-end landscape dialog with jewel cue -> GuardBlocked, zero reveal/confirm taps.
+    d_jewel, prior_jewel = _make_wave67t_post_final_setup(tmp_path, "jewel_dlg_landscape", week=18)
+    jewel_view = View(
+        [
+            _el("dialog", "確認", 0.20, 0.25, 0.60, 0.50),
+            _el("text", "ジュエルを消費してライブをスキップしますか？", 0.25, 0.40, 0.50, 0.08),
+            _el("button", "キャンセル", 0.25, 0.62, 0.20, 0.09, state="secondary"),
+            _el("button", "はい", 0.55, 0.62, 0.20, 0.09, state="primary"),
+        ],
+        ts=6000.0,
+        size=(960, 540),
+    )
+    run_jewel = FakeProduceRun(
+        [_wave67t_exam_ranking_view(5999.0), jewel_view],
+        args={"dry_run": "0", "idol": prior_jewel.idol, "resume_campaign": prior_jewel.run_id, "max_steps": "5"},
+        data_dir=d_jewel,
+    )
+    with pytest.raises(produce.GuardBlocked):
+        asyncio.run(produce.produce_play(run_jewel))
+    assert [lbl for lbl, _, _ in run_jewel.taps] == ["次へ"]
