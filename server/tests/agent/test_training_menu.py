@@ -988,3 +988,198 @@ def test_w17_training_grid_rereads_dropped_p_points_and_exits_after_declined_pic
     assert rep_unverified["planned_tap"] is None
     assert rep_unverified["recommendation"]["best"]["kind"] == "wait_training_grid"
     assert rep_unverified["recommendation"]["best"]["reason"] == "unknown training balance"
+
+
+def test_wave70g_training_zero_balance_grid_exits_and_rereads_truncated_stamina():
+    """Live Run #28 W9 step 83-86 regression (`20261229-193123-初-legend-氷渡香名江_メタモルフォーゼ_`):
+    After spending the last 70P on `鳴り止まない拍手+` (`balance=0`) and returning via `一覧に戻る`
+    with `カスタマイズ可能スキルカードあと1枚`, PP-OCR dropped both `29` from `29/30` (leaving `/30`)
+    and the single-digit `0` P-point badge (`cs.p_points is None`).
+    1) `_reread_week_stamina` recovers `29/30` from a truncated `/30` anchor without crossing left
+       controls, unblocking `_reread_week_p_points` to recover `0` P-points.
+    2) Even when `cs.p_points` remains `None`, `corroborated_zero_balance_grid` + `completed_grid`
+       recognize the verified `0` balance on a settled grid where every non-dim card has `Pポイント不足`,
+       and `scout_scene` plans the anchored `終了` tap with `ProduceGuard.check_tap == 'allow'`.
+    3) Non-zero balances, uncorroborated history, pending spends, missing `Pポイント不足` badges,
+       open dialogs/confirm modals, and active `tokubetsu_target_card` all stay strictly fail-closed."""
+    from types import SimpleNamespace
+    from gk.agent import training
+    from gk.agent.produce_guard import ProduceGuard
+
+    def _grid_view(*, include_badges=True, dialog=None, p_points_el=None):
+        els = [
+            El("button", (0.0444, 0.0187, 0.2222, 0.0917), "特別指導", "secondary"),
+            El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基准 300", "secondary"),
+            El("button", (0.0593, 0.3865, 0.2741, 0.0708), "集中+ P 70", "dim"),
+            El("button", (0.363, 0.3865, 0.2741, 0.0708), "好調+ P 70", "dim"),
+            El("button", (0.3222, 0.8167, 0.3556, 0.0625), "カスタマイズ", "dim"),
+            El("button", (0.7926, 0.8177, 0.2074, 0.0604), "終了", "secondary"),
+            El("text", (0.5167, 0.0437, 0.0796, 0.0229), "/30"),
+            El("text", (0.263, 0.1375, 0.3481, 0.0271), "鳴り止まない拍手+"),
+            El("text", (0.3944, 0.176, 0.1241, 0.026), "集中+5"),
+            El("text", (0.3944, 0.2042, 0.1963, 0.025), "好調5ターン"),
+            El("text", (0.3944, 0.2313, 0.3315, 0.0271), "消費体力減少3ターン"),
+            El("text", (0.2667, 0.2625, 0.3667, 0.0208), "重複不可レッスン中1回"),
+            El("text", (0.3519, 0.3573, 0.2963, 0.0177), "カスタマイズメニュー"),
+            El("text", (0.0685, 0.4542, 0.2593, 0.0229), "カスタマイズ上限"),
+            El("text", (0.3685, 0.4542, 0.2611, 0.0229), "カスタマイズ上限"),
+            El("text", (0.2463, 0.7854, 0.5111, 0.0177), "カスタマイズ可能スキルカードあと1枚"),
+            El("tile", (0.05, 0.1417, 0.2037, 0.1146), "鳴り止まない拍手", tile_class="card"),
+            El("tile", (0.0667, 0.4958, 0.2, 0.1125), "軽い足取り+", tile_class="card"),
+            El("tile", (0.2889, 0.4969, 0.2, 0.1125), "軌道修正+", tile_class="card"),
+            El("tile", (0.7333, 0.6208, 0.2, 0.1125), "柔らかな光の中で", "dim", tile_class="card"),
+        ]
+        if include_badges:
+            els.extend([
+                El("text", (0.0852, 0.4979, 0.1648, 0.0177), "Pポイント不足"),
+                El("text", (0.2981, 0.4979, 0.1741, 0.0177), "Pポイント不足"),
+            ])
+        if p_points_el is not None:
+            els.append(p_points_el)
+        if dialog is not None:
+            els.append(dialog)
+        return View(els, 1798573041.97)
+
+    v_nari = {
+        "effects": [{"kind": "value", "line": "好調3ターン", "to": "好調5ターン"}],
+        "source": "master",
+        "picks": ["好調+"],
+        "pick_counts": [0, 1],
+    }
+
+    def _make_state(history, *, p_points=0, pending_cost=None, target_card=None, selected_slot=None):
+        return produce.ProduceState(
+            run_id="t-w9-pp0",
+            idol="氷渡香名江【メタモルフォーゼ】",
+            plan="センス",
+            week=9,
+            p_points=p_points,
+            deck=["軽い足取り+", "軌道修正+", "鳴り止まない拍手+"],
+            custom_cards={"鳴り止まない拍手+": v_nari},
+            custom_card_slots={"鳴り止まない拍手+": [6, 7]},
+            custom_receipts={"鳴り止まない拍手+": {"variant": v_nari, "slot": [6, 7], "copies": 1}},
+            tokubetsu_customize_count=1,
+            tokubetsu_pending_cost=pending_cost,
+            tokubetsu_target_card=target_card,
+            tokubetsu_selected_slot=selected_slot,
+            history=history,
+        )
+
+    verified_hist = [
+        {
+            "ts": 1798573000.0,
+            "week": 9,
+            "screen": "consult",
+            "p_points": 0,
+            "recommendation": {
+                "best": {"kind": "ack_custom_receipt", "target": "鳴り止まない拍手+", "cost": 70, "balance": 0}
+            },
+            "planned_tap": {"label": "鳴り止まない拍手+をカスタマイズしました", "point": [0.4917, 0.7714]},
+        },
+        {
+            "ts": 1798573005.0,
+            "week": 9,
+            "screen": "consult",
+            "p_points": 0,
+            "recommendation": {
+                "best": {
+                    "kind": "cancel_custom_picker",
+                    "target": "鳴り止まない拍手+",
+                    "reason": "verified maximum levels on this card",
+                }
+            },
+            "planned_tap": {"label": "一覧に戻る", "point": [0.29725, 0.84795]},
+        },
+    ]
+
+    # 1. `_reread_week_stamina` recovers truncated `/30` -> `29/30`, unblocking `_reread_week_p_points` -> `0`.
+    v_grid = _grid_view()
+    calls: list[tuple[int, int]] = []
+
+    class _FakeRun:
+        def __init__(self):
+            self._frame = np.zeros((960, 540, 3), dtype=np.uint8)
+            self.service = SimpleNamespace(reader=self._reader)
+
+        def _reader(self, img):
+            calls.append(img.shape[:2])
+            if len(calls) == 1:
+                return {"elements": [{"kind": "text", "text": "29/30", "box": [0.1, 0.1, 0.8, 0.8]}]}
+            return {"elements": [{"kind": "text", "text": "0", "box": [0.2, 0.2, 0.6, 0.6]}]}
+
+        async def frame(self):
+            return self._frame
+
+    async def _run_reread():
+        r = _FakeRun()
+        v_stam = await produce._reread_week_stamina(r, v_grid)
+        v_pp = await produce._reread_week_p_points(r, v_stam, state=_make_state(verified_hist))
+        return v_stam, v_pp
+
+    v_stam, v_pp = asyncio.run(_run_reread())
+    assert (produce.parse_week_status(v_stam).stamina, produce.parse_week_status(v_stam).max_stamina) == (29, 30)
+    assert produce.parse_week_status(v_pp).p_points == 0
+    assert produce.parse_consult_screen(v_pp).p_points == 0
+
+    # 2. Positive: direct `scout_scene` with dropped `0` (`cs.p_points is None`) exits via anchored `終了`.
+    st_ok = _make_state(verified_hist)
+    cs_grid = produce.parse_consult_screen(v_grid)
+    assert cs_grid.p_points is None
+    assert training.corroborated_zero_balance_grid(v_grid, cs_grid, st_ok) is True
+    assert training.completed_grid(v_grid, cs_grid, st_ok) is True
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v_grid, st_ok, guard=guard)
+    assert rep["screen"] == "consult"
+    assert rep["recommendation"]["best"]["kind"] == "exit"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "終了"
+    assert guard.check_tap(v_grid, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 3. Fail-closed negatives:
+    # 3a. Non-zero balance (`st.p_points == 40`) must NOT bypass `unknown training balance`.
+    st_nonzero = _make_state(
+        [{**verified_hist[1], "p_points": 40}],
+        p_points=40,
+    )
+    assert training.corroborated_zero_balance_grid(v_grid, cs_grid, st_nonzero) is False
+    rep_nz = produce.scout_scene(v_grid, st_nonzero, guard=guard)
+    assert rep_nz["planned_tap"] is None
+    assert rep_nz["recommendation"]["best"] == {"kind": "wait_training_grid", "reason": "unknown training balance"}
+
+    # 3b. Uncorroborated history (empty or unverified `confirm_customize` / pending cost) fails closed.
+    for st_bad in (
+        _make_state([]),
+        _make_state(verified_hist, pending_cost=70),
+        _make_state([
+            *verified_hist,
+            {
+                "ts": 1798573010.0,
+                "week": 9,
+                "screen": "consult",
+                "p_points": 0,
+                "recommendation": {"best": {"kind": "confirm_customize", "target": "軽い足取り+", "cost": 40}},
+                "planned_tap": {"label": "実行する", "point": [0.69, 0.90]},
+            },
+        ]),
+        _make_state(verified_hist, target_card="軽い足取り+", selected_slot=[2, 6]),
+    ):
+        assert training.corroborated_zero_balance_grid(v_grid, cs_grid, st_bad) is False
+        rep_bad = produce.scout_scene(v_grid, st_bad, guard=guard)
+        assert rep_bad["planned_tap"] is None
+        assert rep_bad["recommendation"]["best"]["kind"] == "wait_training_grid"
+        assert rep_bad["recommendation"]["best"]["reason"] == "unknown training balance"
+
+    # 3c. Missing `Pポイント不足` badge on any non-dim grid card fails closed.
+    v_no_badges = _grid_view(include_badges=False)
+    cs_no_badges = produce.parse_consult_screen(v_no_badges)
+    assert training.corroborated_zero_balance_grid(v_no_badges, cs_no_badges, _make_state(verified_hist)) is False
+    rep_nb = produce.scout_scene(v_no_badges, _make_state(verified_hist), guard=guard)
+    assert rep_nb["planned_tap"] is None
+    assert rep_nb["recommendation"]["best"] == {"kind": "wait_training_grid", "reason": "unknown training balance"}
+
+    # 3d. Open dialog / confirm modal fails closed.
+    v_dialog = _grid_view(dialog=El("dialog", (0.1, 0.2, 0.8, 0.6), "カスタマイズ実行確認"))
+    cs_dialog = produce.parse_consult_screen(v_dialog)
+    assert training.corroborated_zero_balance_grid(v_dialog, cs_dialog, _make_state(verified_hist)) is False
+    rep_dlg = produce.scout_scene(v_dialog, _make_state(verified_hist), guard=guard)
+    assert rep_dlg["planned_tap"] is None

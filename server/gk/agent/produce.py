@@ -7257,7 +7257,8 @@ def _plan_tokubetsu_shido(v, cs, st, result, *, deals, frame, pending):
             "both customizations acknowledged and no further cards available",
             scored=training.declined_remaining_custom(st),
         )
-    if cs.p_points is None:
+    zero_balance_ok = training.corroborated_zero_balance_grid(v, cs, st, frame=frame)
+    if cs.p_points is None and not zero_balance_ok:
         return wait("unknown training balance")
     completed = training.completed_grid(v, cs, st, frame=frame)
     if not completed and (menu := training.plan_menu(v, cs, st, result, frame, deals)):
@@ -8888,23 +8889,40 @@ async def _reread_week_stamina(r: Run, v: View) -> View:
         and 0.28 <= e.centre[0] <= 0.72
         and 0.0 < e.centre[1] < 0.12
         and e.box[2] > 0 and e.box[3] > 0
-        and re.fullmatch(r"[^\d\s/]{0,2}(?:\d{4,7}|\d{1,3}[/|｜lI!]\d{1,3})", norm(e.text))
+        and re.fullmatch(r"[^\d\s/]{0,2}(?:\d{4,7}|\d{1,3}[/|｜lI!]\d{1,3}|[/|｜]\d{1,3})", norm(e.text))
         and (p_el is None or e.centre[1] < p_el.centre[1])
     ]
     if len(candidates) != 1:
         return v
     el = candidates[0]
+    bx, by, bw, bh = el.box
+    if re.fullmatch(r"[/|｜]\d{1,3}", norm(el.text)):
+        left_limit = max(
+            (
+                e.box[0] + e.box[2] + 0.005
+                for e in v.elements
+                if e.kind in ("text", "button")
+                and e.box[0] + e.box[2] < bx
+                and e.box[1] < by + bh
+                and e.box[1] + e.box[3] > by
+            ),
+            default=0.0,
+        )
+        crop_x0 = max(left_limit, bx - 1.2 * bw)
+        crop_box = (crop_x0, by, (bx + bw) - crop_x0, bh)
+    else:
+        crop_box = el.box
     from gk.agent.actions import Failed
     try:
         frame = await r.frame()
     except (Failed, OSError, TimeoutError):
         return v
     for scale in (2, 3):
-        joined = await _reread_crop_text(frame, el.box, reader, scale=scale)
+        joined = await _reread_crop_text(frame, crop_box, reader, scale=scale)
         if not joined:
             continue
         updated = View(
-            [El(e.kind, e.box, joined, e.state, e.badge, e.tile_class) if e is el else e for e in v.elements],
+            [El(e.kind, crop_box, joined, e.state, e.badge, e.tile_class) if e is el else e for e in v.elements],
             v.ts,
         )
         updated_ws = parse_week_status(updated)

@@ -1993,6 +1993,45 @@ def verified_prior_balance(st) -> bool:
     return False
 
 
+def corroborated_zero_balance_grid(view: View, cs, st, *, frame=None) -> bool:
+    """True on a settled 特別指導 card grid when OCR dropped `0` P-points, `st.p_points == 0`
+    was just verified on this visit, and every non-dim grid card carries `Pポイント不足`."""
+    if (
+        view.dialog
+        or not cs.is_tokubetsu_shido
+        or cs.is_custom_picker
+        or cs.is_customize_confirm
+        or cs.is_exit_confirm
+        or cs.p_points is not None
+        or st.p_points != 0
+        or not verified_prior_balance(st)
+        or getattr(st, "tokubetsu_target_card", None)
+        or getattr(st, "tokubetsu_selected_slot", None)
+        or (cs.upgrade_el is not None and cs.upgrade_el.state != "dim")
+        or not cs.cards
+        or any(norm(e.text) in ("実行する", "一覧に戻る") for e in view.all("button"))
+    ):
+        return False
+    active_cards = 0
+    for card in cs.cards:
+        el = getattr(card, "el", None)
+        if el is None:
+            return False
+        if frame is not None:
+            reading = tile_evidence(frame, el)
+            if reading is None:
+                return False
+            _, shaded = reading
+            if shaded:
+                continue
+        elif el.state == "dim":
+            continue
+        active_cards += 1
+        if not has_insufficient_pp_badge(view, el):
+            return False
+    return active_cards > 0
+
+
 def exhausted_grid(view, cs, st):
     """Both slots paid and independently confirmed, no remaining customization or other service."""
     from gk.agent import produce
@@ -2054,7 +2093,8 @@ def completed_grid(view, cs, st, *, frame=None):
     from gk.exam import resolve, customs
     if (view.dialog or not cs.is_tokubetsu_shido or cs.is_custom_picker
             or not cs.customize_el or not cs.exit_el
-            or cs.p_points != st.p_points or not cs.selected_name or not cs.cards
+            or not (cs.p_points == st.p_points or corroborated_zero_balance_grid(view, cs, st, frame=frame))
+            or not cs.selected_name or not cs.cards
             or st.tokubetsu_target_card or st.tokubetsu_selected_slot
             or any(norm(e.text) in ("実行する", "一覧に戻る") for e in view.all("button"))):
         return False
