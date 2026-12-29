@@ -441,6 +441,13 @@ def receipt_lines(view):
         badge = tile_stamina[0]
         edits[id(badge)] = [replace(badge, text=norm(badge.text).lstrip("-−"))]
     effects = {norm(line) for variant in entry["variants"] for line in variant["lines"]}
+
+    def _match_effect(candidate: str) -> str | None:
+        if candidate in effects:
+            return candidate
+        cand = ocr_norm.match_canonical(candidate, effects)
+        return cand if cand and supply.effect_matches(candidate, cand) else None
+
     icon_fragments = [
         e for e in view.elements
         if id(e) not in edits
@@ -510,16 +517,7 @@ def receipt_lines(view):
             edits[id(first)] = [replace(first, kind="text", text=target, box=trimmed_box)]
             continue
         if (stripped := training.strip_inline_stat_icons(joined)) != joined:
-            target = (
-                stripped
-                if stripped in effects
-                else (
-                    cand
-                    if (cand := ocr_norm.match_canonical(stripped, effects))
-                    and supply.effect_matches(stripped, cand)
-                    else None
-                )
-            )
+            target = _match_effect(stripped)
             if target is not None:
                 trimmed_box = (
                     training.trim_tall_icon_box(first, normal_rows, typ_h)
@@ -575,22 +573,13 @@ def receipt_lines(view):
             joined_clean += training.strip_inline_stat_icons(
                 ocr_norm.strip_icon_glyphs(nxt_norm, strip_p=False)
             )
-            target = (
-                joined
-                if joined in effects
-                else (cand if (cand := ocr_norm.match_canonical(joined, effects)) and supply.effect_matches(joined, cand) else None)
-            )
+            target = _match_effect(joined)
             if target is None and joined_clean != joined:
-                target = (
-                    joined_clean
-                    if joined_clean in effects
-                    else (
-                        cand
-                        if (cand := ocr_norm.match_canonical(joined_clean, effects))
-                        and supply.effect_matches(joined_clean, cand)
-                        else None
-                    )
-                )
+                target = _match_effect(joined_clean)
+            if target is None:
+                joined_stripped = training.strip_inline_stat_icons(joined_clean)
+                if joined_stripped != joined_clean:
+                    target = _match_effect(joined_stripped)
             if target is not None:
                 best_match = (j, target)
             prev = nxt

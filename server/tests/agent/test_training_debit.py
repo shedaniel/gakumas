@@ -4521,3 +4521,179 @@ def test_run26_w17_leading_stroke_tile_and_title_dash_receipt(monkeypatch):
         assert not raw["allowed"], label
         assert raw["decision"] == "block", label
         assert raw["category"] == expected_cat, (label, raw)
+
+
+def test_run27_w17_inline_icon_glyph_between_wrapped_effect_fragments(monkeypatch):
+    """Wave 67S: Live Run #27 W17 `深呼吸+` (`好調+`, 40P, 420->380, picks 0,1,2) replay & fail-closed guards.
+
+    Root cause fixed in `training_debit.receipt_lines()`:
+    When PP-OCR emits an inline stat icon (here the `好調` diamond read as `日`) as a separate
+    text box between `集中が3以上の場合、` and `好調` on a wrapped effect line (`5ターン` on the
+    next row), `training._preview_matches()` applied `training.strip_inline_stat_icons()` to the
+    joined line (`集中が3以上の場合、日好調5ターン` -> `集中が3以上の場合、好調5ターン`) and
+    passed `verify()`, while `receipt_lines()` only called `strip_inline_stat_icons()` per
+    fragment and never on the concatenated `joined_clean`, leaving `日` unmerged so Rust
+    `guard_check_training` rejected with `GUARD BLOCKED [blind_confirm]`.
+    """
+    import numpy as np
+    from gk.agent import produce_guard, training
+    from gk.exam import customs, _rust
+
+    st = p.ProduceState(run_id="sample-run27-w17-shinkokyu", idol="氷渡香名江【メタモルフォーゼ】", plan="センス")
+    st.campaign_origin = "sample-run27-w17-shinkokyu"
+    st.week = st.total_weeks - 1
+    st.final_visit_confirmed = True
+    st.p_points = 420
+    st.deck = ["深呼吸+", "ハイタッチ+"]
+    entry = customs.master_customs()[customs.fold("深呼吸+")]
+    prev_variant = next(v for v in entry["variants"] if v["picks"] == [0, 1, 1])
+    prev_record = {**customs.master_variant(entry, prev_variant), "pick_counts": [0, 1, 1]}
+    st.custom_cards["深呼吸+"] = prev_record
+    st.custom_card_slots["深呼吸+"] = [4, 6]
+    st.custom_receipts["深呼吸+"] = {"variant": dict(prev_record), "slot": [4, 6], "copies": 1}
+
+    step = next(
+        s for s in p._training_steps("深呼吸+", st)
+        if s["option_label"] == "好調+" and s["cost"] == 40 and s["record"]["pick_counts"] == [0, 1, 2]
+    )
+    st.tokubetsu_target_card = "深呼吸+"
+    st.tokubetsu_target_option = step["option_label"]
+    st.tokubetsu_selected_slot = [4, 6]
+    st.tokubetsu_pending_variant = step["record"]
+    st.tokubetsu_pending_cost = step["cost"]
+
+    def _run27_modal(
+        ts: float,
+        *,
+        fee: str = "40",
+        after_p: str = "380",
+        tile_text: str = "深呼吸",
+        title_text: str = "深呼吸+",
+        inline_glyph: str | None = "日",
+        include_prompt: bool = True,
+        extra: list[p.El] | None = None,
+    ) -> p.View:
+        els = [
+            p.El("button", (0.037, 0.1417, 0.7667, 0.049), "カスタマイズ実行確認", state="secondary"),
+            p.El("text", (0.4444, 0.2771, 0.1093, 0.0302), "好調+"),
+            p.El("text", (0.4889, 0.3167, 0.0593, 0.025), fee),
+            p.El("button", (0.0741, 0.6604, 0.4185, 0.075), "420", state="secondary"),
+            p.El("button", (0.4926, 0.6604, 0.1407, 0.075), "→", state="secondary"),
+            p.El("button", (0.6333, 0.6604, 0.2926, 0.075), after_p, state="secondary"),
+            p.El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", state="secondary"),
+            p.El("button", (0.5222, 0.8771, 0.35, 0.0583), "実行する", state="primary"),
+            p.El("text", (0.4556, 0.0531, 0.1407, 0.026), "28/30"),
+            p.El("text", (0.5074, 0.0844, 0.1, 0.0312), "420"),
+            p.El("text", (0.0741, 0.3573, 0.1222, 0.0302), "実行後"),
+            p.El("text", (0.2833, 0.3979, 0.1667, 0.0365), title_text, badge=True),
+            p.El("text", (0.4167, 0.4271, 0.1333, 0.0302), "集中+4"),
+            p.El("text", (0.4185, 0.4542, 0.3185, 0.0302), "集中が3以上の場合、"),
+            p.El("text", (0.8056, 0.4542, 0.087, 0.0312), "好調"),
+            p.El("text", (0.2889, 0.4854, 0.1296, 0.025), "5ターン"),
+            p.El("text", (0.3574, 0.7708, 0.3148, 0.024), "次回以降表示しない"),
+            p.El("text", (0.1852, 0.8083, 0.6296, 0.026), "「メ二ュ>設定」からいつでも変更できます。"),
+            p.El("badge", (0.237, 0.45, 0.0204, 0.0115), ""),
+            p.El("tile", (0.0778, 0.4031, 0.2, 0.1125), tile_text, tile_class="card", ref={"kind": "card", "id": 73}),
+        ]
+        if include_prompt:
+            els.append(p.El("text", (0.0852, 0.2188, 0.8222, 0.0208), "Pポイントを消費して以下のカスタマイズを実行します"))
+        if inline_glyph is not None:
+            els.append(p.El("text", (0.7444, 0.4458, 0.0815, 0.0469), inline_glyph))
+        if extra:
+            els.extend(extra)
+        return p.View(els, ts)
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda *_a, **_kw: (True, False))
+    monkeypatch.setattr(p, "_rank_training", lambda *_a, **_kw: (step, 1673.88))
+
+    reason = "confirm verified training at 40P 深呼吸+ 好調+ 0,1,2"
+    quote_json = json.dumps(
+        dict(
+            name="深呼吸+",
+            card_id=entry["id"],
+            previous=[0, 1, 1],
+            option="好調+",
+            next=[0, 1, 2],
+            cost=40,
+            balance=420,
+            automatic_preview=False,
+        ),
+        ensure_ascii=False,
+    )
+    customs_path = str(CONFIG.data / "master" / "customs.json")
+
+    # 1. Exact Run #27 W17 scene merges `集中が3以上の場合、` + `日` + `好調` + `5ターン` and allows end-to-end.
+    v1 = _run27_modal(1798547100.0)
+    v2 = _run27_modal(1798547101.0)
+    cleaned = debit.receipt_lines(v1)
+    preview_texts = [e.text for e in cleaned.elements if e.kind == "text" and 0.39 <= e.centre[1] <= 0.52]
+    assert preview_texts == ["深呼吸+", "集中+4", "集中が3以上の場合、好調5ターン"]
+    assert not any(e.text == "日" for e in cleaned.elements)
+
+    ver = debit.verify(v1, st, step, frame)
+    assert ver is not None and ver.text == "実行する"
+
+    scenes = iter([v2])
+    frames = iter([frame, frame])
+    run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=next(frames)),
+        scene=lambda *_: asyncio.sleep(0, result=next(scenes)),
+    )
+    st.tokubetsu_pending_confirm = ("tap_customize_confirm", 1798547099.0, 420)
+    st.training_authorization = None
+    reviewed = asyncio.run(debit.continue_review(run, st, v1, 16))
+    assert reviewed is v2
+    run_plan = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frame))
+    rep = asyncio.run(debit.plan(run_plan, reviewed, st, {"parsed": {}}))
+    assert rep["planned_tap"]["label"] == "実行する"
+    assert rep["planned_tap"]["reason"] == reason
+
+    guard = produce_guard.ProduceGuard()
+    dec = guard.check_training(
+        reviewed,
+        rep["planned_tap"]["label"],
+        rep["planned_tap"]["reason"],
+        tuple(rep["planned_tap"]["point"]),
+        st,
+        CONFIG.data,
+    )
+    assert dec["decision"] == "allow"
+
+    # 2. Negative fail-closed cases: real Japanese text boxes must NOT be dropped, and
+    #    wrong balance/cost/card/jewel/shop/prompt must remain strictly blocked.
+    negatives = [
+        ("protected_prefix_zetsu", _run27_modal(1798547110.0, inline_glyph="絶"), "blind_confirm"),
+        ("real_jp_multi_char", _run27_modal(1798547110.0, inline_glyph="確認"), "blind_confirm"),
+        ("inline_digit_not_dropped", _run27_modal(1798547110.0, inline_glyph="3"), "blind_confirm"),
+        ("inline_currency_not_dropped", _run27_modal(1798547110.0, inline_glyph="P"), "blind_confirm"),
+        (
+            "extra_real_jp_tail_box",
+            _run27_modal(1798547110.0, extra=[p.El("text", (0.43, 0.4854, 0.08, 0.025), "追加")]),
+            "blind_confirm",
+        ),
+        ("wrong_balance_math", _run27_modal(1798547110.0, after_p="370"), "blind_confirm"),
+        ("wrong_cost", _run27_modal(1798547110.0, fee="70"), "blind_confirm"),
+        ("wrong_card_tile", _run27_modal(1798547110.0, tile_text="ハイタッチ"), "blind_confirm"),
+        ("wrong_card_title", _run27_modal(1798547110.0, title_text="ハイタッチ+"), "blind_confirm"),
+        (
+            "jewel_cue",
+            _run27_modal(1798547110.0, extra=[p.El("text", (0.1, 0.25, 0.3, 0.025), "無償ジュエル")]),
+            "jewel_spend",
+        ),
+        (
+            "shop_cue",
+            _run27_modal(1798547110.0, extra=[p.El("text", (0.1, 0.25, 0.3, 0.025), "ジュエルショップ")]),
+            "jewel_spend",
+        ),
+        ("missing_prompt", _run27_modal(1798547110.0, include_prompt=False), "blind_confirm"),
+    ]
+    for label, bad_view, expected_cat in negatives:
+        cleaned_bad = debit.receipt_lines(bad_view)
+        assert debit.verify(bad_view, st, step, frame) is None, label
+        raw = _rust.load().guard_check_training(
+            cleaned_bad, "実行する", reason, customs_path, quote_json
+        )
+        assert not raw["allowed"], label
+        assert raw["decision"] == "block", label
+        assert raw["category"] == expected_cat, (label, raw)
