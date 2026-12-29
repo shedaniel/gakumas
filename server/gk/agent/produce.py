@@ -20500,7 +20500,8 @@ async def produce_play(r: Run) -> str:
                             state.add_card(str(rec["pick"]))
                             state.offer_rerolls_page = 0
                     elif screen == "setup_modal" and rec.get("action") == "receive_legend":
-                        state.add_card(str(rec["pick"]))
+                        if not legend_reward.already_received(state, str(rec["pick"])):
+                            state.add_card(str(rec["pick"]))
                         state.offer_rerolls_page = 0
                     elif screen == "drink_pick":
                         act = rec.get("action")

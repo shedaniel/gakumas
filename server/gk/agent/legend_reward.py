@@ -1,10 +1,12 @@
 """Ground a post-midterm Legend reward in visible card tiles and its confirmation."""
 from __future__ import annotations
 
+from gk.agent import produce_guard
 from gk.agent.scene import norm
 from gk.exam import produce_pick, resolve, rulelang
 
 MODAL = "レジェンドスキルカード獲得確認"
+MAX_CONFIRM_RETRIES = 3
 
 
 def _legend(text):
@@ -88,21 +90,60 @@ def card_grid(view, state, cp, report, deals):
                                           win_rate_vs_base=r.win_rate_vs_base) for r in rows]}, choices[best])
 
 
+def _pending_legend_pick(state):
+    """Return `(card_name, prior_receive_count)` for an active Legend confirmation chain, or None."""
+    retry_card = None
+    retry_count = 0
+    for row in reversed(state.prior_history + state.history):
+        if row.get("dry_run") or row.get("week") not in (None, state.week):
+            return None
+        if row.get("planned_tap"):
+            rec = row.get("recommendation") or {}
+            action = rec.get("action")
+            pick = rec.get("pick")
+            if action == "receive_legend" and rec.get("modal") == MODAL and pick:
+                if retry_card is not None and pick != retry_card:
+                    return None
+                retry_card = pick
+                retry_count += 1
+                continue
+            if action == "confirm_card" and rec.get("legend") and pick:
+                if retry_card is not None and pick != retry_card:
+                    return None
+                return (pick, retry_count)
+            return None
+        if _is_transparent_wait(row):
+            continue
+        return None
+    return None
+
+
+def already_received(state, card):
+    """Return True when `card` was already booked by a prior `receive_legend` in the active confirm chain."""
+    pending = _pending_legend_pick(state)
+    return bool(pending is not None and pending[0] == card and pending[1] > 0)
+
+
 def confirm(view, state, report):
-    last = _last(state)
-    card = last.get("pick")
+    if produce_guard.classify_danger(view).dangerous:
+        return _wait(report, "dangerous cue on Legend confirmation")
+    pending = _pending_legend_pick(state)
+    if pending is None:
+        return _wait(report, "unverified Legend acquisition confirmation")
+    card, retry_count = pending
+    if retry_count >= MAX_CONFIRM_RETRIES:
+        return _wait(report, "Legend confirmation retry limit reached")
     titles = [e for e in view.elements if norm(e.text) == MODAL]
-    controls = [e for e in view.all("button") if norm(e.text) == "決定" and e.state == "primary"]
+    decides = [e for e in view.all("button") if norm(e.text) == "決定"]
     cancels = [e for e in view.all("button") if "キャンセル" in norm(e.text)]
-    if (len(titles) != 1 or len(controls) != 1 or len(cancels) != 1
-            or last.get("action") != "confirm_card" or not last.get("legend")
+    if (len(titles) != 1 or len(decides) != 1 or decides[0].state != "primary" or len(cancels) != 1
             or not card or not state.midterm_result or state.week != state.midterm_week):
         return _wait(report, "unverified Legend acquisition confirmation")
     lower = titles[0].box[1]
-    matches = {_legend(e.text) for e in view.elements if lower < e.centre[1] < controls[0].centre[1]}
+    matches = {_legend(e.text) for e in view.elements if lower < e.centre[1] < decides[0].centre[1]}
     if matches - {None} != {card}:
         return _wait(report, "Legend confirmation does not match preview")
-    return _plan(report, {"action": "receive_legend", "pick": card, "modal": MODAL}, controls[0])
+    return _plan(report, {"action": "receive_legend", "pick": card, "modal": MODAL}, decides[0])
 
 
 def verify_pending_confirm(view, state):

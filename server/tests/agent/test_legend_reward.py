@@ -653,3 +653,234 @@ def test_resume_stopped_lesson_follows_three_segment_chain_with_missing_turn_typ
     produce.save_run(neg_dir, seg3)
     target_bad = produce.ProduceState("resume-bad-3hop", idol=IDOL, scenario="初", difficulty="legend", plan="センス", dry_run=False)
     assert not produce._resume_stopped_lesson(neg_dir, target_bad, seg3.run_id)
+
+
+def _run27_legend_modal_payload() -> dict:
+    path = Path("/tmp/run27_meta_paused_scene.json")
+    if path.is_file():
+        raw = json.loads(path.read_text())
+        return raw.get("payload", raw)
+    return {
+        "ts": 1798543636.0434773,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.0, 0.0219, 0.3944, 0.0437], "text": "SELECT 獲得", "state": "dim"},
+            {"kind": "button", "box": [0.037, 0.2229, 0.7667, 0.049], "text": "レジェンドスキルカード獲得確認", "state": "dim"},
+            {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "キャンセル", "state": "secondary"},
+            {"kind": "button", "box": [0.5222, 0.8771, 0.3519, 0.0583], "text": "決定", "state": "primary"},
+            {"kind": "text", "box": [0.2648, 0.0833, 0.1704, 0.0281], "text": "天下無双"},
+            {"kind": "text", "box": [0.0722, 0.3646, 0.2593, 0.024], "text": "獲得しますか?"},
+            {"kind": "text", "box": [0.2796, 0.45, 0.1759, 0.0323], "text": "天下無双"},
+            {"kind": "text", "box": [0.0778, 0.7177, 0.8037, 0.0208], "text": "レェンドスキルカード所持可能枚数 あと1枚"},
+            {"kind": "tile", "box": [0.05, 0.0865, 0.2019, 0.1115], "class": "card", "text": "天下無双"},
+            {"kind": "tile", "box": [0.0944, 0.4531, 0.1778, 0.0969], "class": "card", "text": "天下無双"},
+        ],
+    }
+
+
+def _make_run27_retry_state() -> produce.ProduceState:
+    return produce.ProduceState(
+        run_id="run27-legend-retry",
+        campaign_origin="run27-legend-retry",
+        idol="氷渡香名江【メタモルフォーゼ】",
+        scenario="初",
+        difficulty="legend",
+        plan="センス",
+        week=10,
+        midterm_result={"midterm_score": 39845, "midterm_rank": 1},
+        deck=["天下無双"],
+        dry_run=False,
+        prior_history=[
+            {
+                "week": 10,
+                "screen": "card_pick",
+                "dry_run": False,
+                "recommendation": {"action": "select_card", "legend": True, "pick": "天下無双"},
+                "planned_tap": {"label": "天下無双", "point": [0.1676, 0.49795]},
+            },
+            {
+                "week": 10,
+                "screen": "card_pick",
+                "dry_run": False,
+                "recommendation": {"action": "confirm_card", "legend": True, "pick": "天下無双"},
+                "planned_tap": {"label": "獲得", "point": [0.5639, 0.90625]},
+            },
+            {
+                "week": 10,
+                "screen": "setup_modal",
+                "dry_run": False,
+                "recommendation": {
+                    "action": "receive_legend",
+                    "pick": "天下無双",
+                    "modal": legend_reward.MODAL,
+                },
+                "planned_tap": {"label": "決定", "point": [0.69815, 0.94895]},
+            },
+            {
+                "week": 10,
+                "screen": "setup_modal",
+                "dry_run": False,
+                "recommendation": {
+                    "action": "wait_legend",
+                    "reason": "unverified Legend acquisition confirmation",
+                },
+                "planned_tap": None,
+            },
+        ],
+    )
+
+
+def test_legend_confirm_retry_positive_and_no_double_record(tmp_path):
+    """Run #27 W10 regression: when step 433's `決定` tap fires during modal slide-in and misses,
+    retried frames (and `resume_campaign`) must re-verify `レジェンドスキルカード獲得確認`,
+    plan `決定` with ProduceGuard allow, and never double-record the Legend card."""
+    from gk.agent import produce_guard
+
+    guard = produce_guard.ProduceGuard()
+    modal_view = View.parse(_run27_legend_modal_payload())
+    st = _make_run27_retry_state()
+
+    assert legend_reward.verify_pending_confirm(modal_view, st) is True
+    assert legend_reward.already_received(st, "天下無双") is True
+
+    rep = produce.scout_scene(modal_view, st, deals=8, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["recommendation"] == {
+        "action": "receive_legend",
+        "pick": "天下無双",
+        "modal": legend_reward.MODAL,
+    }
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "決定"
+    el = produce._el_for_planned_tap(modal_view, rep["planned_tap"])
+    assert guard.check_tap(modal_view, el.text, rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Simulate the post-tap booking check in produce.py: already_received skips a second add_card.
+    before_deck = list(st.deck)
+    before_triggers = dict(st.challenge_triggers)
+    if not legend_reward.already_received(st, str(rep["recommendation"]["pick"])):
+        st.add_card(str(rep["recommendation"]["pick"]))
+    assert st.deck == before_deck
+    assert st.challenge_triggers == before_triggers
+
+    # Also replay the real Run #27 checkpoint in isolated tmp_path when available.
+    run_id = "20261229-105406-初-legend-氷渡香名江_メタモルフォーゼ_"
+    src_json = CONFIG.data / "produce/runs" / f"{run_id}.json"
+    if src_json.is_file():
+        meta = json.loads(src_json.read_text())
+        rdir = produce.runs_dir(tmp_path)
+        for sid in [*meta.get("campaign_sources", []), run_id]:
+            for ext in (".json", ".jsonl"):
+                src = src_json.parent / f"{sid}{ext}"
+                if src.is_file():
+                    (rdir / f"{sid}{ext}").symlink_to(src.resolve())
+        resumed = produce.ProduceState(
+            "run27-resumed",
+            idol=meta["idol"],
+            scenario=meta["scenario"],
+            difficulty=meta["difficulty"],
+            plan=meta["plan"],
+            dry_run=False,
+        )
+        campaign_state.restore(tmp_path, resumed, expected_id=run_id)
+        assert resumed.week == 10
+        assert resumed.deck.count("天下無双") == 1
+        assert legend_reward.verify_pending_confirm(modal_view, resumed) is True
+        assert legend_reward.already_received(resumed, "天下無双") is True
+        rep_live = produce.scout_scene(modal_view, resumed, deals=8, guard=guard)
+        assert rep_live["recommendation"]["action"] == "receive_legend"
+        assert rep_live["planned_tap"]["label"] == "決定"
+        el_live = produce._el_for_planned_tap(modal_view, rep_live["planned_tap"])
+        assert guard.check_tap(modal_view, el_live.text, rep_live["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_legend_confirm_retry_fail_closed_negatives():
+    """Fail-closed checks on Legend confirmation modal: mismatched card, jewel/shop cue,
+    non-Legend modal title, disabled/duplicate `決定`, retry cap, and broken history chain."""
+    from gk.agent import produce_guard
+
+    guard = produce_guard.ProduceGuard()
+    base_payload = _run27_legend_modal_payload()
+    st = _make_run27_retry_state()
+
+    # 1. Wrong/mismatched Legend card inside the modal body.
+    wrong_card = View.parse({
+        **base_payload,
+        "elements": [
+            {**e, "text": "最高傑作"} if e.get("text") == "天下無双" and e["box"][1] > 0.25 else e
+            for e in base_payload["elements"]
+        ],
+    })
+    assert legend_reward.verify_pending_confirm(wrong_card, st) is False
+    assert produce.scout_scene(wrong_card, st, deals=8, guard=guard)["planned_tap"] is None
+
+    # 2. Jewel / billing / shop cue on the modal.
+    for cue in ("ジュエル100個消費", "ショップで購入", "500円"):
+        danger_view = View.parse({
+            **base_payload,
+            "elements": [
+                *base_payload["elements"],
+                {"kind": "text", "box": [0.1, 0.74, 0.5, 0.025], "text": cue},
+            ],
+        })
+        assert legend_reward.verify_pending_confirm(danger_view, st) is False
+        assert produce.scout_scene(danger_view, st, deals=8, guard=guard)["planned_tap"] is None
+
+    # 3. Non-Legend confirmation modal (`スキルカード獲得確認` instead of `レジェンドスキルカード獲得確認`).
+    non_legend_modal = View.parse({
+        **base_payload,
+        "elements": [
+            {**e, "text": "スキルカード獲得確認"} if e.get("text") == legend_reward.MODAL else e
+            for e in base_payload["elements"]
+        ],
+    })
+    assert legend_reward.verify_pending_confirm(non_legend_modal, st) is False
+
+    # 4. Disabled (`dim`) `決定` button and duplicate `決定` button.
+    dim_decide = View.parse({
+        **base_payload,
+        "elements": [
+            {**e, "state": "dim"} if e.get("text") == "決定" else e
+            for e in base_payload["elements"]
+        ],
+    })
+    assert legend_reward.verify_pending_confirm(dim_decide, st) is False
+    assert produce.scout_scene(dim_decide, st, deals=8, guard=guard)["planned_tap"] is None
+
+    dup_decide = View.parse({
+        **base_payload,
+        "elements": [
+            *base_payload["elements"],
+            {"kind": "button", "box": [0.52, 0.80, 0.35, 0.05], "text": "決定", "state": "secondary"},
+        ],
+    })
+    assert legend_reward.verify_pending_confirm(dup_decide, st) is False
+    assert produce.scout_scene(dup_decide, st, deals=8, guard=guard)["planned_tap"] is None
+
+    # 5. Retry cap reached (`MAX_CONFIRM_RETRIES` prior `receive_legend` taps).
+    capped = _make_run27_retry_state()
+    extra_retry = {
+        "week": 10,
+        "screen": "setup_modal",
+        "dry_run": False,
+        "recommendation": {"action": "receive_legend", "pick": "天下無双", "modal": legend_reward.MODAL},
+        "planned_tap": {"label": "決定", "point": [0.69815, 0.90625]},
+    }
+    capped.prior_history.extend([extra_retry, extra_retry])
+    modal_view = View.parse(base_payload)
+    assert legend_reward.verify_pending_confirm(modal_view, capped) is False
+    rep_capped = produce.scout_scene(modal_view, capped, deals=8, guard=guard)
+    assert rep_capped["planned_tap"] is None
+    assert rep_capped["recommendation"]["action"] == "wait_legend"
+
+    # 6. Orphan `receive_legend` without originating `confirm_card(legend=True)`.
+    orphan = _make_run27_retry_state()
+    orphan.prior_history = [orphan.prior_history[2]]
+    assert legend_reward.verify_pending_confirm(modal_view, orphan) is False
+    assert produce.scout_scene(modal_view, orphan, deals=8, guard=guard)["planned_tap"] is None
+
+    # 7. Non-transparent screen intervening after `receive_legend`.
+    intervened = _make_run27_retry_state()
+    intervened.prior_history.append({"week": 10, "screen": "week_schedule", "dry_run": False, "planned_tap": None})
+    assert legend_reward.verify_pending_confirm(modal_view, intervened) is False
+    assert produce.scout_scene(modal_view, intervened, deals=8, guard=guard)["planned_tap"] is None
