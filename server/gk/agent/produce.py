@@ -14990,6 +14990,16 @@ _NO_TAP_INTENTIONAL_ACTIONS: frozenset[str] = frozenset({
     "finish",
     "handoff_battle",
 })
+_SETTLING_WAIT_ACTIONS: frozenset[str] = frozenset({
+    "wait_reward_transition",
+    "wait_exam_transition",
+    "wait_start",
+    "wait_shop_transition",
+    "wait_setup_transition",
+    "wait_delete_preview",
+    "wait_delete_modal",
+    "wait_step4_challenge_panel",
+})
 
 _DOWNLOAD_LABELS = ("データダウンロード中", "データダウロード中", "セットアップ中")
 _DOWNLOAD_PROGRESS_RE = re.compile(r"(?:100|[0-9]{1,2})(?:[.][0-9]+)?%")
@@ -18938,7 +18948,8 @@ async def produce_play(r: Run) -> str:
                     ):
                         post_action_transition = True
                     post_buttonless_transition = (
-                        post_action_transition and not has_interactive_controls
+                        (post_action_transition or hud_transition_streak > 0)
+                        and not has_interactive_controls
                     )
                     post_transition_grace = (
                         (loading_streak > 0 or post_skip_transition or post_buttonless_transition)
@@ -19017,8 +19028,13 @@ async def produce_play(r: Run) -> str:
             comm_retry_streak = 0
             hud_transition_streak = 0
             animation_skip_streak = 0
-            post_skip_transition = False
-            post_action_transition = False
+            if not (
+                report.get("planned_tap") is None
+                and str((report.get("recommendation") or {}).get("action") or "")
+                in _SETTLING_WAIT_ACTIONS
+            ):
+                post_skip_transition = False
+                post_action_transition = False
 
             if screen == "lesson_or_exam":
                 loading_streak = 0
@@ -19940,16 +19956,7 @@ async def produce_play(r: Run) -> str:
                     activity_wait = screen == "week_schedule" and rec.get("kind") == "wait_activity"
                     # A submitted action that is still settling is not a new
                     # decision. Re-read without reissuing its input.
-                    settling = rec_action in (
-                        "wait_reward_transition",
-                        "wait_exam_transition",
-                        "wait_start",
-                        "wait_shop_transition",
-                        "wait_setup_transition",
-                        "wait_delete_preview",
-                        "wait_delete_modal",
-                        "wait_step4_challenge_panel",
-                    )
+                    settling = rec_action in _SETTLING_WAIT_ACTIONS
                     supply_entry_wait = (
                         screen == "popup_reward"
                         and any(c in _SUPPLY_GIFT_CUES for c in ((report.get("screen_info") or {}).get("cues") or ()))

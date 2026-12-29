@@ -21817,3 +21817,198 @@ def test_wave65f_w11_full_stamina_activity_schedule_without_rest():
     assert rep_low["screen"] == "week_schedule"
     assert rep_low["planned_tap"] is None
     assert rep_low["recommendation"]["reason"] == "waiting for complete post-midterm menu"
+
+
+def test_wave65g_post_consult_exit_wait_shop_and_classroom_transition_survives(
+    tmp_path: Path, monkeypatch
+):
+    """Wave 65G (Live Run #25 W13->W14 Steps 83-90 regression):
+    1) After `consult` exit tap (`終了`), a settling `wait_shop_transition` frame must NOT wipe
+       `post_action_transition`, and an `in-produce transition` (`hud_transition_streak > 0`)
+       bridging into buttonless classroom background art (`明日までに | 提出！ | 16:00 | 17:00`)
+       over 2.58s must wait cleanly in `post-action transition` instead of aborting at 4/4.
+    2) Even without a prior `consult` exit tap, `hud_transition_streak > 0` followed by a
+       buttonless 2.6s fade-in survives cleanly to W14 `week_schedule`."""
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "SETTLE_FAST_S", 0.0)
+    monkeypatch.setattr(produce, "SETTLE_MODERATE_S", 0.0)
+
+    consult_v = _view(
+        _el("text", "相談", 0.42, 0.04, 0.16, 0.04),
+        _el("text", "45", 0.50, 0.08, 0.10, 0.03),
+        _el("button", "終了", 0.80, 0.84, 0.16, 0.06, state="primary"),
+        ts=1798511790.20,
+    )
+    consult_settling_v = _view(
+        _el("text", "相談", 0.42, 0.04, 0.16, 0.04),
+        _el("text", "45", 0.50, 0.08, 0.10, 0.03),
+        _el("button", "終了", 0.80, 0.84, 0.16, 0.06, state="dim"),
+        ts=1798511792.28,
+    )
+    hud_frames = [
+        _view(_el("text", "最終まで", 0.09, 0.03, 0.12, 0.02), _el("text", "36/36", 0.40, 0.04, 0.20, 0.03), ts=1798511793.04),
+        _view(_el("text", "最終まで", 0.09, 0.03, 0.12, 0.02), _el("text", "36/36", 0.40, 0.04, 0.20, 0.03), ts=1798511794.25),
+    ]
+    classroom_frames = [
+        _view(
+            _el("text", "明日までに", 0.58, 0.22, 0.13, 0.05),
+            _el("text", "提出！", 0.58, 0.25, 0.12, 0.05),
+            _el("timer", "16:00", 0.73, 0.40, 0.06, 0.02),
+            _el("timer", "17:00", 0.73, 0.44, 0.06, 0.02),
+            ts=ts,
+        )
+        for ts in (1798511797.50, 1798511798.35, 1798511799.23, 1798511800.11)
+    ]
+    w14_schedule_v = _view(
+        _el("text", "最終まで", 0.09, 0.03, 0.12, 0.02),
+        _el("text", "4週", 0.11, 0.07, 0.10, 0.04),
+        _el("text", "36/36", 0.40, 0.04, 0.20, 0.03),
+        _el("text", "45", 0.39, 0.07, 0.22, 0.03),
+        _el("text", "604", 0.23, 0.46, 0.13, 0.05),
+        _el("text", "1148", 0.45, 0.53, 0.17, 0.03),
+        _el("text", "922", 0.60, 0.46, 0.15, 0.05),
+        _el("text", "行動を選択してください", 0.34, 0.66, 0.28, 0.02),
+        _el("button", "Vo.レッスン", 0.17, 0.83, 0.20, 0.03, state="primary"),
+        _el("button", "Da.レッスン", 0.40, 0.83, 0.20, 0.03, state="primary"),
+        _el("button", "Vi.レッスン", 0.63, 0.75, 0.19, 0.11, state="primary"),
+        ts=1798511801.20,
+    )
+    assert produce.classify_produce_screen(w14_schedule_v) == "week_schedule"
+
+    orig_scout = produce._scout_live_scene
+    consult_calls = {"n": 0}
+
+    async def fake_scout(r, v, st, deals, guard):
+        if v is consult_v:
+            consult_calls["n"] += 1
+            return {
+                "screen": "consult",
+                "screen_info": {"cues": ["相談"], "summary": "相談"},
+                "parsed": {"p_points": 45},
+                "recommendation": {"best": {"kind": "exit", "reason": "save points"}},
+                "planned_tap": {"label": "終了", "point": [0.88, 0.87], "reason": "exit 相談"},
+            }
+        if v is consult_settling_v:
+            return {
+                "screen": "consult",
+                "screen_info": {"cues": ["相談"], "summary": "相談"},
+                "parsed": {"p_points": 45},
+                "recommendation": {"action": "wait_shop_transition", "reason": "awaiting 相談 exit transition"},
+                "planned_tap": None,
+            }
+        return await orig_scout(r, v, st, deals, guard)
+
+    monkeypatch.setattr(produce, "_scout_live_scene", fake_scout)
+
+    r_ok = FakeProduceRun(
+        [consult_v, consult_settling_v, *hud_frames, *classroom_frames, w14_schedule_v],
+        args={"dry_run": "0", "max_steps": "9"},
+        data_dir=tmp_path / "run25_steps83_91",
+    )
+    summary = asyncio.run(produce.produce_play(r_ok))
+    assert summary.startswith("reached max_steps=9"), summary
+    assert consult_calls["n"] == 1
+    assert r_ok.taps[0][0] == "終了"
+    assert r_ok.taps[1][0] in ("Vo.レッスン", "Da.レッスン", "Vi.レッスン")
+    saved = json.loads(next((tmp_path / "run25_steps83_91" / "produce" / "runs").glob("*.json")).read_text())
+    assert [e.get("wait_kind") for e in saved["history"][2:4]] == ["in-produce transition"] * 2
+    assert [e.get("wait_kind") for e in saved["history"][4:8]] == ["post-action transition"] * 4
+    assert saved["history"][8]["screen"] == "week_schedule"
+
+    # Part 2: `hud_transition_streak > 0` alone bridging into 2.6s buttonless classroom frames
+    # also survives cleanly to W14 `week_schedule`.
+    r_hud = FakeProduceRun(
+        [*hud_frames, *classroom_frames, w14_schedule_v],
+        args={"dry_run": "0", "max_steps": "7"},
+        data_dir=tmp_path / "hud_to_classroom",
+    )
+    summary_hud = asyncio.run(produce.produce_play(r_hud))
+    assert summary_hud.startswith("reached max_steps=7"), summary_hud
+    saved_hud = json.loads(next((tmp_path / "hud_to_classroom" / "produce" / "runs").glob("*.json")).read_text())
+    assert [e.get("wait_kind") for e in saved_hud["history"][:2]] == ["in-produce transition"] * 2
+    assert [e.get("wait_kind") for e in saved_hud["history"][2:6]] == ["post-action transition"] * 4
+    assert saved_hud["history"][6]["screen"] == "week_schedule"
+
+
+def test_wave65g_post_consult_stuck_unknown_and_interactive_unknown_stop_fail_closed(
+    tmp_path: Path, monkeypatch
+):
+    """Wave 65G negative guards:
+    1) A genuinely stuck buttonless unknown screen after `consult` exit + `wait_shop_transition`
+       still aborts fail-closed once elapsed >= 8.0s (`UNKNOWN_POST_LOADING_MIN_ELAPSED_S`).
+    2) An unknown screen with interactive controls (`button`) right after `consult` exit +
+       `wait_shop_transition` does NOT receive `post_transition_grace` and stops strictly at 4/4."""
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "SETTLE_FAST_S", 0.0)
+    monkeypatch.setattr(produce, "SETTLE_MODERATE_S", 0.0)
+
+    consult_v = _view(
+        _el("text", "相談", 0.42, 0.04, 0.16, 0.04),
+        _el("button", "終了", 0.80, 0.84, 0.16, 0.06, state="primary"),
+        ts=1798511790.0,
+    )
+    consult_settling_v = _view(
+        _el("text", "相談", 0.42, 0.04, 0.16, 0.04),
+        _el("button", "終了", 0.80, 0.84, 0.16, 0.06, state="dim"),
+        ts=1798511791.0,
+    )
+    orig_scout = produce._scout_live_scene
+
+    async def fake_scout(r, v, st, deals, guard):
+        if v is consult_v:
+            return {
+                "screen": "consult",
+                "screen_info": {"cues": ["相談"], "summary": "相談"},
+                "parsed": {"p_points": 45},
+                "recommendation": {"best": {"kind": "exit", "reason": "save points"}},
+                "planned_tap": {"label": "終了", "point": [0.88, 0.87], "reason": "exit 相談"},
+            }
+        if v is consult_settling_v:
+            return {
+                "screen": "consult",
+                "screen_info": {"cues": ["相談"], "summary": "相談"},
+                "parsed": {"p_points": 45},
+                "recommendation": {"action": "wait_shop_transition", "reason": "awaiting 相談 exit transition"},
+                "planned_tap": None,
+            }
+        return await orig_scout(r, v, st, deals, guard)
+
+    monkeypatch.setattr(produce, "_scout_live_scene", fake_scout)
+
+    # 1. Prolonged stuck buttonless unknown (>= 8.0s) stops fail-closed.
+    prolonged = [
+        _view(
+            _el("text", "明日までに", 0.58, 0.22, 0.13, 0.05),
+            _el("timer", "16:00", 0.73, 0.40, 0.06, 0.02),
+            ts=1798511800.0 + i * 3.0,
+        )
+        for i in range(6)
+    ]
+    r_prolonged = FakeProduceRun(
+        [consult_v, consult_settling_v, *prolonged],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "prolonged_stuck",
+    )
+    summary_prolonged = asyncio.run(produce.produce_play(r_prolonged))
+    assert "stopped safely on unknown screen" in summary_prolonged
+
+    # 2. Unknown screen with an interactive button does NOT get grace and stops strictly at 4/4.
+    interactive_unknown = [
+        _view(
+            _el("text", "謎の確認画面", 0.30, 0.35, 0.40, 0.04),
+            _el("button", "謎のボタン", 0.35, 0.80, 0.30, 0.06, state="primary"),
+            ts=1798511900.0 + i * 0.5,
+        )
+        for i in range(6)
+    ]
+    r_interactive = FakeProduceRun(
+        [consult_v, consult_settling_v, *interactive_unknown],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "interactive_stuck",
+    )
+    summary_interactive = asyncio.run(produce.produce_play(r_interactive))
+    assert summary_interactive == "stopped safely on unknown screen after 6 step(s)"
+    saved_int = json.loads(next((tmp_path / "interactive_stuck" / "produce" / "runs").glob("*.json")).read_text())
+    assert [e.get("wait_kind") for e in saved_int["history"][2:6]] == ["unknown screen"] * 4
