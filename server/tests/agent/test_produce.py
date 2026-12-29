@@ -25770,3 +25770,219 @@ def test_wave70o_entry_notices_fail_closed_negatives(tmp_path: Path, monkeypatch
     )
     assert asyncio.run(produce.produce_play(run_stuck)) == "stopped safely: ambiguous entry, preserving the previous checkpoint"
     assert [lbl for lbl, _, _ in run_stuck.taps] == ["閉じる", "閉じる"]
+
+
+def test_wave70r_week_schedule_tap_label_matching_and_fail_closed():
+    import time
+    from types import SimpleNamespace as NS
+    from unittest.mock import patch
+    from gk.agent import terminal
+    from gk.agent.actions import Failed
+
+    # Positive: benign `week_schedule` OCR dot/punctuation/kana jitter on the same tile.
+    for a, b in (
+        ("Vi.レッスン", "Viレッスン"),
+        ("Vo.レッスン", "Voレッスン"),
+        ("Da.レッスン", "Daレッスン"),
+        ("Vi.レッスン", "Vi・レッスン"),
+        ("Vi.レッスン", "Vi。レッスン"),
+        ("Vi.レッスン", "Vi,レッスン"),
+        ("Vi.レッスン", "Vi.レッス"),
+        ("Vi.レッスン", "ビジュアルレッスン"),
+        ("Vo.レッスン", "ボーカルレッスン"),
+        ("Da.レッスン", "ダンスレッスン"),
+        ("おでかけ", "お出かけ"),
+        ("追い込みレッスン", "おいこみレッスン"),
+    ):
+        assert terminal._tap_labels_match(a, b, screen="week_schedule"), (a, b)
+        assert terminal._tap_labels_match(b, a, screen="week_schedule"), (b, a)
+
+    # Negative (fail-closed): different stat, different action kind, non-week_schedule screen, or spend/extra text.
+    for a, b, scr in (
+        ("Vi.レッスン", "Vo.レッスン", "week_schedule"),
+        ("Vi.レッスン", "Daレッスン", "week_schedule"),
+        ("Vo.レッスン", "Da.レッスン", "week_schedule"),
+        ("Vi.レッスン", "SPレッスン", "week_schedule"),
+        ("Vi.レッスン", "レジェンドレッスン", "week_schedule"),
+        ("Vi.レッスン", "追い込みレッスン", "week_schedule"),
+        ("Vi.レッスン", "休む", "week_schedule"),
+        ("Vi.レッスン", "相談", "week_schedule"),
+        ("Vi.レッスン", "Viレッスン 100", "week_schedule"),
+        ("Vi.レッスン", "購入", "week_schedule"),
+        ("Vi.レッスン", "Viレッスン", None),
+        ("Vi.レッスン", "Viレッスン", "card_pick"),
+        ("Vi.レッスン", "Viレッスン", "consult"),
+    ):
+        assert not terminal._tap_labels_match(a, b, screen=scr), (a, b, scr)
+
+    # End-to-end `terminal.scout`: `Vi.レッスン` -> `Viレッスン` at same point & cache key succeeds,
+    # while `Vi.レッスン` -> `Voレッスン` (different tile) still fails closed.
+    guard = ProduceGuard()
+
+    def make_state():
+        return produce.ProduceState("wave70r", plan="センス", week=14, stamina=30, max_stamina=30, p_points=540, deck=["眠気"])
+
+    fake_eval = {
+        "best_index": 2,
+        "choices": [
+            {"kind": "lesson", "stat": "vo", "sp": True},
+            {"kind": "lesson", "stat": "da", "sp": False},
+            {"kind": "lesson", "stat": "vi", "sp": True},
+        ],
+        "ranked": [
+            {"index": 2, "mean_grade": 22719.25, "delta_vs_base": 282.5, "p10": 22000.0, "p90": 23200.0,
+             "paired_se_vs_base": 200.0, "win_rate_vs_base": 0.5, "seeds_evaluated": 16},
+            {"index": 0, "mean_grade": 22436.75, "delta_vs_base": 0.0, "p10": 21400.0, "p90": 23200.0,
+             "paired_se_vs_base": 0.0, "win_rate_vs_base": 0.5, "seeds_evaluated": 16},
+            {"index": 1, "mean_grade": 22242.5, "delta_vs_base": -194.25, "p10": 21200.0, "p90": 22850.0,
+             "paired_se_vs_base": 164.0, "win_rate_vs_base": 0.44, "seeds_evaluated": 16},
+        ],
+    }
+
+    async def step(_text, kind="info"):
+        pass
+
+    old = View(
+        [
+            _el("text", "最終まで 4週", 0.044, 0.018, 0.224, 0.093),
+            _el("text", "行動を選択してください", 0.344, 0.666, 0.315, 0.021),
+            _el("text", "Vo.レッスン", 0.172, 0.830, 0.198, 0.028),
+            _el("text", "Da.レッスン", 0.400, 0.831, 0.196, 0.025),
+            _el("text", "Vi.レッスン", 0.628, 0.830, 0.191, 0.028),
+        ],
+        ts=100.0,
+        size=(540, 960),
+    )
+
+    def make_scout_stub(fresh_label: str, fresh_pt: list[float]):
+        async def _stub(_run, view, trial, deals, _gd):
+            await asyncio.to_thread(terminal.evaluate, trial, fake_eval["choices"], deals)
+            is_old = view.ts == old.ts
+            lbl = "Vi.レッスン" if is_old else fresh_label
+            pt = [0.7232, 0.8443] if is_old else fresh_pt
+            return {
+                "screen": "week_schedule",
+                "planned_tap": {"label": lbl, "point": pt, "reason": "mean final evaluation"},
+                "recommendation": {"kind": "lesson", "stat": "vi", "sp": True},
+            }
+        return _stub
+
+    async def read_fresh(want, _what):
+        v = View(
+            [
+                _el("text", "最終まで 4週", 0.044, 0.018, 0.224, 0.093),
+                _el("text", "行動を選択してください", 0.344, 0.666, 0.315, 0.021),
+                _el("text", "Vo.レッスン", 0.172, 0.830, 0.198, 0.028),
+                _el("text", "Da.レッスン", 0.400, 0.831, 0.196, 0.025),
+                _el("text", "Viレッスン", 0.630, 0.831, 0.189, 0.025),
+            ],
+            ts=time.time() + 1.0,
+            size=(540, 960),
+        )
+        assert want(v)
+        return v
+
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust.load(), "produce_terminal", return_value=fake_eval),
+        patch.object(produce, "_scout_live_scene", make_scout_stub("Viレッスン", [0.7240, 0.8438])),
+    ):
+        out_v, rep = asyncio.run(terminal.scout(NS(scene=read_fresh, step=step), old, make_state(), 16, guard))
+    assert out_v.ts > old.ts
+    assert rep["screen"] == "week_schedule"
+    assert rep["planned_tap"]["label"] == "Viレッスン"
+
+    # Fail-closed: changed tile label (`Voレッスン` instead of `Viレッスン`) MUST still raise `Failed`.
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust.load(), "produce_terminal", return_value=fake_eval),
+        patch.object(produce, "_scout_live_scene", make_scout_stub("Voレッスン", [0.7240, 0.8438])),
+    ):
+        with pytest.raises(Failed, match="campaign offer changed during calculation"):
+            asyncio.run(terminal.scout(NS(scene=read_fresh, step=step), old, make_state(), 16, guard))
+
+
+def test_wave70r_run29_w14_saved_frame_replay(tmp_path):
+    """Isolated replay of Run #29 W14 pause (`/tmp/run29_meta_paused4_scene.json` + `.jpg`)."""
+    import time
+    from unittest.mock import patch
+    import cv2
+    from gk.agent import growth, terminal
+
+    scene_path = Path("/tmp/run29_meta_paused4_scene.json")
+    frame_path = Path("/tmp/run29_meta_paused4.jpg")
+    state_path = Path("/media/gakumas/data/produce/runs/20261229-231334-初-legend-氷渡香名江_メタモルフォーゼ_.json")
+    if not (scene_path.is_file() and frame_path.is_file() and state_path.is_file()):
+        pytest.skip("Run #29 W14 saved-frame artifacts not present on this host")
+
+    scene_doc = json.loads(scene_path.read_text())
+    payload = scene_doc.get("payload") or scene_doc
+    fresh_els = [
+        El(e.get("kind", "text"), tuple(e["box"]), e.get("text", ""), e.get("state", ""))
+        for e in payload.get("elements", [])
+    ]
+    pre_els = [
+        El(e.kind, e.box, "Vi.レッスン" if e.text == "Viレッスン" else e.text, e.state)
+        for e in fresh_els
+    ]
+    pre_view = View(pre_els, ts=100.0, size=tuple(payload.get("size", (540, 960))))
+    fresh_view = View(fresh_els, ts=time.time() + 1.0, size=tuple(payload.get("size", (540, 960))))
+    frame = cv2.imread(str(frame_path))
+    assert frame is not None
+
+    state = produce.ProduceState.from_dict(json.loads(state_path.read_text()))
+    guard = ProduceGuard()
+
+    fake_eval = {
+        "best_index": 2,
+        "choices": [
+            {"kind": "lesson", "stat": "vo", "sp": True},
+            {"kind": "lesson", "stat": "da", "sp": False},
+            {"kind": "lesson", "stat": "vi", "sp": True},
+        ],
+        "ranked": [
+            {"index": 2, "mean_grade": 22719.25, "delta_vs_base": 282.56, "p10": 22097.5, "p90": 23244.5,
+             "paired_se_vs_base": 209.11, "win_rate_vs_base": 0.5, "seeds_evaluated": 16},
+            {"index": 0, "mean_grade": 22436.69, "delta_vs_base": 0.0, "p10": 21442.5, "p90": 23201.0,
+             "paired_se_vs_base": 0.0, "win_rate_vs_base": 0.5, "seeds_evaluated": 16},
+            {"index": 1, "mean_grade": 22242.56, "delta_vs_base": -194.13, "p10": 21233.5, "p90": 22856.0,
+             "paired_se_vs_base": 164.60, "win_rate_vs_base": 0.44, "seeds_evaluated": 16},
+        ],
+    }
+
+    class IsolatedReplayRun:
+        def __init__(self):
+            self.campaign_estimates = {}
+            self.service = None
+            self.data_dir = tmp_path
+
+        async def frame(self):
+            return frame
+
+        async def step(self, _msg, kind="info"):
+            pass
+
+        async def scene(self, want, _what):
+            v = View(fresh_view.elements, ts=max(pre_view.ts, time.time()) + 1.0, size=fresh_view.size)
+            assert want(v)
+            return v
+
+    async def stub_missing_stats(_r, _v, _st):
+        return {"vo": 1251, "da": 490, "vi": 1131}
+
+    run = IsolatedReplayRun()
+    with (
+        patch.object(growth, "missing_map_stats", stub_missing_stats),
+        patch.object(terminal._rust.load(), "produce_terminal", return_value=fake_eval),
+    ):
+        out_v, rep = asyncio.run(terminal.scout(run, pre_view, state, 16, guard))
+
+    assert rep["screen"] == "week_schedule"
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == "Viレッスン"
+    assert len(run.campaign_estimates) == 1
+    vi_el = next(e for e in out_v.elements if e.text == "Viレッスン")
+    assert all(abs(a - b) <= 0.005 for a, b in zip(tap["point"], vi_el.centre))
+    verdict = guard.check_tap(out_v, vi_el, reason=tap["reason"])
+    assert verdict["decision"] == "allow"

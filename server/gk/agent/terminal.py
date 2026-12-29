@@ -1790,9 +1790,33 @@ def _trial_state(state):
     return trial
 
 
+_WEEK_SCHEDULE_LESSON_LABEL_RE = re.compile(r"^(VO|DA|VI)[.・。,:･]?レツスン?$")
+
+
 def _norm_tap_label(label: str) -> str:
     """Fold P-coin icon glyph jitter (`削除 ©100` vs `削除 100`), Latin diacritics (`Š`->`S`), and dash variants."""
     return ocr_norm.fold_latin_diacritics(ocr_norm.fold_jp_ocr(ocr_norm.strip_icon_glyphs(label))).upper()
+
+
+def _week_schedule_label_canonical(label: str) -> str | None:
+    """Map `week_schedule` tile OCR punctuation/kana variants to a strict canonical token, or None."""
+    norm = re.sub(r"\s+", "", _norm_tap_label(label))
+    if not norm:
+        return None
+    m = _WEEK_SCHEDULE_LESSON_LABEL_RE.fullmatch(norm)
+    if m:
+        return f"lesson:{m.group(1)}"
+    if norm == "ホーカルレツスン":
+        return "lesson:VO"
+    if norm == "タンスレツスン":
+        return "lesson:DA"
+    if norm == "ヒシユアルレツスン":
+        return "lesson:VI"
+    if norm in ("おてかけ", "お出かけ"):
+        return "outing"
+    if norm in ("追い込みレツスン", "おいこみレツスン"):
+        return "oikomi"
+    return None
 
 
 def _tap_labels_match(before_label: str, after_label: str, *, screen: str | None = None) -> bool:
@@ -1800,6 +1824,9 @@ def _tap_labels_match(before_label: str, after_label: str, *, screen: str | None
         return True
     if screen == "event_choice":
         return _event_choice_labels_equivalent(before_label, after_label)
+    if screen == "week_schedule":
+        cb = _week_schedule_label_canonical(before_label)
+        return cb is not None and cb == _week_schedule_label_canonical(after_label)
     return False
 
 
