@@ -89,16 +89,20 @@ def test_background_capture_never_taps_or_changes_decision(tmp_path, monkeypatch
     run = SimpleNamespace(service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), send=send))
 
     async def run_loop():
+        # Wave 69A: _emit_produce_live must NOT spawn background legend_stats_v1 forecasts.
         await produce._emit_produce_live(run, s, active=True, screen="week_schedule")
+        assert getattr(s, "_weekly_task", None) is None
         assert not s.weekly_forecasts
+        # Direct legacy weekly.queue still works in isolation for back-compat.
+        weekly.queue(run, s, tmp_path, s.history[-1])
         await s._weekly_task
         assert len(s.weekly_forecasts) == 1 and s.weekly_forecasts[0]["source"] == "live"
         previous = s._weekly_task
-        await produce._emit_produce_live(run, s, active=True, screen="week_schedule")
+        weekly.queue(run, s, tmp_path, s.history[-1])
         assert s._weekly_task is previous
 
     asyncio.run(run_loop())
-    assert out[0]["recommendation"] == out[1]["recommendation"]
+    assert out[0]["recommendation"] == out[-1]["recommendation"]
     assert out[-1]["weekly_forecasts"] == s.weekly_forecasts
     assert produce.ProduceState.from_dict(s.to_dict()).weekly_forecasts == s.weekly_forecasts
     assert weekly.read_saved(tmp_path, s.to_dict()) == s.weekly_forecasts

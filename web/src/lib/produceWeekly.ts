@@ -3,29 +3,47 @@ import grades from "./produceGrades.json" with { type: "json" };
 
 export const lastWeek = 18;
 const score = z.number().nonnegative();
+const sourceSchema = z.enum(["terminal", "final_retry", "live", "replay"]);
 const forecast = z.object({
   week: z.int().min(1).max(lastWeek),
   mean: score,
   p10: score,
   p90: score,
   n: z.int().positive(),
-  source: z.enum(["live", "replay"]),
+  source: sourceSchema,
   as_of: z.number().nonnegative(),
   phase: z.enum(["pre_midterm", "post_midterm"]),
   model: z.string().trim().min(1),
+  decision: z.string().trim().min(1).optional(),
 }).refine(p => p.p10 <= p.p90);
 export type WeeklyForecast = z.infer<typeof forecast>;
+
+export function sourcePriority(source: WeeklyForecast["source"]): number {
+  if (source === "terminal" || source === "final_retry") return 2;
+  if (source === "live") return 1;
+  return 0;
+}
+
+export function isLiveForecastSource(source: WeeklyForecast["source"]): boolean {
+  return source !== "replay";
+}
 
 // A skewed sample can put the mean outside the middle 80%.
 export const WeeklyForecasts = z.array(forecast.nullable().catch(null))
   .transform(rows => rows.filter(row => row != null)).catch([]);
 
-/** Prefer observations from the run itself, then the newest observation within a source. */
+/** Prefer live-ops evaluations (`terminal`/`final_retry`) over legacy, then newest within a tier. */
 export function weeklySeries(saved: WeeklyForecast[] = [], current: WeeklyForecast[] = []) {
   const weeks = new Map<number, WeeklyForecast>();
   for (const p of [...saved, ...current]) {
     const old = weeks.get(p.week);
-    if (!old || (p.source === old.source ? p.as_of >= old.as_of : p.source === "live")) {
+    if (!old) {
+      weeks.set(p.week, p);
+      continue;
+    }
+    const pr = sourcePriority(p.source);
+    const oldPr = sourcePriority(old.source);
+    if (pr > oldPr || (pr === oldPr && p.as_of >= old.as_of)) {
       weeks.set(p.week, p);
     }
   }

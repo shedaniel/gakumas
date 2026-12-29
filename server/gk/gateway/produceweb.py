@@ -7,10 +7,42 @@ gateway's deps; `app.py` wraps it.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
 from gk.config import runs_dir
+
+_LIVE_OPS_SOURCES = frozenset(("terminal", "final_retry"))
+_VALID_FORECAST_SOURCES = frozenset(("terminal", "final_retry", "live", "replay"))
+_Z_P90 = 1.2815515655446004
+
+
+def grade_quantiles(grades: Any) -> tuple[float, float] | None:
+    """Compute linear-interpolated (p10, p90) from a sequence of evaluation grades."""
+    if not isinstance(grades, (list, tuple)) or not grades:
+        return None
+    vals = sorted(
+        float(v)
+        for v in grades
+        if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+    )
+    if not vals:
+        return None
+
+    def _pct(q: float) -> float:
+        if len(vals) == 1:
+            return vals[0]
+        pos = q * (len(vals) - 1)
+        lo = int(math.floor(pos))
+        hi = int(math.ceil(pos))
+        if lo == hi:
+            return vals[lo]
+        return vals[lo] + (pos - lo) * (vals[hi] - vals[lo])
+
+    p10 = max(0.0, _pct(0.10))
+    p90 = max(p10, _pct(0.90))
+    return (round(p10, 2), round(p90, 2))
 
 
 def _valid_run_id(run_id: str) -> bool:
@@ -266,6 +298,22 @@ def compact_terminal_report(
             "mean_grade": round(mean_g, 2),
             "delta_vs_base": round(delta, 2),
         }
+        p10 = _safe_float(row.get("p10"))
+        p90 = _safe_float(row.get("p90"))
+        if (
+            p10 is None
+            or p90 is None
+            or not (math.isfinite(p10) and math.isfinite(p90))
+            or p10 > p90
+        ):
+            qs = grade_quantiles(row.get("grades"))
+            if qs is not None:
+                p10, p90 = qs
+            else:
+                p10, p90 = None, None
+        if p10 is not None and p90 is not None and p10 <= p90:
+            entry["p10"] = round(max(0.0, p10), 2)
+            entry["p90"] = round(max(entry["p10"], p90), 2)
         se = _safe_float(row.get("paired_se_vs_base"))
         if se is not None:
             entry["paired_se_vs_base"] = round(se, 2)
@@ -400,7 +448,7 @@ def run_detail(data: Path, run_id: str) -> dict[str, Any] | None:
     evidence_by_step = _read_evidence_terminals(data, p.stem)
     events = _enrich_events_with_terminal(events, evidence_by_step, snap)
     summary = _summarize(p, snap, events)
-    snap = with_weekly(data, snap)
+    snap = with_weekly(data, snap, events=events)
     if isinstance(snap.get("history"), list):
         snap = {**snap, "history": _enrich_events_with_terminal(snap["history"], evidence_by_step, snap)}
     return {
@@ -412,9 +460,361 @@ def run_detail(data: Path, run_id: str) -> dict[str, Any] | None:
     }
 
 
-def with_weekly(data: Path, snapshot: dict[str, Any]) -> dict[str, Any]:
+def _forecast_source_rank(source: Any) -> int:
+    if source in _LIVE_OPS_SOURCES:
+        return 2
+    if source == "live":
+        return 1
+    if source == "replay":
+        return 0
+    return -1
+
+
+def _valid_forecast_row(row: Any) -> bool:
+    return (
+        isinstance(row, dict)
+        and row.get("source") in _VALID_FORECAST_SOURCES
+        and type(row.get("week")) is int
+        and 1 <= row["week"] <= 18
+        and type(row.get("n")) is int
+        and row["n"] > 0
+        and all(
+            not isinstance(row.get(k), bool)
+            and isinstance(row.get(k), (int, float))
+            and math.isfinite(row[k])
+            and row[k] >= 0
+            for k in ("mean", "p10", "p90", "as_of")
+        )
+        and row["p10"] <= row["p90"]
+    )
+
+
+def merge_weekly_forecasts(*groups: Any) -> list[dict[str, Any]]:
+    """Merge weekly forecast rows per week, preferring live-ops (`terminal`/`final_retry`) over legacy."""
+    by_week: dict[int, dict[str, Any]] = {}
+    for rows in groups:
+        for row in rows if isinstance(rows, list) else ():
+            if not _valid_forecast_row(row):
+                continue
+            week = row["week"]
+            old = by_week.get(week)
+            cand_key = (_forecast_source_rank(row["source"]), float(row["as_of"]))
+            if old is None or cand_key >= (_forecast_source_rank(old["source"]), float(old["as_of"])):
+                by_week[week] = row
+    return [by_week[w] for w in sorted(by_week)]
+
+
+def _choice_decision_label(screen: str | None, choice: Any) -> str:
+    """Short human-readable decision label for a winning live-ops terminal choice."""
+    if isinstance(choice, dict):
+        kind = str(choice.get("kind") or "")
+        if kind == "lesson":
+            stat = str(choice.get("stat") or "").upper()
+            prefix = "SP lesson" if choice.get("sp") else "lesson"
+            return f"{prefix} {stat}".strip()
+        if kind == "activity":
+            return str(choice.get("name") or screen or "activity")
+        if kind in ("card", "drink"):
+            name = str(choice.get("name") or "").strip()
+            return name or kind
+        if kind in ("upgrade", "delete", "change", "training"):
+            name = str(choice.get("card_name") or choice.get("name") or "").strip()
+            return f"{kind} {name}".strip()
+        if kind == "event":
+            label = str(choice.get("label") or "").strip()
+            return label or "event"
+        if kind in ("save", "reroll"):
+            return kind
+        if kind:
+            return kind
+    return str(screen or "terminal")
+
+
+def forecast_point_from_event(
+    ev: Any,
+    *,
+    midterm_week: int = 10,
+    total_weeks: int = 18,
+    fallback_ts: float | None = None,
+    evidence_by_step: dict[int, dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Derive a weekly forecast point directly from a logged live-ops `terminal` or `final_retry` event."""
+    if not isinstance(ev, dict):
+        return None
+    raw_ts = _safe_float(ev.get("ts"), fallback_ts)
+    if raw_ts is None or not math.isfinite(raw_ts) or raw_ts < 0:
+        return None
+
+    fr = ev.get("final_retry")
+    if isinstance(fr, dict) and isinstance(fr.get("forecast"), dict):
+        fc = fr["forecast"]
+        week = _safe_int(ev.get("week"), total_weeks)
+        mean = _safe_float(fc.get("expected_evaluation"))
+        n = _safe_int(fc.get("deals"))
+        if (
+            week is not None
+            and 1 <= week <= 18
+            and mean is not None
+            and math.isfinite(mean)
+            and mean >= 0
+            and n is not None
+            and n > 0
+        ):
+            se = _safe_float(fc.get("se"))
+            if se is not None and math.isfinite(se) and se > 0 and n > 1:
+                half = _Z_P90 * se * math.sqrt(n)
+                p10 = max(0.0, mean - half)
+                p90 = mean + half
+            else:
+                scen_vals = [
+                    float(s["expected_evaluation"])
+                    for s in (fc.get("scenarios") or ())
+                    if isinstance(s, dict)
+                    and not isinstance(s.get("expected_evaluation"), bool)
+                    and isinstance(s.get("expected_evaluation"), (int, float))
+                    and math.isfinite(s["expected_evaluation"])
+                ]
+                if scen_vals:
+                    p10 = max(0.0, min(mean, min(scen_vals)))
+                    p90 = max(mean, max(scen_vals))
+                else:
+                    p10 = mean
+                    p90 = mean
+            return {
+                "week": week,
+                "mean": round(mean, 2),
+                "p10": round(p10, 2),
+                "p90": round(max(p10, p90), 2),
+                "n": n,
+                "source": "final_retry",
+                "as_of": float(raw_ts),
+                "phase": "post_midterm" if week > midterm_week else "pre_midterm",
+                "model": "produce_final_retry",
+                "decision": "retry" if fc.get("retry") else "keep",
+            }
+
+    term = ev.get("terminal")
+    if not (isinstance(term, dict) and isinstance(term.get("ranked"), list) and term["ranked"]):
+        rec = ev.get("recommendation") if isinstance(ev.get("recommendation"), dict) else {}
+        training = ev.get("training") if isinstance(ev.get("training"), dict) else {}
+        raw_term = training.get("terminal") or rec.get("shop_forecast")
+        term = raw_term if isinstance(raw_term, dict) else None
+    if not (isinstance(term, dict) and isinstance(term.get("ranked"), list) and term["ranked"]):
+        return None
+
+    week = _safe_int(ev.get("week"))
+    if week is None or not (1 <= week <= 18):
+        return None
+
+    ranked = [r for r in term["ranked"] if isinstance(r, dict)]
+    if not ranked:
+        return None
+    best_idx = _safe_int(term.get("best_index"))
+    best_row = next((r for r in ranked if _safe_int(r.get("index")) == best_idx), ranked[0])
+    mean = _safe_float(best_row.get("mean_grade"))
+    if mean is None or not math.isfinite(mean) or mean < 0:
+        return None
+    n = _safe_int(best_row.get("seeds_evaluated"))
+    if (n is None or n <= 0) and isinstance(best_row.get("grades"), list) and best_row["grades"]:
+        n = len(best_row["grades"])
+    if n is None or n <= 0:
+        return None
+
+    p10 = _safe_float(best_row.get("p10"))
+    p90 = _safe_float(best_row.get("p90"))
+    if p10 is None or p90 is None or not (math.isfinite(p10) and math.isfinite(p90)) or p10 > p90:
+        qs = grade_quantiles(best_row.get("grades"))
+        if qs is not None:
+            p10, p90 = qs
+        elif evidence_by_step is not None:
+            step = _safe_int(ev.get("step"))
+            ev_rec = evidence_by_step.get(step) if step is not None else None
+            if (
+                isinstance(ev_rec, dict)
+                and (not ev_rec.get("screen") or not ev.get("screen") or ev_rec.get("screen") == ev.get("screen"))
+            ):
+                ev_term = ev_rec.get("terminal") or {}
+                ev_ranked = [r for r in (ev_term.get("ranked") or ()) if isinstance(r, dict)]
+                ev_best_idx = _safe_int(ev_term.get("best_index"))
+                ev_row = next((r for r in ev_ranked if _safe_int(r.get("index")) == ev_best_idx), ev_ranked[0] if ev_ranked else None)
+                if isinstance(ev_row, dict):
+                    ep10 = _safe_float(ev_row.get("p10"))
+                    ep90 = _safe_float(ev_row.get("p90"))
+                    if ep10 is not None and ep90 is not None and ep10 <= ep90:
+                        p10, p90 = ep10, ep90
+    if p10 is None or p90 is None or p10 > p90:
+        p10, p90 = mean, mean
+    p10 = max(0.0, p10)
+    p90 = max(p10, p90)
+
+    choices = term.get("choices") if isinstance(term.get("choices"), list) else []
+    row_idx = _safe_int(best_row.get("index"))
+    choice = choices[row_idx] if row_idx is not None and 0 <= row_idx < len(choices) else None
+    effort = term.get("effort")
+    model = f"produce_terminal ({effort})" if isinstance(effort, str) and effort.strip() else "produce_terminal"
+    return {
+        "week": week,
+        "mean": round(mean, 2),
+        "p10": round(p10, 2),
+        "p90": round(p90, 2),
+        "n": n,
+        "source": "terminal",
+        "as_of": float(raw_ts),
+        "phase": "post_midterm" if week > midterm_week else "pre_midterm",
+        "model": model,
+        "decision": _choice_decision_label(ev.get("screen"), choice),
+    }
+
+
+def _campaign_segment_ids(data: Path, snapshot: dict[str, Any]) -> list[str]:
+    """Return ordered, verified campaign segment run IDs for `snapshot` (ancestors + own)."""
+    own = snapshot.get("run_id")
+    if not isinstance(own, str) or not _valid_run_id(own):
+        return []
+    origin = snapshot.get("campaign_origin")
+    sources = snapshot.get("campaign_sources")
+    parent = snapshot.get("campaign_parent")
+    idol = snapshot.get("idol")
+    ancestors: list[str] = []
+    if (
+        isinstance(sources, list)
+        and sources
+        and all(isinstance(k, str) and _valid_run_id(k) for k in sources)
+        and own not in sources
+        and len(sources) == len(set(sources))
+        and (not isinstance(origin, str) or not origin or sources[0] == origin)
+        and (not isinstance(parent, str) or not parent or sources[-1] == parent)
+    ):
+        for key in sources:
+            seg_file = _run_file(data, key)
+            if seg_file is None:
+                continue
+            try:
+                seg_snap = json.loads(seg_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(seg_snap, dict) or seg_snap.get("run_id") != key or seg_snap.get("dry_run"):
+                continue
+            if idol and seg_snap.get("idol") and seg_snap.get("idol") != idol:
+                continue
+            if origin and seg_snap.get("campaign_origin") not in (None, origin):
+                continue
+            ancestors.append(key)
+    return [*ancestors, own]
+
+
+def _event_needs_evidence_quantiles(ev: Any) -> bool:
+    if not isinstance(ev, dict):
+        return False
+    term = ev.get("terminal")
+    if not (isinstance(term, dict) and isinstance(term.get("ranked"), list) and term["ranked"]):
+        return False
+    ranked = [r for r in term["ranked"] if isinstance(r, dict)]
+    if not ranked:
+        return False
+    best_idx = _safe_int(term.get("best_index"))
+    row = next((r for r in ranked if _safe_int(r.get("index")) == best_idx), ranked[0])
+    return _safe_float(row.get("p10")) is None or _safe_float(row.get("p90")) is None
+
+
+def derive_live_ops_weekly(
+    data: Path,
+    snapshot: dict[str, Any],
+    *,
+    current_events: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Derive weekly forecast points directly from live-ops `terminal` and `final_retry` records.
+
+    Falls back to legacy saved `weekly_forecasts` only for pre-Wave-69A runs that have no
+    logged live-ops `terminal` / `final_retry` evaluations.
+    """
+    if snapshot.get("dry_run"):
+        return []
+    midterm_week = _safe_int(snapshot.get("midterm_week"), 10) or 10
+    total_weeks = _safe_int(snapshot.get("total_weeks"), _safe_int(snapshot.get("max_weeks"), 18)) or 18
+    fallback_ts = _safe_float(snapshot.get("updated"), _safe_float(snapshot.get("updated_at")))
+    own = snapshot.get("run_id")
+    d = runs_dir(data)
+    root = d.resolve() if d.is_dir() else None
+
+    derived: list[dict[str, Any]] = []
+    for seg_id in _campaign_segment_ids(data, snapshot):
+        seg_events: list[dict[str, Any]]
+        if seg_id == own and current_events is not None:
+            seg_events = current_events
+        elif root is not None:
+            jp = (d / f"{seg_id}.jsonl").resolve()
+            seg_events = _read_jsonl(jp) if jp.parent == root else []
+            if not seg_events:
+                if seg_id == own and isinstance(snapshot.get("history"), list):
+                    seg_events = [e for e in snapshot["history"] if isinstance(e, dict)]
+                else:
+                    sf = _run_file(data, seg_id)
+                    if sf is not None:
+                        try:
+                            ss = json.loads(sf.read_text(encoding="utf-8"))
+                            if isinstance(ss, dict) and isinstance(ss.get("history"), list):
+                                seg_events = [e for e in ss["history"] if isinstance(e, dict)]
+                        except (OSError, ValueError):
+                            pass
+        elif seg_id == own and isinstance(snapshot.get("history"), list):
+            seg_events = [e for e in snapshot["history"] if isinstance(e, dict)]
+        else:
+            seg_events = []
+
+        evidence_by_step = (
+            _read_evidence_terminals(data, seg_id)
+            if any(_event_needs_evidence_quantiles(ev) for ev in seg_events)
+            else None
+        )
+        for ev in seg_events:
+            pt = forecast_point_from_event(
+                ev,
+                midterm_week=midterm_week,
+                total_weeks=total_weeks,
+                fallback_ts=fallback_ts,
+                evidence_by_step=evidence_by_step,
+            )
+            if pt is not None:
+                derived.append(pt)
+
+    # Include any in-memory live step ahead of disk (e.g. active bus payload).
+    if isinstance(snapshot.get("terminal"), dict):
+        live_ev = {
+            "ts": fallback_ts,
+            "week": snapshot.get("week"),
+            "screen": snapshot.get("screen"),
+            "terminal": snapshot.get("terminal"),
+            "recommendation": snapshot.get("recommendation"),
+        }
+        pt = forecast_point_from_event(live_ev, midterm_week=midterm_week, total_weeks=total_weeks)
+        if pt is not None:
+            derived.append(pt)
+
+    in_snap_live_ops = [
+        row
+        for row in (snapshot.get("weekly_forecasts") or ())
+        if _valid_forecast_row(row) and row["source"] in _LIVE_OPS_SOURCES
+    ]
+    merged_live_ops = merge_weekly_forecasts(in_snap_live_ops, derived)
+    if merged_live_ops:
+        return merged_live_ops
+
+    # Graceful backward compatibility for older runs with no live-ops terminal/final_retry records.
     from gk.agent import weekly
-    return {**snapshot, "weekly_forecasts": weekly.read_saved(data, snapshot)}
+    return weekly.read_saved(data, snapshot)
+
+
+def with_weekly(
+    data: Path,
+    snapshot: dict[str, Any],
+    *,
+    events: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    return {
+        **snapshot,
+        "weekly_forecasts": derive_live_ops_weekly(data, snapshot, current_events=events),
+    }
 
 
 def idle_live() -> dict[str, Any]:

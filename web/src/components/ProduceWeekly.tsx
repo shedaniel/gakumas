@@ -2,7 +2,20 @@ import { useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { evaluationNumber, number } from "@/components/ProduceCharts";
 import type { ProduceLive, ProduceRunDetail } from "@/lib/produce";
 import { gradeAt } from "@/lib/produceDecision";
-import { lastWeek, weeklyScale, weeklySeries, type WeeklyForecast } from "@/lib/produceWeekly";
+import {
+  isLiveForecastSource,
+  lastWeek,
+  weeklyScale,
+  weeklySeries,
+  type WeeklyForecast,
+} from "@/lib/produceWeekly";
+
+const SOURCE_LABELS: Record<WeeklyForecast["source"], string> = {
+  terminal: "Terminal",
+  final_retry: "Final Retry",
+  live: "Live",
+  replay: "Replay",
+};
 
 const weeks = Array.from({ length: lastWeek }, (_, i) => i + 1);
 const rating = (score: number) => gradeAt(score).grade + " " + evaluationNumber(score);
@@ -31,11 +44,11 @@ function WeeklyPlot({ points, segments, final }: ReturnType<typeof weeklySeries>
   const latest = points.at(-1)!;
   const week = hover ?? pinned ?? latest.week;
   const point = points.find(p => p.week === week);
-  const source = point?.source === "live" ? "Live" : "Replay";
+  const source = point ? SOURCE_LABELS[point.source] : "Replay";
   const phase = point?.phase === "pre_midterm" ? "Pre-midterm" : "Post-midterm";
   const range = point && evaluationNumber(point.p10) + "–" + evaluationNumber(point.p90);
-  const details = point ? [source, "Mean " + rating(point.mean), "p10–p90 " + range,
-    "n=" + number(point.n), phase, point.model, new Date(point.as_of * 1000).toLocaleString()] : ["No forecast"];
+  const details = point ? [source, ...(point.decision ? [point.decision] : []), "Mean " + rating(point.mean),
+    "p10–p90 " + range, "n=" + number(point.n), phase, point.model, new Date(point.as_of * 1000).toLocaleString()] : ["No forecast"];
   if (final != null && week === lastWeek) details.push("Final " + rating(final));
 
   const scale = weeklyScale(points, final);
@@ -112,7 +125,7 @@ function WeeklyPlot({ points, segments, final }: ReturnType<typeof weeklySeries>
               );
             })}
             {points.map(p => <circle key={p.week} cx={x(p.week)} cy={y(p.mean)} r={week === p.week ? 3.5 : 2.25}
-              fill={p.source === "live" ? "var(--warning)" : "var(--background)"} stroke="var(--warning)" strokeWidth="1.5" />)}
+              fill={isLiveForecastSource(p.source) ? "var(--warning)" : "var(--background)"} stroke="var(--warning)" strokeWidth="1.5" />)}
             {final != null && <path transform={`translate(${x(lastWeek)} ${y(final)})`}
               d="M0 -7 L7 0 0 7 -7 0 Z" fill="none" stroke="var(--primary)" strokeWidth="2" />}
           </>}
@@ -122,9 +135,10 @@ function WeeklyPlot({ points, segments, final }: ReturnType<typeof weeklySeries>
         <strong className="font-semibold text-foreground">W{week}</strong>
         {point ? <>
           <span className="inline-flex items-center gap-1">
-            <span className={"size-1.5 rounded-full border border-warning " + (point.source === "live" ? "bg-warning" : "")} />
+            <span className={"size-1.5 rounded-full border border-warning " + (isLiveForecastSource(point.source) ? "bg-warning" : "")} />
             {source}
           </span>
+          {point.decision && <span className="text-foreground/80">{point.decision}</span>}
           <strong className="font-medium text-foreground">{rating(point.mean)}</strong>
           <span>p10–p90 {range}</span>
           <span>{phase} · n={number(point.n)}</span>

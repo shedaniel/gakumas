@@ -37,6 +37,38 @@ test("prefer live over replay, most recent in each source, and break the band at
   assert.deepEqual(weeklySeries().points, []);
 });
 
+test("prefer live-ops terminal and final_retry sources over legacy live/replay and keep decision labels", () => {
+  const legacyLive = { ...point, week: 1, source: "live", as_of: 999, mean: 13800 };
+  const terminalPt = {
+    ...point,
+    week: 1,
+    source: "terminal",
+    as_of: 100,
+    mean: 15200,
+    p10: 13100,
+    p90: 17400,
+    model: "produce_terminal (fast)",
+    decision: "SP lesson VO",
+  };
+  const retryPt = {
+    ...point,
+    week: 18,
+    source: "final_retry",
+    as_of: 200,
+    mean: 17549.54,
+    p10: 15888.66,
+    p90: 19210.43,
+    n: 24,
+    model: "produce_final_retry",
+    decision: "keep",
+  };
+  assert.deepEqual(WeeklyForecasts.parse([terminalPt, retryPt]), [terminalPt, retryPt]);
+  assert.deepEqual(weeklySeries([legacyLive], [terminalPt, retryPt]), {
+    points: [terminalPt, retryPt],
+    segments: [[terminalPt], [retryPt]],
+  });
+});
+
 test("include the true final, mean and outcome extremes, with legible enclosing grade boundaries", () => {
   const check = (rows, final) => {
     const { labels, y, height } = weeklyScale(rows, final);

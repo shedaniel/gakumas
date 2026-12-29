@@ -37,7 +37,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gk.agent import activity_schedule, campaign_state, final_retry, growth, ocr_norm, road, slot20, weekly
+from gk.agent import activity_schedule, campaign_state, final_retry, growth, ocr_norm, road, slot20
+from gk.gateway import produceweb
 from gk.agent.produce_guard import (
     DangerReport,
     GuardBlocked,
@@ -5563,7 +5564,7 @@ class ProduceState:
             terminal_setup=raw.get("terminal_setup"),
             campaign_origin=str(raw["campaign_origin"]) if raw.get("campaign_origin") else None,
             campaign_parent=str(raw["campaign_parent"]) if raw.get("campaign_parent") else None,
-            weekly_forecasts=weekly.merge(raw.get("weekly_forecasts")),
+            weekly_forecasts=produceweb.merge_weekly_forecasts(raw.get("weekly_forecasts")),
             campaign_sources=list(raw.get("campaign_sources") or ()),
             _legacy_lineage="campaign_sources" not in raw and "campaign_parent" not in raw,
             resume_evidence=dict(raw["resume_evidence"]) if raw.get("resume_evidence") else None,
@@ -5811,8 +5812,6 @@ async def _emit_produce_live(
         in_battle=in_battle,
     )
     state._weekly_payload = payload
-    if active and screen == "week_schedule" and state.history:
-        weekly.queue(r, state, _data_dir_for(r), state.history[-1])
     svc = getattr(r, "service", None)
     send = getattr(svc, "send", None)
     if callable(send):
@@ -15611,8 +15610,6 @@ async def _run_battle_handoff(
             battle_spec["drink_exam_cfg"] = exam_cfg
 
     state.last_battle_spec = battle_spec
-    if not eff_lesson and state.history:
-        weekly.queue(r, state, _data_dir_for(r), state.history[-1], battle=battle_spec)
     objective = "lesson" if eff_lesson else "mean"
     mode_tag = "lesson" if eff_lesson else (str(battle_spec.get("kind") or "exam") if battle_spec else "exam")
     await r.step(
@@ -15651,28 +15648,6 @@ async def _run_battle_handoff(
                                               battle_res.get("entry"), r.exam_resume_scope) if r.exam_resume_scope else None
         entry, started = original or (battle_res.get("entry"), battle_started)
         final_retry.capture(state, entry, battle_res, started)
-        if (not eff_lesson and isinstance(battle_spec, Mapping)
-                and battle_spec.get("kind") == "final"
-                and isinstance(entry, Mapping) and state.history):
-            opening_battle = dict(battle_spec)
-            if entry.get("deck"):
-                opening_battle["deck"] = list(entry["deck"])
-            if entry.get("drinks") is not None:
-                opening_battle["drinks"] = list(entry["drinks"])
-            if entry.get("item_names") is not None:
-                opening_battle["items"] = list(entry["item_names"])
-            elif entry.get("items") is not None and all(isinstance(x, str) for x in entry["items"]):
-                opening_battle["items"] = list(entry["items"])
-            if type(entry.get("extra_draw")) is int and entry["extra_draw"] > 0:
-                opening_battle["extra_draw"] = int(entry["extra_draw"])
-            if type(entry.get("hp")) is int and entry["hp"] > 0:
-                opening_battle["stamina"] = int(entry["hp"])
-            elif type(entry.get("stamina")) is int and entry["stamina"] > 0:
-                opening_battle["stamina"] = int(entry["stamina"])
-            if type(entry.get("max_stamina")) is int and entry["max_stamina"] > 0:
-                opening_battle["max_stamina"] = int(entry["max_stamina"])
-            weekly.queue(r, state, _data_dir_for(r), state.history[-1],
-                         battle=opening_battle, refresh_opening=True)
         if battle_res.get("drinks") is not None:
             state.drinks = resolve.canonical_list(
                 "drink", [str(d) for d in battle_res["drinks"]], plan=state.resolve_plan())
@@ -19860,6 +19835,11 @@ async def produce_play(r: Run) -> str:
 
             if review := report.get("retry_review"):
                 event["final_retry"] = review
+                if not dry_run:
+                    if pt := produceweb.forecast_point_from_event(
+                        event, midterm_week=state.midterm_week, total_weeks=state.total_weeks
+                    ):
+                        state.weekly_forecasts = produceweb.merge_weekly_forecasts(state.weekly_forecasts, [pt])
                 await r.step(_retry_review_step_message(review))
             if (report.get("recommendation") or {}).get("action") in (
                     "stop_final_retry", "stop_unverified_delete", "stop_memory_overwrite", "hold_supervised_start"):
@@ -19881,7 +19861,6 @@ async def produce_play(r: Run) -> str:
                 or rec_report.get("shop_forecast")
             )
             if isinstance(raw_terminal, Mapping):
-                from gk.gateway import produceweb
                 compact_term = produceweb.compact_terminal_report(
                     dict(raw_terminal),
                     deck=state.deck,
@@ -19891,6 +19870,11 @@ async def produce_play(r: Run) -> str:
                 )
                 if compact_term is not None:
                     event["terminal"] = compact_term
+                    if not dry_run:
+                        if pt := produceweb.forecast_point_from_event(
+                            event, midterm_week=state.midterm_week, total_weeks=state.total_weeks
+                        ):
+                            state.weekly_forecasts = produceweb.merge_weekly_forecasts(state.weekly_forecasts, [pt])
             if exam_id and step_idx == 1:
                 event["resume_exam"] = exam_id
                 if screen != "lesson_or_exam":

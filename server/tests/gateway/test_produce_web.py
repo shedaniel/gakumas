@@ -512,3 +512,173 @@ def test_run_detail_enriches_terminal_choices_from_evidence_and_inline(tmp_path:
     t5 = evs[5]["terminal"]
     assert t5["choices"][1]["card_name"] == "国民的アイドル"
     assert t5["choices"][1]["step_label"] == "好調+2"
+
+
+def test_compact_terminal_report_computes_p10_p90_from_grades():
+    grades = [14000, 15000, 16000, 17000, 18000, 19000, 20000, 21000, 22000, 23000]
+    compact = produceweb.compact_terminal_report(
+        {
+            "best_index": 1,
+            "effort": "semifast",
+            "choices": [{"kind": "save"}, {"kind": "card", "name": "国民的アイドル"}],
+            "ranked": [
+                {
+                    "index": 1,
+                    "mean_grade": 18500.0,
+                    "delta_vs_base": 500.0,
+                    "paired_se_vs_base": 80.0,
+                    "seeds_evaluated": 10,
+                    "grades": grades,
+                },
+                {
+                    "index": 0,
+                    "mean_grade": 18000.0,
+                    "delta_vs_base": 0.0,
+                    "paired_se_vs_base": 0.0,
+                    "seeds_evaluated": 10,
+                    "grades": [g - 500 for g in grades],
+                },
+            ],
+        }
+    )
+    assert compact is not None
+    top = compact["ranked"][0]
+    assert "grades" not in top
+    assert top["p10"] == 14900.0
+    assert top["p90"] == 22100.0
+    assert compact["effort"] == "semifast"
+
+
+def test_derive_live_ops_weekly_multi_segment_and_final_retry(tmp_path: Path):
+    runs = tmp_path / "produce" / "runs"
+    runs.mkdir(parents=True)
+    seg1 = "20261229-100000-seg1"
+    seg2 = "20261229-110000-seg2"
+    base_meta = {
+        "idol": "氷渡香名江【メタモルフォーゼ】",
+        "plan": "センス",
+        "scenario": "初",
+        "difficulty": "legend",
+        "dry_run": False,
+        "campaign_origin": seg1,
+        "midterm_week": 10,
+        "total_weeks": 18,
+    }
+    # Segment 1 has W1 terminal (with inline p10/p90) and W2 (two decisions -> latest wins).
+    (runs / f"{seg1}.json").write_text(json.dumps({**base_meta, "run_id": seg1, "started_at": 100.0, "updated_at": 200.0}), encoding="utf-8")
+    _write_jsonl(runs / f"{seg1}.jsonl", [
+        {
+            "ts": 110.0, "step": 1, "week": 1, "screen": "week_schedule",
+            "terminal": {
+                "best_index": 0, "effort": "fast",
+                "choices": [{"kind": "lesson", "stat": "vo", "sp": True}],
+                "ranked": [{"index": 0, "mean_grade": 15200.5, "p10": 13100.0, "p90": 17400.0, "delta_vs_base": 0.0, "seeds_evaluated": 16}],
+            },
+        },
+        {
+            "ts": 120.0, "step": 2, "week": 2, "screen": "week_schedule",
+            "terminal": {
+                "best_index": 0, "effort": "fast",
+                "choices": [{"kind": "activity", "name": "outing"}],
+                "ranked": [{"index": 0, "mean_grade": 15400.0, "p10": 13200.0, "p90": 17500.0, "delta_vs_base": 0.0, "seeds_evaluated": 16}],
+            },
+        },
+        {
+            "ts": 130.0, "step": 3, "week": 2, "screen": "card_pick",
+            "terminal": {
+                "best_index": 1, "effort": "fast",
+                "choices": [{"kind": "save"}, {"kind": "card", "name": "深呼吸"}],
+                "ranked": [{"index": 1, "mean_grade": 15800.25, "p10": 13600.0, "p90": 18100.0, "delta_vs_base": 400.0, "seeds_evaluated": 16}],
+            },
+        },
+    ])
+
+    # Segment 2 resumes from seg1, has stale legacy weekly_forecasts on snapshot (must be ignored!),
+    # plus W17 terminal (missing inline p10/p90 -> recovered from evidence grades) and W18 final_retry.
+    (runs / f"{seg2}.json").write_text(json.dumps({
+        **base_meta,
+        "run_id": seg2,
+        "campaign_parent": seg1,
+        "campaign_sources": [seg1],
+        "started_at": 210.0,
+        "updated_at": 300.0,
+        "weekly_forecasts": [
+            {"week": 1, "mean": 13800.0, "p10": 12000.0, "p90": 15500.0, "n": 1024, "source": "live", "as_of": 999.0, "phase": "pre_midterm", "model": "legend_stats_v1"},
+        ],
+    }), encoding="utf-8")
+    _write_jsonl(runs / f"{seg2}.jsonl", [
+        {
+            "ts": 250.0, "step": 4, "week": 17, "screen": "consult",
+            "terminal": {
+                "best_index": 1, "effort": "balanced",
+                "choices": [{"kind": "save"}, {"kind": "training", "card_name": "意地+"}],
+                "ranked": [{"index": 1, "mean_grade": 18376.25, "delta_vs_base": 120.0, "seeds_evaluated": 16}],
+            },
+        },
+        {
+            "ts": 290.0, "step": 5, "week": 18, "screen": "exam_ranking",
+            "final_retry": {
+                "forecast": {
+                    "retry": False,
+                    "deals": 24,
+                    "expected_evaluation": 17549.54,
+                    "se": 264.54,
+                    "scenarios": [],
+                },
+            },
+        },
+    ])
+    ev_dir = tmp_path / "produce" / "evidence" / seg2
+    ev_dir.mkdir(parents=True)
+    _write_jsonl(ev_dir / "events.jsonl", [
+        {
+            "event": "decision", "step": 4, "screen": "consult",
+            "parsed": {
+                "terminal": {
+                    "best_index": 1, "effort": "balanced",
+                    "choices": [{"kind": "save"}, {"kind": "training", "card_name": "意地+"}],
+                    "ranked": [{"index": 1, "mean_grade": 18376.25, "delta_vs_base": 120.0, "seeds_evaluated": 16, "grades": [16000 + i * 300 for i in range(16)]}],
+                },
+            },
+        },
+    ])
+
+    detail = produceweb.run_detail(tmp_path, seg2)
+    assert detail is not None
+    wf = detail["weekly_forecasts"]
+    assert [r["week"] for r in wf] == [1, 2, 17, 18]
+    # W1 uses real live-ops terminal, NOT stale legacy 13800
+    assert wf[0]["source"] == "terminal"
+    assert wf[0]["mean"] == 15200.5
+    assert wf[0]["decision"] == "SP lesson VO"
+    assert wf[0]["phase"] == "pre_midterm"
+    # W2 takes the latest step (card_pick 深呼吸)
+    assert wf[1]["mean"] == 15800.25
+    assert wf[1]["decision"] == "深呼吸"
+    # W17 recovered p10/p90 from evidence grades
+    assert wf[2]["source"] == "terminal"
+    assert wf[2]["p10"] < wf[2]["mean"] < wf[2]["p90"]
+    assert wf[2]["phase"] == "post_midterm"
+    assert wf[2]["decision"] == "training 意地+"
+    # W18 derived from final_retry
+    assert wf[3]["source"] == "final_retry"
+    assert wf[3]["mean"] == 17549.54
+    assert wf[3]["n"] == 24
+    assert wf[3]["p10"] < wf[3]["mean"] < wf[3]["p90"]
+    assert wf[3]["decision"] == "keep"
+
+
+def test_derive_live_ops_weekly_empty_dry_run_and_legacy_fallback(tmp_path: Path):
+    runs = tmp_path / "produce" / "runs"
+    runs.mkdir(parents=True)
+    # Dry run always returns empty
+    assert produceweb.derive_live_ops_weekly(tmp_path, {"run_id": "dry", "dry_run": True}) == []
+    # Empty/missing run returns empty gracefully
+    assert produceweb.derive_live_ops_weekly(tmp_path, {"run_id": "missing", "dry_run": False}) == []
+    # Pre-Wave-69A legacy run with no terminal/final_retry falls back to saved legacy weekly_forecasts
+    legacy_row = {
+        "week": 5, "mean": 14100.0, "p10": 12500.0, "p90": 15800.0,
+        "n": 1024, "source": "live", "as_of": 100.0, "phase": "pre_midterm", "model": "legend_stats_v1",
+    }
+    snap = {"run_id": "old-run", "idol": "花海咲季", "dry_run": False, "weekly_forecasts": [legacy_row]}
+    assert produceweb.derive_live_ops_weekly(tmp_path, snap) == [legacy_row]

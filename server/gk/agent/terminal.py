@@ -466,6 +466,13 @@ def evaluate(state, choices, deals):
             session["miss"] = prev_miss
         raise
     extra_seeds = list(report.get("extra_seeds") or ())
+    from gk.gateway.produceweb import grade_quantiles
+
+    for row in report.get("ranked") or ():
+        if isinstance(row, dict) and (row.get("p10") is None or row.get("p90") is None):
+            qs = grade_quantiles(row.get("grades"))
+            if qs is not None:
+                row["p10"], row["p90"] = qs
     report.update(choices=choices, seeds=list(request["seeds"]) + extra_seeds, horizon=state.total_weeks,
                   policy="heuristic" if model is None else "distill",
                   assumptions=["prior support events and passive counts unavailable",
