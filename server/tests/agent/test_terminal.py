@@ -3744,3 +3744,221 @@ def test_wave67k_w15_card_pick_reconciles_phantom_unique_and_plans_legal_tap():
     assert "鳴り止まない拍手" in st_shop.deck
     assert [c.get("name") for c in shop_choices[0] if c.get("kind") == "card"] == ["情熱ターン"]
 
+
+def test_wave69b_full_bag_drink_swap_dedup_and_skip_tiebreak():
+    """Full-bag duplicate-drink swaps evaluate only unique sorted drink multisets,
+    prefer `skip` over no-op self-swaps when no DrinkGet trigger exists, prefer
+    the lowest slot index on duplicate slots, and stay fail-closed when a DrinkGet
+    trigger is equipped."""
+    held = ["初星水", "初星水", "烏龍茶"]
+    st = ProduceState(
+        run_id="w69b-drink-dedup",
+        week=14,
+        stamina=30,
+        max_stamina=45,
+        p_points=150,
+        deck=["眠気", "存在感+"],
+        drinks=list(held),
+        growth_reading={"growth_pct": {"vo": 20, "da": 20, "vi": 20}},
+        terminal_version=1,
+    )
+
+    seen_reqs: list[dict] = []
+
+    def fake_terminal(_m, _r, req_json, _s, _mod):
+        req = json.loads(req_json)
+        seen_reqs.append(req)
+        # Score each unique choice distinctly based on resulting bag.
+        scores = {
+            ("save", None, None): 18000.0,
+            ("drink", "パワフル漢方ドリンク", 0): 18500.0,  # replace 初星水
+            ("drink", "パワフル漢方ドリンク", 2): 18200.0,  # replace 烏龍茶
+            ("drink", "初星水", 0): 18010.0,             # only evaluated when DrinkGet trigger active
+            ("drink", "初星水", 2): 17800.0,             # worse than keeping 烏龍茶
+        }
+        ranked = []
+        base = 18000.0
+        for idx, ch in enumerate(req["choices"]):
+            val = scores.get((ch["kind"], ch.get("name"), ch.get("index")), 17900.0)
+            ranked.append({
+                "index": idx,
+                "mean_grade": val,
+                "delta_vs_base": val - base,
+                "win_rate_vs_base": 0.5 if val == base else (0.8 if val > base else 0.2),
+                "paired_se_vs_base": 0.0 if val == base else 50.0,
+                "seeds_evaluated": 16,
+                "eliminated": False,
+            })
+        ranked.sort(key=lambda r: (-r["mean_grade"], r["index"]))
+        return {"best_index": ranked[0]["index"], "ranked": ranked}
+
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+    ):
+        # 1. Incoming パワフル漢方ドリンク: 4 options (save + slots 0,1,2) -> 3 unique bags evaluated!
+        rows, report = terminal.rewards(st, ["パワフル漢方ドリンク"], 16, "drink", True)
+        assert len(seen_reqs) == 1
+        assert len(seen_reqs[0]["choices"]) == 3
+        assert seen_reqs[0]["choices"] == [
+            {"kind": "save"},
+            {"kind": "drink", "name": "パワフル漢方ドリンク", "index": 0},
+            {"kind": "drink", "name": "パワフル漢方ドリンク", "index": 2},
+        ]
+        # Expanded report covers all 4 original choices with exact fanned values and lowest slot first.
+        assert len(report["choices"]) == 4
+        assert len(rows) == 4
+        assert rows[0].candidate == "パワフル漢方ドリンク" and rows[0].replace_slot == 0
+        assert rows[1].candidate == "パワフル漢方ドリンク" and rows[1].replace_slot == 1
+        assert rows[0].mean_score == rows[1].mean_score == 18500.0
+        assert rows[0].delta_vs_base == rows[1].delta_vs_base == 500.0
+        assert report["best_index"] == 1
+
+        # 2. Incoming 初星水 (no DrinkGet trigger): slots 0 & 1 are no-op == save -> only 2 unique bags evaluated!
+        seen_reqs.clear()
+        rows_self, rep_self = terminal.rewards(st, ["初星水"], 16, "drink", True)
+        assert len(seen_reqs) == 1
+        assert len(seen_reqs[0]["choices"]) == 2
+        assert seen_reqs[0]["choices"] == [
+            {"kind": "save"},
+            {"kind": "drink", "name": "初星水", "index": 2},
+        ]
+        # Deterministic tie-break prefers `skip` (candidate=None, index=0) over no-op self-swaps!
+        assert rep_self["best_index"] == 0
+        assert rows_self[0].candidate is None and rows_self[0].mean_score == 18000.0
+        assert rows_self[1].candidate == "初星水" and rows_self[1].replace_slot == 0 and rows_self[1].mean_score == 18000.0
+        assert rows_self[2].candidate == "初星水" and rows_self[2].replace_slot == 1 and rows_self[2].mean_score == 18000.0
+
+    # 3. With an active DrinkGet support (`s_card-3-0064`), self-swap MUST NOT merge with `save`,
+    #    while duplicate slots 0 and 1 STILL merge cleanly (4 -> 3 unique choices).
+    dg_setup = {"supports": [{"id": "s_card-3-0064", "name": "いつも頑張ってるね。"}]}
+    seen_reqs.clear()
+    with (
+        patch.object(terminal, "setup_for", return_value=dg_setup),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+        patch.object(terminal._rust, "load", return_value=NS(produce_terminal=fake_terminal)),
+    ):
+        rows_dg, _ = terminal.rewards(st, ["初星水"], 16, "drink", True)
+        assert len(seen_reqs) == 1
+        assert seen_reqs[0]["choices"] == [
+            {"kind": "save"},
+            {"kind": "drink", "name": "初星水", "index": 0},
+            {"kind": "drink", "name": "初星水", "index": 2},
+        ]
+        assert len(rows_dg) == 4
+
+
+def test_wave69b_dedup_negative_never_merges_distinct_options():
+    """Options differing in drink, card upgrade (`+` vs base), P-point cost, reroll,
+    or event effects MUST NOT be deduplicated."""
+    st = ProduceState(
+        run_id="w69b-neg",
+        week=14,
+        stamina=30,
+        max_stamina=45,
+        p_points=200,
+        deck=["ハイタッチ", "存在感+"],
+        drinks=["初星水", "烏龍茶"],
+        terminal_version=1,
+    )
+    distinct_choices = [
+        {"kind": "save"},
+        {"kind": "drink", "name": "初星水", "price": 0},
+        {"kind": "drink", "name": "烏龍茶", "price": 0},
+        {"kind": "drink", "name": "初星水", "price": 40},
+        {"kind": "drink", "name": "初星水", "price": 60},
+        {"kind": "card", "name": "ハイタッチ", "price": 0},
+        {"kind": "card", "name": "ハイタッチ+", "price": 0},
+        {"kind": "card", "name": "ハイタッチ", "price": 50},
+        {"kind": "card", "name": "ハイタッチ", "price": 80},
+        {"kind": "reroll", "allow_skip": True},
+        {"kind": "reroll", "allow_skip": False},
+        {"kind": "event", "label": "A", "stats": [10, 0, 0]},
+        {"kind": "event", "label": "B", "stats": [0, 10, 0]},
+        {"kind": "event", "label": "C", "stats": [10, 0, 0], "add_trouble": "眠気"},
+    ]
+    uniq, rep_of = terminal._deduplicate_choices(st, distinct_choices, setup={})
+    assert uniq == list(range(len(distinct_choices)))
+    assert rep_of == list(range(len(distinct_choices)))
+
+    # Identical duplicate card offers and label-only event duplicates DO deduplicate.
+    dup_choices = [
+        {"kind": "save"},
+        {"kind": "card", "name": "ハイタッチ+", "price": 0},
+        {"kind": "card", "name": "ハイタッチ+", "price": 0},
+        {"kind": "event", "label": "選択肢A", "stats": [10, 0, 0], "hp": -5},
+        {"kind": "event", "label": "選択肢B", "stats": [10, 0, 0], "hp": -5},
+    ]
+    uniq_dup, rep_dup = terminal._deduplicate_choices(st, dup_choices, setup={})
+    assert uniq_dup == [0, 1, 3]
+    assert rep_dup == [0, 1, 1, 2, 2]
+
+
+def test_wave69b_dedup_bit_exact_parity_with_rust_produce_terminal(monkeypatch):
+    """Bit-exact parity test: deduplicated `terminal.evaluate` produces the exact same
+    best option, mean_grade, grades, and delta_vs_base as full Rust evaluation."""
+    import pytest
+    from pathlib import Path
+
+    try:
+        terminal._rust.load()
+        mdir = terminal.master.master_dir()
+    except Exception:
+        pytest.skip("gk_py or masterdata unavailable")
+    if not (mdir / "supports.json").is_file():
+        pytest.skip("masterdata supports.json unavailable")
+
+    # Use a real saved Run #27 setup if present, else skip.
+    run_file = mdir.parent / "produce" / "runs" / "20261229-123354-初-legend-氷渡香名江_メタモルフォーゼ_.json"
+    if not run_file.is_file():
+        pytest.skip("saved Run #27 setup unavailable")
+    run_data = json.loads(run_file.read_text())
+    setup = terminal._normalize_setup(run_data["terminal_setup"])
+
+    st = ProduceState(
+        run_id="w69b-parity",
+        idol=run_data["idol"],
+        plan="センス",
+        week=14,
+        stamina=30,
+        max_stamina=45,
+        p_points=200,
+        stats={"vo": 700, "da": 1200, "vi": 1100},
+        deck=["眠気", "存在感+", "ハイタッチ+", "楽観的+", "国民的アイドル+", "シュプレヒコール+"],
+        drinks=["フレッシュビネガー", "パワフル漢方ドリンク", "パワフル漢方ドリンク"],
+        items=["天性の才能"],
+        midterm_result={"midterm_rank": 1, "midterm_score": 40000},
+        growth_reading={"growth_pct": {"vo": 20.1, "da": 28.9, "vi": 20.1}},
+        terminal_version=1,
+    )
+    choices = [
+        {"kind": "save"},
+        {"kind": "drink", "name": "初星水", "index": 0, "price": 0},
+        {"kind": "drink", "name": "初星水", "index": 1, "price": 0},
+        {"kind": "drink", "name": "初星水", "index": 2, "price": 0},
+    ]
+    monkeypatch.setenv("GK_TERMINAL_EFFORT", "fast")
+
+    with patch.object(terminal, "setup_for", return_value=setup):
+        # Deduplicated evaluation (3 unique choices evaluated instead of 4).
+        dedup_rep = terminal.evaluate(st, choices, 4)
+        # Full evaluation with deduplication bypassed.
+        with patch.object(
+            terminal,
+            "_deduplicate_choices",
+            return_value=(list(range(len(choices))), list(range(len(choices)))),
+        ):
+            full_rep = terminal.evaluate(st, choices, 4)
+
+    assert dedup_rep["best_index"] == full_rep["best_index"]
+    dedup_by_idx = {r["index"]: r for r in dedup_rep["ranked"]}
+    full_by_idx = {r["index"]: r for r in full_rep["ranked"]}
+    assert set(dedup_by_idx) == set(full_by_idx) == {0, 1, 2, 3}
+    for i in range(4):
+        assert dedup_by_idx[i]["grades"] == full_by_idx[i]["grades"]
+        assert dedup_by_idx[i]["mean_grade"] == full_by_idx[i]["mean_grade"]
+        assert dedup_by_idx[i]["delta_vs_base"] == full_by_idx[i]["delta_vs_base"]
+        assert dedup_by_idx[i]["paired_se_vs_base"] == full_by_idx[i]["paired_se_vs_base"]
+        assert dedup_by_idx[i]["win_rate_vs_base"] == full_by_idx[i]["win_rate_vs_base"]
+

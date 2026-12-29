@@ -434,6 +434,372 @@ def _keys_equivalent(before: list[str], after: list[str]) -> bool:
     return all(_event_keys_equivalent(kb, ka) for kb, ka in zip(before, after))
 
 
+_DRINK_GET_CATALOG_CACHE: dict[str, tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str], frozenset[str]] | None] = {}
+
+
+def _drink_get_trigger_catalog():
+    """Return `(all_sup_ids, all_sup_names, dg_sup_ids, dg_sup_names, dg_item_names)` from masterdata, or None."""
+    try:
+        mdir = master.master_dir()
+    except Exception:
+        return None
+    cache_key = str(mdir)
+    if cache_key in _DRINK_GET_CATALOG_CACHE:
+        return _DRINK_GET_CATALOG_CACHE[cache_key]
+    sup_path = mdir / "supports.json"
+    if not sup_path.is_file():
+        _DRINK_GET_CATALOG_CACHE[cache_key] = None
+        return None
+    try:
+        sup_data = json.loads(sup_path.read_text())
+        rows = sup_data.get("supports") if isinstance(sup_data, dict) else sup_data
+        if not isinstance(rows, list):
+            _DRINK_GET_CATALOG_CACHE[cache_key] = None
+            return None
+        all_ids: set[str] = set()
+        all_names: set[str] = set()
+        dg_ids: set[str] = set()
+        dg_names: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            sid = row.get("id")
+            sname = row.get("name")
+            if isinstance(sid, str) and sid:
+                all_ids.add(sid)
+            if isinstance(sname, str) and sname:
+                all_names.add(sname)
+            blob = json.dumps(row, ensure_ascii=False)
+            if "get_produce_drink" in blob or "Pドリンク獲得" in blob:
+                if isinstance(sid, str) and sid:
+                    dg_ids.add(sid)
+                if isinstance(sname, str) and sname:
+                    dg_names.add(sname)
+        dg_items: set[str] = set()
+        for fname in ("p_items.json", "items.json"):
+            ipath = mdir / fname
+            if not ipath.is_file():
+                continue
+            idata = json.loads(ipath.read_text())
+            irows = idata.get("items") or idata.get("p_items") if isinstance(idata, dict) else idata
+            if isinstance(irows, list):
+                for row in irows:
+                    if not isinstance(row, dict):
+                        continue
+                    blob = json.dumps(row, ensure_ascii=False)
+                    if "get_produce_drink" in blob or "Pドリンク獲得" in blob:
+                        iname = row.get("name")
+                        if isinstance(iname, str) and iname:
+                            dg_items.add(iname)
+        result = (
+            frozenset(all_ids),
+            frozenset(all_names),
+            frozenset(dg_ids),
+            frozenset(dg_names),
+            frozenset(dg_items),
+        )
+    except Exception:
+        result = None
+    _DRINK_GET_CATALOG_CACHE[cache_key] = result
+    return result
+
+
+def _may_have_drink_get_trigger(state, setup: dict | None) -> bool:
+    """Fail-closed check for whether `MapEvent::DrinkGet` can fire under `(state, setup)`.
+
+    Returns `False` only when every equipped support/rental/item is provably free of
+    `DrinkGet` triggers; returns `True` if any `DrinkGet` trigger is present or if
+    masterdata/support identity cannot be verified.
+    """
+    supports: list = []
+    if isinstance(setup, dict):
+        raw_sups = setup.get("supports")
+        if isinstance(raw_sups, list):
+            supports.extend(x for x in raw_sups if x is not None)
+        rental = setup.get("rental_support")
+        if rental is not None:
+            supports.append(rental)
+    items = list(getattr(state, "items", None) or ())
+    if not supports and not items:
+        return False
+    catalog = _drink_get_trigger_catalog()
+    if catalog is None:
+        return True
+    all_ids, all_names, dg_ids, dg_names, dg_items = catalog
+    for entry in supports:
+        if isinstance(entry, dict):
+            sid = entry.get("id")
+            sname = entry.get("name")
+        elif isinstance(entry, str):
+            sid = entry
+            sname = None
+        else:
+            return True
+        if (isinstance(sid, str) and (sid in dg_ids or sid in dg_names)) or (
+            isinstance(sname, str) and sname in dg_names
+        ):
+            return True
+        known = (isinstance(sid, str) and (sid in all_ids or sid in all_names)) or (
+            isinstance(sname, str) and sname in all_names
+        )
+        if not known:
+            return True
+    for item in items:
+        if item in dg_items:
+            return True
+    return False
+
+
+_EVENT_KNOWN_KEYS = frozenset((
+    "kind",
+    "label",
+    "stats",
+    "stat_deltas",
+    "hp",
+    "stamina_delta",
+    "stamina_pct",
+    "points",
+    "p_points_delta",
+    "add_trouble",
+    "add_random_drink",
+    "drink_sr_plus",
+    "add_random_card",
+    "card_family",
+    "card_change",
+    "card_change_family",
+    "event_kind",
+))
+
+
+def _choice_dedup_key(state, choice: dict, *, drink_get_possible: bool):
+    """Return a provably simulator-identical canonical post-action state key for `choice`,
+    or `None` if `choice` is invalid/unknown and must be evaluated individually."""
+    if not isinstance(choice, dict):
+        return None
+    kind = choice.get("kind")
+    p_points = int(getattr(state, "p_points", 0) or 0)
+    if kind == "save":
+        return ("save",)
+    if kind == "drink":
+        name = choice.get("name")
+        price = int(choice.get("price") or 0)
+        idx = choice.get("index")
+        if not isinstance(name, str) or not name or price < 0 or price > p_points:
+            return None
+        held = list(getattr(state, "drinks", None) or ())
+        if idx is not None:
+            if not isinstance(idx, int) or isinstance(idx, bool) or not (0 <= idx < len(held)):
+                return None
+            resulting = list(held)
+            resulting[idx] = name
+        else:
+            if len(held) >= produce_pick.DEFAULT_MAX_DRINK_SLOTS:
+                return None
+            resulting = list(held) + [name]
+        bag = tuple(sorted(resulting))
+        if price == 0:
+            if not drink_get_possible and bag == tuple(sorted(held)):
+                return ("save",)
+            return ("drink_free", bag)
+        # Paid shop drink also removes `name` from the remaining observed shop shelf.
+        return ("drink_paid", name, price, bag)
+    if kind == "card":
+        name = choice.get("name")
+        price = int(choice.get("price") or 0)
+        if not isinstance(name, str) or not name or price < 0 or price > p_points:
+            return None
+        return ("card", name, price)
+    if kind == "reroll":
+        return ("reroll", bool(choice.get("allow_skip")), choice.get("family"))
+    if kind == "item":
+        name = choice.get("name")
+        price = int(choice.get("price") or 0)
+        if not isinstance(name, str) or not name or price < 0 or price > p_points:
+            return None
+        return ("item", name, price)
+    if kind == "activity":
+        name = choice.get("name")
+        if not isinstance(name, str) or not name:
+            return None
+        return ("activity", name)
+    if kind == "lesson":
+        stat = choice.get("stat")
+        if not isinstance(stat, str) or not stat:
+            return None
+        return ("lesson", stat, bool(choice.get("sp")))
+    if kind == "upgrade":
+        idx = choice.get("index")
+        price = int(choice.get("price") or 0)
+        deck_len = len(getattr(state, "deck", None) or ())
+        if not isinstance(idx, int) or isinstance(idx, bool) or not (0 <= idx < deck_len):
+            return None
+        if price < 0 or price > p_points:
+            return None
+        return ("upgrade", idx, price)
+    if kind == "delete":
+        idx = choice.get("index")
+        price = int(choice.get("price") or 0)
+        deck_len = len(getattr(state, "deck", None) or ())
+        if not isinstance(idx, int) or isinstance(idx, bool) or not (0 <= idx < deck_len):
+            return None
+        if price < 0 or price > p_points:
+            return None
+        return ("delete", idx, price)
+    if kind == "training":
+        idx = choice.get("index")
+        picks = choice.get("picks")
+        price = int(choice.get("price") or 0)
+        deck_len = len(getattr(state, "deck", None) or ())
+        if (
+            not isinstance(idx, int)
+            or isinstance(idx, bool)
+            or not (0 <= idx < deck_len)
+            or not isinstance(picks, (list, tuple))
+            or price < 0
+            or price > p_points
+        ):
+            return None
+        return ("training", idx, tuple(int(p) for p in picks), price)
+    if kind == "change":
+        return (
+            "change",
+            choice.get("index"),
+            choice.get("name"),
+            choice.get("card"),
+            choice.get("family"),
+        )
+    if kind == "event":
+        if not set(choice.keys()).issubset(_EVENT_KNOWN_KEYS):
+            return None
+        raw_stats = choice.get("stats") if "stats" in choice else choice.get("stat_deltas")
+        if raw_stats is None:
+            stats = (0, 0, 0)
+        elif isinstance(raw_stats, (list, tuple)) and len(raw_stats) == 3:
+            stats = (int(raw_stats[0]), int(raw_stats[1]), int(raw_stats[2]))
+        else:
+            return None
+        hp = int(choice.get("hp") if "hp" in choice else (choice.get("stamina_delta") or 0))
+        stamina_pct = float(choice.get("stamina_pct") or 0.0)
+        points = int(choice.get("points") if "points" in choice else (choice.get("p_points_delta") or 0))
+        stamina = int(getattr(state, "stamina", 0) or 0)
+        max_stamina = int(getattr(state, "max_stamina", 0) or 0)
+        if points < -p_points or hp < -stamina or stamina_pct < 0.0:
+            return None
+        raw_trouble = choice.get("add_trouble")
+        if raw_trouble is True:
+            trouble = "眠気"
+        elif isinstance(raw_trouble, str) and raw_trouble:
+            trouble = raw_trouble
+        else:
+            trouble = None
+        add_random_drink = bool(choice.get("add_random_drink"))
+        drink_sr_plus = bool(choice.get("drink_sr_plus"))
+        add_random_card = bool(choice.get("add_random_card"))
+        card_family = choice.get("card_family")
+        card_change = bool(choice.get("card_change"))
+        card_change_family = choice.get("card_change_family")
+        event_kind = choice.get("event_kind")
+        is_simple = (
+            stamina_pct == 0.0
+            and trouble is None
+            and not add_random_drink
+            and not drink_sr_plus
+            and not add_random_card
+            and card_family is None
+            and not card_change
+            and card_change_family is None
+            and event_kind is None
+        )
+        if is_simple:
+            if max_stamina <= 0:
+                return None
+            eff_hp = max(0, min(max_stamina, stamina + hp)) - stamina
+            if stats == (0, 0, 0) and eff_hp == 0 and points == 0:
+                return ("save",)
+            return ("event_simple", stats, eff_hp, points)
+        return (
+            "event_rich",
+            stats,
+            hp,
+            round(stamina_pct * 100.0),
+            points,
+            trouble,
+            add_random_drink,
+            drink_sr_plus,
+            add_random_card,
+            card_family,
+            card_change,
+            card_change_family,
+            event_kind,
+        )
+    return None
+
+
+def _deduplicate_choices(state, choices: list[dict], setup: dict | None) -> tuple[list[int], list[int]]:
+    """Partition `choices` into provably identical post-action equivalence classes.
+
+    Returns `(unique_indices, rep_of)` where:
+    - `unique_indices` lists the original indices to evaluate (always starting with `0` when non-empty),
+    - `rep_of[i]` is the index into `unique_indices` whose result applies to `choices[i]`.
+    """
+    drink_get_possible = (
+        any(isinstance(c, dict) and c.get("kind") == "drink" for c in choices)
+        and _may_have_drink_get_trigger(state, setup)
+    )
+    seen: dict[tuple, int] = {}
+    unique_indices: list[int] = []
+    rep_of: list[int] = []
+    for i, choice in enumerate(choices):
+        dedup_key = _choice_dedup_key(state, choice, drink_get_possible=drink_get_possible)
+        if dedup_key is not None and dedup_key in seen:
+            rep_of.append(seen[dedup_key])
+            continue
+        u_idx = len(unique_indices)
+        if dedup_key is not None:
+            seen[dedup_key] = u_idx
+        unique_indices.append(i)
+        rep_of.append(u_idx)
+    return unique_indices, rep_of
+
+
+def _expand_deduplicated_report(
+    report: dict,
+    choices: list[dict],
+    unique_indices: list[int],
+    rep_of: list[int],
+) -> dict:
+    """Fan evaluated representative rows back out to all original `choices` with deterministic tie-breaking."""
+    if len(unique_indices) == len(choices) or not isinstance(report, dict) or "ranked" not in report:
+        return report
+    ranked = report.get("ranked")
+    if not isinstance(ranked, list) or not ranked:
+        return report
+    row_by_rep = {int(r["index"]): r for r in ranked if isinstance(r, dict) and "index" in r}
+    expanded_rows: list[dict] = []
+    for orig_idx, u_idx in enumerate(rep_of):
+        src = row_by_rep.get(u_idx)
+        if src is None:
+            continue
+        row = deepcopy(src)
+        row["index"] = orig_idx
+        expanded_rows.append(row)
+    if not expanded_rows:
+        return report
+    expanded_rows.sort(
+        key=lambda r: (
+            bool(r.get("eliminated", False)),
+            -int(r.get("seeds_evaluated", 0)),
+            -float(r.get("mean_grade", 0.0)),
+            0 if choices[int(r["index"])].get("kind") == "save" else 1,
+            int(r["index"]),
+        )
+    )
+    out = dict(report)
+    out["ranked"] = expanded_rows
+    out["best_index"] = expanded_rows[0]["index"]
+    return out
+
+
 def evaluate(state, choices, deals):
     setup, request, key = comparison_inputs(state, choices, deals)
     session = _session.get()
@@ -455,16 +821,27 @@ def evaluate(state, choices, deals):
             session["cache"][key] = deepcopy(projected)
             return deepcopy(projected)
         session["miss"] = True
+    unique_indices, rep_of = _deduplicate_choices(state, choices, setup)
+    if len(unique_indices) < len(choices):
+        eval_request = dict(request, choices=[choices[i] for i in unique_indices])
+        if len(unique_indices) < 2:
+            eval_request.pop("adaptive_max_seeds", None)
+            eval_request.pop("adaptive_z", None)
+            eval_request.pop("adaptive_evpi_eval", None)
+    else:
+        eval_request = request
     try:
         model = _rust.resolve_policy_model(None, all_plans=True)
         report = _rust.load().produce_terminal(str(master.master_dir()), str(rulelang.rules_dir()),
-                                               json.dumps(request), json.dumps(setup), model)
+                                               json.dumps(eval_request), json.dumps(setup), model)
     except Exception:
         if session is not None:
             if session["keys"] and session["keys"][-1] == key:
                 session["keys"].pop()
             session["miss"] = prev_miss
         raise
+    if len(unique_indices) < len(choices):
+        report = _expand_deduplicated_report(report, choices, unique_indices, rep_of)
     extra_seeds = list(report.get("extra_seeds") or ())
     from gk.gateway.produceweb import grade_quantiles
 
