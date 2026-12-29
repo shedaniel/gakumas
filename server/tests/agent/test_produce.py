@@ -9642,12 +9642,15 @@ def test_produce_play_stops_safely_when_required_rental_support_absent_after_ref
             ts=ts,
         )
 
-    views = [_miss_rental_view(100.0 + i) for i in range(12)]
+    max_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
+    # Each pass needs 2 views (scroll + refresh/stop), plus 2 views for the final pass.
+    num_views = (max_refreshes + 1) * 2 + 4
+    views = [_miss_rental_view(100.0 + i) for i in range(num_views)]
     run = FakeProduceRun(
         views,
         args={
             "dry_run": "0",
-            "max_steps": "15",
+            "max_steps": str(num_views + 3),
             "idol": "葛城リーリヤ【Agitato】",
             "plan": "センス",
             "loadout": str(loadout_path),
@@ -9655,9 +9658,12 @@ def test_produce_play_stops_safely_when_required_rental_support_absent_after_ref
         data_dir=tmp_path,
     )
     summary = asyncio.run(produce.produce_play(run))
-    assert "stopped safely: required rental_support s_card-3-0093 (長旅おつかれさま！) not found after 3 refreshes" in summary
+    assert (
+        f"stopped safely: required rental_support s_card-3-0093 (長旅おつかれさま！) not found after {max_refreshes} refreshes"
+        in summary
+    )
     tapped_labels = [lbl for lbl, _, _ in run.taps]
-    assert tapped_labels.count("リスト更新") == 3
+    assert tapped_labels.count("リスト更新") == max_refreshes
     assert "決定" not in tapped_labels
 
 

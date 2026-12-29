@@ -944,8 +944,8 @@ def _find_rental_plan_filter_el(v: View) -> El | None:
     return None
 
 
-RENTAL_PICKER_MAX_SCROLLS = 10
-RENTAL_PICKER_MAX_REFRESHES = 3
+RENTAL_PICKER_MAX_SCROLLS = 14
+RENTAL_PICKER_MAX_REFRESHES = 8
 RENTAL_PICKER_MAX_MATCH_ATTEMPTS = 2
 RENTAL_PICKER_MAX_REOPENS = 2
 _RENTAL_LV_RE = re.compile(r"(?:^|\b)LV\.?\s*(\d{1,3})\b", re.IGNORECASE)
@@ -1498,8 +1498,8 @@ def _rental_list_swipe(v: View, *, up: bool = False) -> tuple[tuple[float, float
         if not in_band:
             return None
         drag_x = (min(e.box[0] for e in in_band) + max(e.box[0] + e.box[2] for e in in_band)) / 2.0
-    start_y = band_top + (0.22 if up else 0.78) * band_h
-    end_y = band_top + (0.78 if up else 0.22) * band_h
+    start_y = band_top + (0.28 if up else 0.72) * band_h
+    end_y = band_top + (0.72 if up else 0.28) * band_h
     return (
         (round(drag_x, 4), round(start_y, 4)),
         (round(drag_x, 4), round(end_y, 4)),

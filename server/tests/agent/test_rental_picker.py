@@ -940,23 +940,25 @@ def test_rental_picker_bounded_refresh_finds_target_and_fails_closed_after_three
     assert st_find.terminal_setup["rental_support"]["id"] == "s_card-3-0093"
     assert st_find.setup_rental_refreshes == 0
 
-    # --- Case B: Target absent across initial + 3 refreshes -> FAILS CLOSED (zero `決定` tap) ---
+    # --- Case B: Target absent across initial + max refreshes -> FAILS CLOSED (zero `決定` tap) ---
     st_cap = _make_state(tmp_path)
-    for expected_ref in (1, 2, 3):
+    max_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
+    for expected_ref in range(1, max_refreshes + 1):
         assert produce.scout_scene(v_miss, state=st_cap, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
         ref_rep = produce.scout_scene(v_miss, state=st_cap, guard=guard)
         assert ref_rep["recommendation"]["action"] == "refresh_rental_picker"
         assert ref_rep["recommendation"]["refresh"] == expected_ref
-    # Pass 3 -> scroll -> exhausted (no 4th refresh!) -> strict fail-closed stop!
+    # Final pass -> scroll -> exhausted (no extra refresh!) -> strict fail-closed stop!
     assert produce.scout_scene(v_miss, state=st_cap, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
     stop_rep = produce.scout_scene(v_miss, state=st_cap, guard=guard)
     assert stop_rep["recommendation"]["action"] == "stop_rental_target_not_found"
     assert stop_rep["recommendation"]["expected_rental_id"] == "s_card-3-0093"
-    assert stop_rep["recommendation"]["refreshes"] == 3
+    assert stop_rep["recommendation"]["refreshes"] == max_refreshes
+    assert stop_rep["recommendation"]["max_refreshes"] == max_refreshes
     assert "s_card-3-0093" in stop_rep["recommendation"]["reason"]
-    assert "3 refreshes" in stop_rep["recommendation"]["reason"]
+    assert f"{max_refreshes} refreshes" in stop_rep["recommendation"]["reason"]
     assert stop_rep["planned_tap"] is None
-    assert st_cap.setup_rental_refreshes == 3
+    assert st_cap.setup_rental_refreshes == max_refreshes
     assert st_cap.setup_rental_exhausted is True
     assert st_cap.setup_rental_verified is False
 
@@ -1711,3 +1713,70 @@ def test_step2_support_fails_closed_when_required_rental_unverified(tmp_path: Pa
     rep_ok = produce.scout_scene(v_pop, state=st_ok, guard=guard)
     assert rep_ok["recommendation"]["action"] == "setup_next"
     assert rep_ok["planned_tap"]["label"] == "次へ"
+
+
+def test_wave70b_rental_picker_overlapping_stride_and_extended_refresh_cap(tmp_path: Path):
+    """Wave 70B (Run #28): Raise bounded `リスト更新` cap to 8 (still strictly fail-closed)
+    and tighten scroll stride to 0.44 * band_h (with max 14 scrolls) so rows near the
+    frosted-glass toolbar cannot jump straight to the clipped top edge."""
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+    assert produce.RENTAL_PICKER_MAX_REFRESHES == 8
+    assert produce.RENTAL_PICKER_MAX_SCROLLS == 14
+
+    v_list = _add_lv_toolbar(
+        _rental_view(
+            header_name="もうすぐ本番ですね",
+            header_reward="素敵なお仕事",
+            rows=[
+                ("プロデューサー", "PLv 64", "45.X", "夏夜に咲く思い出"),
+                ("番組", "PLV 54", "40", "紅葉ランニング"),
+            ],
+            ts=1.0,
+        )
+    )
+    down = produce._rental_list_swipe(v_list, up=False)
+    up = produce._rental_list_swipe(v_list, up=True)
+    assert down is not None and up is not None
+    # Tighter 0.44 * band_h drag (~0.15 of screen height, strictly smaller than old 0.56 * band_h).
+    down_span = down[0][1] - down[1][1]
+    up_span = up[1][1] - up[0][1]
+    assert 0.12 <= down_span <= 0.17
+    assert abs(down_span - up_span) < 1e-3
+
+    # At refreshes=3 (where Run #28 previously stopped), exhausting the pass now issues refresh #4.
+    st_mid = _make_state(tmp_path)
+    st_mid.setup_rental_refreshes = 3
+    assert produce.scout_scene(v_list, state=st_mid, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    rep_ref4 = produce.scout_scene(v_list, state=st_mid, guard=guard)
+    assert rep_ref4["recommendation"]["action"] == "refresh_rental_picker"
+    assert rep_ref4["recommendation"]["refresh"] == 4
+    assert rep_ref4["planned_tap"] is not None
+    assert rep_ref4["planned_tap"]["label"] == "リスト更新"
+    assert guard.check_tap(v_list, rep_ref4["planned_tap"]["label"], rep_ref4["planned_tap"]["reason"])["decision"] == "allow"
+
+    # At refreshes=8 with `allow_fallback=False`, strictly fails closed (zero `決定` tap).
+    st_end = _make_state(tmp_path, allow_fallback=False)
+    st_end.setup_rental_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
+    assert produce.scout_scene(v_list, state=st_end, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    rep_stop = produce.scout_scene(v_list, state=st_end, guard=guard)
+    assert rep_stop["recommendation"]["action"] == "stop_rental_target_not_found"
+    assert rep_stop["recommendation"]["refreshes"] == 8
+    assert rep_stop["recommendation"]["max_refreshes"] == 8
+    assert rep_stop["planned_tap"] is None
+    assert st_end.setup_rental_verified is False
+
+    # Replay Run #28's saved paused scene when present on host.
+    paused_scene = Path("/tmp/run28_meta_paused2_scene.json")
+    if paused_scene.is_file():
+        payload = json.loads(paused_scene.read_text(encoding="utf-8"))
+        v_run28 = View.parse(payload["payload"])
+        st_run28 = _make_state(tmp_path, allow_fallback=False)
+        st_run28.setup_rental_refreshes = 3
+        rep_s = produce.scout_scene(v_run28, state=st_run28, guard=guard)
+        assert rep_s["recommendation"]["action"] == "scroll_rental_picker"
+        rep_r4 = produce.scout_scene(v_run28, state=st_run28, guard=guard)
+        assert rep_r4["recommendation"]["action"] == "refresh_rental_picker"
+        assert rep_r4["recommendation"]["refresh"] == 4
+        assert rep_r4["planned_tap"]["label"] == "リスト更新"
+        assert guard.check_tap(v_run28, rep_r4["planned_tap"]["label"], rep_r4["planned_tap"]["reason"])["decision"] == "allow"
