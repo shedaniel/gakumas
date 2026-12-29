@@ -33,6 +33,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -454,14 +455,19 @@ def _resolve_step1_idol_from_signature_tiles(
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 
-def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
-    """Resolve the highlighted idol card from the `step1_idol` top-right header (`y < 0.25`).
+@dataclass(frozen=True)
+class _Step1IdolHeader:
+    """Extracted top-right header candidates on `1.アイドル選択` (`y < 0.25`, `x >= 0.35`)."""
 
-    Combines separate `[CardName]` (including half-/un-bracketed OCR reads) + character name OCR
-    boxes (e.g. `[Agitato]` + `葛城 リーリヤ`) into `f"{char}【{card}】"`, falls back to the
-    unique signature card/item tiles (`y ∈ [0.36, 0.52]`) when `[CardName]` OCR is missing or
-    garbled, and prefers an exact card match over a bare character match.
-    """
+    card_candidates: tuple[tuple[str, float, bool], ...]
+    char_candidates: tuple[tuple[str, produce_master.IdolPlanInfo, float], ...]
+    raw_texts: tuple[str, ...]
+    known_chars: frozenset[str]
+    bracketed_cards: tuple[str, ...]
+
+
+def _extract_step1_idol_header(v: View) -> _Step1IdolHeader:
+    """Extract candidate card titles and character names from the `step1_idol` top-right header."""
     header_els: list[El] = []
     for e in v.elements:
         cx, cy = e.centre
@@ -506,21 +512,100 @@ def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
             if len(stripped) >= 4 and stripped[-1] in ("I", "l", "1") and stripped[-2].islower():
                 card_candidates.append((stripped[:-1], e.centre[1], False))
 
+    known_chars = frozenset(_norm_idol_text(ci.character_name) for _, ci, _ in char_candidates)
+    bracketed_cards = tuple(
+        c for c, _, is_br in card_candidates if is_br and len(_norm_idol_text(c)) >= 2
+    )
+    return _Step1IdolHeader(
+        card_candidates=tuple(card_candidates),
+        char_candidates=tuple(char_candidates),
+        raw_texts=tuple(raw_texts),
+        known_chars=known_chars,
+        bracketed_cards=bracketed_cards,
+    )
+
+
+def _step1_idol_text_hints_target(text: str, target: str) -> bool:
+    """Return True if normalized `text` equals, overlaps, or resembles `target` (fail-closed)."""
+    tn = _norm_idol_text(text).casefold()
+    tgt = _norm_idol_text(target).casefold()
+    if not tn or not tgt:
+        return False
+    if tn == tgt:
+        return True
+    if len(tn) >= 2 and (tn in tgt or tgt in tn):
+        return True
+    return SequenceMatcher(None, tn, tgt).ratio() >= 0.5
+
+
+def _step1_idol_uncatalogued_contradicts(
+    st: ProduceState, hdr: _Step1IdolHeader
+) -> str | None:
+    """Return a stable `ocr:...` key if an unresolved `step1_idol` header clearly contradicts `st.idol`.
+
+    Strictly fail-closed: returns `None` (caller stays in `wait_idol`) whenever the header is blank,
+    ambiguous (multiple characters), lacks clear character/bracketed-title evidence, or contains any
+    token that matches or partially resembles the requested target's character or card title.
+    """
+    if not st.idol or len(hdr.known_chars) > 1:
+        return None
+    req_info = produce_master.idol_plan(st.idol)
+    if req_info is None:
+        return None
+    target_char = _norm_idol_text(req_info.character_name)
+    is_specific_card = (
+        not _is_bare_character_query(st.idol, req_info)
+        and exact_idol(st.idol) is not None
+    )
+    target_card = _norm_idol_text(req_info.card_name) if is_specific_card else ""
+    if target_card and any(
+        _step1_idol_text_hints_target(raw, target_card) for raw in hdr.raw_texts
+    ):
+        return None
+    if len(hdr.known_chars) == 1:
+        obs_char = next(iter(hdr.known_chars))
+        if obs_char != target_char:
+            if any(_step1_idol_text_hints_target(raw, target_char) for raw in hdr.raw_texts):
+                return None
+            if hdr.bracketed_cards:
+                return f"ocr:{obs_char}【{_norm_idol_text(hdr.bracketed_cards[0])}】"
+            return f"ocr:{obs_char}"
+        if not is_specific_card or not hdr.bracketed_cards:
+            return None
+        return f"ocr:{obs_char}【{_norm_idol_text(hdr.bracketed_cards[0])}】"
+    if not is_specific_card or not hdr.bracketed_cards:
+        return None
+    if any(_step1_idol_text_hints_target(raw, target_char) for raw in hdr.raw_texts):
+        return None
+    return f"ocr:【{_norm_idol_text(hdr.bracketed_cards[0])}】"
+
+
+def _parse_step1_idol_header(
+    v: View, *, _header: _Step1IdolHeader | None = None
+) -> produce_master.IdolPlanInfo | None:
+    """Resolve the highlighted idol card from the `step1_idol` top-right header (`y < 0.25`).
+
+    Combines separate `[CardName]` (including half-/un-bracketed OCR reads) + character name OCR
+    boxes (e.g. `[Agitato]` + `葛城 リーリヤ`) into `f"{char}【{card}】"`, falls back to the
+    unique signature card/item tiles (`y ∈ [0.36, 0.52]`) when `[CardName]` OCR is missing or
+    garbled, and prefers an exact card match over a bare character match.
+    """
+    hdr = _header if _header is not None else _extract_step1_idol_header(v)
+
     # A title such as Agitato is shared by multiple characters. Require the
     # full pair, a full card ID/name, or a corroborating unique signature.
     matches = {}
-    known_chars = {_norm_idol_text(ci.character_name) for _, ci, _ in char_candidates}
-    if len(known_chars) > 1:
+    if len(hdr.known_chars) > 1:
         return None
-    for char_txt, char_info, char_y in char_candidates:
-        for card_txt, card_y, is_bracketed in card_candidates:
+    for char_txt, char_info, char_y in hdr.char_candidates:
+        for card_txt, card_y, is_bracketed in hdr.card_candidates:
             if not is_bracketed and card_y > char_y + 0.005:
                 continue
             combined = produce_master.idol_plan(f"{char_txt}【{card_txt}】")
             if (combined and combined.character_id == char_info.character_id
                     and _norm_idol_text(combined.card_name).casefold() == _norm_idol_text(card_txt).casefold()):
                 matches[combined.id] = combined
-    for raw in raw_texts:
+    for raw in hdr.raw_texts:
         info = produce_master.idol_plan(raw)
         if info and (raw == info.id or _norm_idol_text(raw) == _norm_idol_text(info.full_name)):
             matches[info.id] = info
@@ -530,7 +615,7 @@ def _parse_step1_idol_header(v: View) -> produce_master.IdolPlanInfo | None:
     if len(matches) != 1:
         return None
     match = next(iter(matches.values()))
-    return match if not known_chars or _norm_idol_text(match.character_name) in known_chars else None
+    return match if not hdr.known_chars or _norm_idol_text(match.character_name) in hdr.known_chars else None
 
 
 IDOL_CAROUSEL_ORDER_REL = Path("produce") / "idol_carousel_order.json"
@@ -13431,7 +13516,8 @@ def scout_scene(
             st.setup_slot_filled_count.clear()
             st.setup_last_slot_idx.clear()
             st.setup_next_stuck_on_preset.clear()
-            header_info = _parse_step1_idol_header(v)
+            header_raw = _extract_step1_idol_header(v)
+            header_info = _parse_step1_idol_header(v, _header=header_raw)
             if header_info is not None:
                 result["parsed"]["detected_idol"] = header_info.character_name
                 result["parsed"]["detected_card"] = header_info.full_name
@@ -13447,15 +13533,22 @@ def scout_scene(
                         if not st.dry_run and len(st.setup_idol_trail) >= 2:
                             _save_idol_carousel_order(st.run_data_dir, st.setup_idol_trail)
                     st.setup_idol_last_id = header_info.id
-            if header_info is None or (not st.idol and not _step1_idol_matches(st, header_info)):
+            uncatalogued_key = (
+                _step1_idol_uncatalogued_contradicts(st, header_raw)
+                if header_info is None
+                else None
+            )
+            if (header_info is None and uncatalogued_key is None) or (
+                not st.idol and not _step1_idol_matches(st, header_info)
+            ):
                 result["recommendation"] = {"action": "wait_idol", "reason": "need an unambiguous matching idol card"}
                 return result
             if not st.idol:
+                assert header_info is not None
                 st.apply_idol(header_info, override_plan=True)
             else:
-                if _step1_idol_matches(st, header_info):
-                    if header_info is not None:
-                        st.apply_idol(header_info, override_plan=True)
+                if header_info is not None and _step1_idol_matches(st, header_info):
+                    st.apply_idol(header_info, override_plan=True)
                     st.setup_idol_steps = 0
                     st.setup_idol_seen.clear()
                     st.setup_idol_dir = "next"
@@ -13471,11 +13564,7 @@ def scout_scene(
                     if header_info is not None:
                         header_key = header_info.id or header_info.full_name or header_info.character_name
                     else:
-                        header_key = "|".join(
-                            _clean(e.text)
-                            for e in sorted(v.elements, key=lambda el: (el.centre[1], el.centre[0]))
-                            if e.centre[1] < _STEP1_HEADER_MAX_Y and e.centre[0] >= 0.35 and len(_clean(e.text)) >= 2
-                        )
+                        header_key = uncatalogued_key or ""
                     # Linear carousel boundary: wait up to `STEP1_IDOL_SETTLE_WAITS` unchanged
                     # reads for the 3D idol swap animation (~2.5s) to settle before treating the
                     # unchanged header as a true carousel edge (reverse once, then stop safely).

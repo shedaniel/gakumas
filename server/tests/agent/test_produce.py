@@ -8088,6 +8088,112 @@ def test_step1_idol_waits_for_3d_swap_animation_before_reversing(tmp_path: Path)
     assert [lbl for lbl, _, _ in r.taps] == ["次のアイドル", "次のアイドル", "次へ"]
 
 
+def test_wave67d_idol_carousel_skips_uncatalogued_card_run26_replay(tmp_path: Path):
+    """Wave 67D (Live Run #26 Step 13): uncatalogued `[ガラクタロード] 藤田ことね` clearly contradicts
+    target `氷渡香名江【メタモルフォーゼ】` and must step the carousel (never `wait_idol`, never `次へ`,
+    and never pollute `idol_carousel_order.json` with `ocr:` keys)."""
+    guard = ProduceGuard()
+
+    inline_run26 = _live_step1_idol_view("[ガラクタロード]", "藤田ことね", include_next=True, ts=1.0)
+    views_to_check: list[View] = [inline_run26]
+    saved_scene = Path("/tmp/run26_meta_paused_scene.json")
+    if saved_scene.is_file():
+        raw = json.loads(saved_scene.read_text(encoding="utf-8"))
+        views_to_check.append(View.parse(raw["payload"]))
+
+    for v in views_to_check:
+        st = produce.ProduceState(
+            run_id="t-wave67d-run26",
+            idol="氷渡香名江【メタモルフォーゼ】",
+        )
+        st.run_data_dir = tmp_path
+        rep = produce.scout_scene(v, st, guard=guard)
+        assert rep["screen"] == "setup_wizard"
+        assert rep["parsed"]["step"] == "step1_idol"
+        assert rep["recommendation"]["action"] == "next_idol"
+        assert rep["recommendation"]["current_idol"] == "ocr:藤田ことね【ガラクタロード】"
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "次のアイドル"
+        assert rep["planned_tap"]["label"] != "次へ"
+        assert (
+            guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"]
+            == "allow"
+        )
+        assert st.setup_idol_seen == ["ocr:藤田ことね【ガラクタロード】"]
+        assert st.setup_idol_trail == {}
+
+    # Wrap-around through a mix of catalogued + uncatalogued cards terminates cleanly and never
+    # writes uncatalogued `ocr:` keys into `idol_carousel_order.json`.
+    wrap_scenes = [
+        _live_step1_idol_view("[Agitato]", "葛城リーリヤ", include_next=True, ts=1.0),
+        _live_step1_idol_view("[ガラクタロード]", "藤田ことね", include_next=True, ts=2.0),
+        _live_step1_idol_view("[白線]", "葛城リーリヤ", include_next=True, ts=3.0),
+        _live_step1_idol_view("[Agitato]", "葛城リーリヤ", include_next=True, ts=4.0),
+    ]
+    r = FakeProduceRun(
+        wrap_scenes,
+        args={"dry_run": "0", "idol": "氷渡香名江【メタモルフォーゼ】", "max_steps": "10"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "stopped safely: requested idol 「氷渡香名江【メタモルフォーゼ】」" in summary
+    assert "carousel_wrapped" in summary
+    assert [lbl for lbl, _, _ in r.taps] == ["次のアイドル"] * 3
+    order_cache = produce._load_idol_carousel_order(tmp_path)
+    assert all(not k.startswith("ocr:") for k in order_cache)
+
+
+def test_wave67d_idol_carousel_fail_closed_on_blank_or_ambiguous_header():
+    """Wave 67D fail-closed guard: blank/unreadable headers, partial/typo target-matching titles,
+    same-character bare queries, and unspecified targets MUST stay in `wait_idol` (never step or `次へ`)."""
+    guard = ProduceGuard()
+    target = "氷渡香名江【メタモルフォーゼ】"
+
+    # 1. Blank / unreadable idol header (no card title or character name).
+    v_blank = _view(
+        _el("text", "1.アイドル選択", 0.0278, 0.0271, 0.1981, 0.0208),
+        _el("text", "親愛度", 0.7685, 0.1771, 0.0963, 0.0229),
+        _el("text", "33", 0.8889, 0.2271, 0.0796, 0.0271),
+        _el("text", "只一覧", 0.0167, 0.5635, 0.1593, 0.0406),
+        _el("button", "プラン ALL", 0.4574, 0.5698, 0.1759, 0.0281, state="dim"),
+        _el("button", "育成情報", 0.0333, 0.8292, 0.2556, 0.0437, state="secondary"),
+        _el("button", "次へ", 0.3259, 0.8229, 0.35, 0.0583, state="primary"),
+        _el("button", "編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
+    )
+    # 2. Partial target-matching title (`[メタモル]` + `氷渡香名江`).
+    v_partial = _live_step1_idol_view("[メタモル]", "氷渡香名江", include_next=True)
+    # 3. 1-char OCR typo on target title (`[メタモルフォーセ]` + `氷渡香名江`).
+    v_typo = _live_step1_idol_view("[メタモルフォーセ]", "氷渡香名江", include_next=True)
+    # 4. Target character with dropped card title (no `[...]`).
+    v_dropped_title = _view(
+        _el("text", "1.アイドル選択", 0.0278, 0.0271, 0.1981, 0.0208),
+        _el("text", "氷渡香名江", 0.6056, 0.0771, 0.3648, 0.0458),
+        _el("text", "只一覧", 0.0167, 0.5635, 0.1593, 0.0406),
+        _el("button", "プラン ALL", 0.4574, 0.5698, 0.1759, 0.0281, state="dim"),
+        _el("button", "育成情報", 0.0333, 0.8292, 0.2556, 0.0437, state="secondary"),
+        _el("button", "次へ", 0.3259, 0.8229, 0.35, 0.0583, state="primary"),
+        _el("button", "編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
+    )
+    # 5. Conflicting header where bracketed title hints target (`[メタモル]` + `藤田ことね`).
+    v_conflict = _live_step1_idol_view("[メタモル]", "藤田ことね", include_next=True)
+
+    for v in (v_blank, v_partial, v_typo, v_dropped_title, v_conflict):
+        st = produce.ProduceState(run_id="t-wave67d-fc", idol=target)
+        rep = produce.scout_scene(v, st, guard=guard)
+        assert rep["screen"] == "setup_wizard"
+        assert rep["recommendation"]["action"] == "wait_idol"
+        assert rep["planned_tap"] is None
+
+    # 6. Unspecified target (`idol=""`) or bare character target matching the uncatalogued card's
+    # character (`idol="藤田ことね"` on `[ガラクタロード] 藤田ことね`) also stay fail-closed.
+    v_uncat_kotone = _live_step1_idol_view("[ガラクタロード]", "藤田ことね", include_next=True)
+    for idol_query in ("", "藤田ことね"):
+        st = produce.ProduceState(run_id="t-wave67d-fc-same", idol=idol_query)
+        rep = produce.scout_scene(v_uncat_kotone, st, guard=guard)
+        assert rep["recommendation"]["action"] == "wait_idol"
+        assert rep["planned_tap"] is None
+
+
 def _another_ver_modal_view(decline_label: str = "×切り替えない", *, ts: float = 1.0) -> View:
     """Exact live OCR boxes from `20261218-075334` (`scene-005.png`) Another ver. switch modal."""
     return _view(
