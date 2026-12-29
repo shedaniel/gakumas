@@ -1,6 +1,7 @@
 """Locate live battle controls, returning no target on an ambiguous or changed screen."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 import re
 
 import cv2
@@ -142,16 +143,90 @@ def selected_card(frame: np.ndarray, intended_x: float | None) -> tuple[int, int
     return hits[0]
 
 
-def choice_button(view: View, index: int, count: int) -> El | None:
-    """Require one aligned row of selectable tiles between the choice prompt and confirmation."""
+def _is_oversized_battle_card_tile(tile: El) -> bool:
+    """True when `tile` has the dimensions of a blurred background battle card rather than a choice-grid tile."""
+    return tile.w >= 0.23 and tile.h >= 0.14
+
+
+def _is_choice_tile(el: El) -> bool:
+    """True when `el` is a selectable card (or untyped synthetic) tile, excluding drinks/items and oversized battle cards."""
+    if el.kind != "tile" or _is_oversized_battle_card_tile(el):
+        return False
+    if el.tile_class:
+        return el.tile_class == "card"
+    if isinstance(el.ref, dict) and el.ref.get("kind"):
+        return el.ref.get("kind") == "card"
+    return True
+
+
+def _choice_tile_matches_expected(
+    view: View,
+    tile: El,
+    expected_name: str,
+    bottom_y: float,
+    known: set[str],
+) -> bool:
+    """Fail-closed check that `tile` matches `expected_name` (exact or base card name when tile omits `+`)."""
+    from gk.exam import resolve
+
+    exp_canon = resolve.card_key(expected_name)
+    if not exp_canon:
+        return False
+    exp_base = exp_canon.removesuffix("+")
+    want_plus = exp_canon.endswith("+")
+    labels = _tile_nearby_card_labels(view, tile, bottom_y, known=known)
+    if labels:
+        return all(
+            lbl == exp_canon or (not lbl.endswith("+") and lbl == exp_base)
+            for lbl in labels
+        )
+    tile_canon = resolve.card_key(tile.text) if tile.text else ""
+    if not tile_canon or tile_canon.removesuffix("+") != exp_base:
+        return False
+    if tile_canon.endswith("+") and not want_plus:
+        return False
+    return True
+
+
+def choice_button(
+    view: View,
+    index: int,
+    count: int,
+    expected_names: Sequence[str] | None = None,
+) -> El | None:
+    """Require one aligned row of selectable tiles between the choice prompt and confirmation.
+
+    Excludes blurred background battle cards (oversized full battle cards and trailing
+    background hand rows much larger than the choice row). When `expected_names` is provided,
+    every tile in the row must match the corresponding expected card name (fail-closed).
+    """
     confirm = view.find("決定", ("button",))
-    prompt = next((e for e in view.elements if "選択" in norm(e.text)), None)
-    if not confirm or not prompt or not 0 <= index < count:
+    if not confirm or not 0 <= index < count:
         return None
-    choices = sorted((e for e in view.all("tile") if prompt.centre[1] < e.centre[1] < confirm.box[1]),
-                     key=lambda e: e.centre[0])
-    if len(choices) != count or any(abs(e.centre[1]-choices[0].centre[1]) > e.box[3]/3 for e in choices):
+    prompts = [e for e in view.elements if e.kind != "tile" and e.centre[1] < confirm.box[1] and "選択" in norm(e.text)]
+    if not prompts:
         return None
+    top_y = max(p.centre[1] for p in prompts)
+    tiles = [e for e in view.all("tile") if _is_choice_tile(e) and top_y < e.centre[1] < confirm.box[1]]
+    if not tiles:
+        return None
+    rows = _tile_rows(tiles)
+    while len(rows) >= 2 and _is_background_hand_row(rows[-1], rows[0]):
+        rows.pop()
+    if len(rows) != 1:
+        return None
+    choices = rows[0]
+    if len(choices) != count or any(abs(e.centre[1] - choices[0].centre[1]) > e.box[3] / 3 for e in choices):
+        return None
+    if expected_names is not None:
+        if len(expected_names) != count:
+            return None
+        known = _known_card_keys()
+        if any(
+            not _choice_tile_matches_expected(view, tile, name, confirm.box[1], known)
+            for tile, name in zip(choices, expected_names)
+        ):
+            return None
     return choices[index] if choices[index].state not in ("disabled", "dim") else None
 
 

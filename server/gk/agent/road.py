@@ -5630,12 +5630,13 @@ async def pick_choice(r: Run, v: View) -> None:
 
     pending = getattr(r, "road_choices", None) or []
     pre, action = getattr(r, "road_pre", (None, None))
-    kind, key = (pending.pop(0)[0::2] if pending else ("", 0))
+    kind, key = (pending[0][0::2] if pending else ("", 0))
     if kind != "copy_hand_bottom" or pre is None:
         raise Failed("missing choice context or unverified choice layout")
     options = [i for i in pre.hand if i != action]
     if key is not None and key not in [sim.option_key(pre, i) for i in options]:
         raise Failed("requested card missing from choice context")
+    expected_names = [sim.option_key(pre, i)[0] for i in options]
     k = choice_tile(pre, action, key)
     if k is None:
         # TODO(live): unconfirmed which button answers none. 決定 does nothing with no card picked, so キャンセル
@@ -5646,6 +5647,7 @@ async def pick_choice(r: Run, v: View) -> None:
         if not v.find("選択されていません"):
             if not v.find("SKIP") and (b := v.find("はい", ("button",)) or v.find("OK", ("button",))):
                 await r.tap(b, "confirm choosing none")  # TODO(live): unseen whether none asks to confirm
+            pending.pop(0)
             r.road_tapped = getattr(r, "road_tapped", []) + [None]
             return
         # POLICY[BATTLE-14] Use the highest ranked card when declining fails.
@@ -5654,16 +5656,20 @@ async def pick_choice(r: Run, v: View) -> None:
         m = getattr(r, "road_mirror", None)
         if alt is None or m is None or alt[0] not in [sim.option_key(pre, i) for i in options]:
             raise Failed("choice cancellation failed without a verified alternative")
-        else:
-            k = choice_tile(pre, action, alt[0])
-            m.s = pre.copy()
-            m.s.forced, m.s.chosen = alt, ()
-            sim.apply(m.s, action, m.rng)
-            m.s.forced = ()
-            r.road_choices, r.road_taken = list(m.s.chosen[1:]), tuple(m.s.chosen)
-    button = battle_targets.choice_button(v, k, len(options))
-    if not button:
-        raise Failed("choice row does not match the expected hand")
+        k = choice_tile(pre, action, alt[0])
+        button = battle_targets.choice_button(v, k, len(options), expected_names=expected_names)
+        if not button:
+            raise Failed("choice row does not match the expected hand")
+        m.s = pre.copy()
+        m.s.forced, m.s.chosen = alt, ()
+        sim.apply(m.s, action, m.rng)
+        m.s.forced = ()
+        r.road_choices, r.road_taken = list(m.s.chosen[1:]), tuple(m.s.chosen)
+    else:
+        button = battle_targets.choice_button(v, k, len(options), expected_names=expected_names)
+        if not button:
+            raise Failed("choice row does not match the expected hand")
+        pending.pop(0)
     r.road_tapped = getattr(r, "road_tapped", []) + [k]
     await r.tap(button, f"choose card {k + 1}")
     await nap(r, 0.8)
@@ -9718,7 +9724,18 @@ async def open_idol(r: Run, idol: str) -> View:
             # a finished battle's results; 次へ is not always read on the ranking page: it sits at (270, 870)
             await (r.tap(b, "next (results)") if b else r.poke(270, 870))
         elif v.find("選択されていません") or (v.find("選択") and v.find("キャンセル") and v.find("決定")):
-            await pick_choice(r, v)  # a card-choice popup mid-battle
+            if getattr(r, "road_choices", None) and getattr(r, "road_pre", (None, None))[0] is not None:
+                await pick_choice(r, v)  # a card-choice popup mid-battle
+            elif b := v.find("キャンセル", ("button",)) or v.find("キャンセル"):
+                await r.tap(b, "dismiss orphaned choice overlay (キャンセル)")
+                await nap(r, 1.0)
+                v = await r.scene()
+                if v.find("選択されていません"):
+                    raise Failed("missing choice context or unverified choice layout")
+                if not in_battle(v) and (ok := v.find("はい", ("button",)) or v.find("OK", ("button",))):
+                    await r.tap(ok, "confirm dismissing orphaned choice overlay")
+            else:
+                raise Failed("missing choice context or unverified choice layout")
         elif b := v.find("閉じる", ("button",)):  # a viewer or popup over the battle (所持スキルカード, …)
             await r.tap(b, "close the overlay")
         elif find_round_x(await r.frame()):

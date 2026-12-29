@@ -122,9 +122,9 @@ def test_read_statuses_scrolls_to_top_before_scanning(monkeypatch):
         calls.append(("wait_round_x", shown))
         return close
 
-    async def fake_read_popup_texts(r, max_scrolls, at, to_end=False):
+    async def fake_read_popup_texts(r, max_scrolls, at, to_end=False, notches=6):
         calls.append(("read_popup_texts", max_scrolls, at, to_end))
-        return [[{"box": [0.1, 0.2, 0.3, 0.04], "text": "好調"}, {"box": [0.5, 0.2, 0.2, 0.04], "text": "3ターン"}]]
+        return [[{"box": [0.1, 0.2, 0.3, 0.04], "text": "好調"}, {"box": [0.5, 0.2, 0.2, 0.04], "text": "12ターン"}]]
 
     async def fake_close_popup(r):
         calls.append(("close_popup",))
@@ -137,7 +137,7 @@ def test_read_statuses_scrolls_to_top_before_scanning(monkeypatch):
     monkeypatch.setattr(road, "_wait_round_x", fake_wait_round_x)
     monkeypatch.setattr(road, "read_popup_texts", fake_read_popup_texts)
     monkeypatch.setattr(road, "close_popup", fake_close_popup)
-    monkeypatch.setattr(road, "parse_statuses", lambda pages: {"好調": {"line": "3ターン", "turns": 3, "n": 3}})
+    monkeypatch.setattr(road, "parse_statuses", lambda pages: {"好調": {"line": "12ターン", "turns": 12, "n": 12}})
     monkeypatch.setattr(road, "corroborate_statuses", fake_corroborate)
 
     r = SimpleNamespace(
@@ -146,7 +146,7 @@ def test_read_statuses_scrolls_to_top_before_scanning(monkeypatch):
         wheel=fake_wheel,
     )
     out = asyncio.run(road._read_statuses(r))
-    assert out == {"好調": {"line": "3ターン", "turns": 3, "n": 3}}
+    assert out == {"好調": {"line": "12ターン", "turns": 12, "n": 12}}
     assert calls == [
         ("poke", 31, 195),
         ("wait_round_x", True),
@@ -185,3 +185,159 @@ def test_status_ignores_lesson_circular_event_icon(monkeypatch):
         post_hit = targets.status(cv2.imread(str(post)))
         assert post_hit is not None
         assert 220 <= post_hit[1] <= 248
+
+
+def _road24_lilja_choice_scene_payload() -> dict:
+    """Exact saved scene payload from Idol Road Stage 24 (葛城リーリヤ) T2 選択 copy overlay."""
+    return {
+        "ms": 337,
+        "size": [540, 960],
+        "misses": 8,
+        "ts": 1798520801.5421453,
+        "elements": [
+            {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "×キャンセル", "score": 0.933, "state": "secondary"},
+            {"kind": "button", "box": [0.5185, 0.875, 0.3556, 0.0625], "text": "決定", "score": 0.953, "state": "dim"},
+            {"kind": "text", "box": [0.663, 0.026, 0.3037, 0.0312], "text": "スルード確認", "score": 0.773},
+            {"kind": "text", "box": [0.2333, 0.175, 0.5389, 0.024], "text": "スキルカードが選択されていません", "score": 1.0},
+            {"kind": "text", "box": [0.3704, 0.4719, 0.1667, 0.0375], "text": "1291", "score": 0.998},
+            {"kind": "badge", "box": [0.237, 0.3469, 0.0204, 0.0115], "score": 1.0},
+            {"kind": "tile", "box": [0.3667, 0.4729, 0.2685, 0.1698], "detected": 0.984, "class": "card", "text": "エキサイト", "ref": {"kind": "card", "id": 50}, "score": 0.854},
+            {"kind": "tile", "box": [0.113, 0.3115, 0.1648, 0.0927], "detected": 0.983, "class": "card", "text": "無自覚チャーム", "ref": {"kind": "card", "id": 315}, "score": 0.614},
+        ],
+    }
+
+
+def test_choice_excludes_oversized_background_played_card_and_replays_road24(monkeypatch):
+    import json
+    from pathlib import Path
+    from gk.exam import sim
+    from tests.exam.test_sim import mk, state
+
+    payload = _road24_lilja_choice_scene_payload()
+    saved = Path("/tmp/road24_lilja_paused_scene.json")
+    views = [View.parse(payload)]
+    if saved.is_file():
+        raw = json.loads(saved.read_text())
+        views.append(View.parse(raw.get("payload", raw)))
+
+    for v in views:
+        hit = targets.choice_button(v, 0, 1, expected_names=["無自覚チャーム+"])
+        assert hit is not None
+        assert hit.text == "無自覚チャーム"
+        assert hit.box == pytest.approx((0.113, 0.3115, 0.1648, 0.0927), abs=1e-4)
+
+    # End-to-end pick_choice replay with expected hand ["無自覚チャーム+"].
+    played = mk("エキサイト+", ["パラメータ+1"])
+    charm = mk("無自覚チャーム+", ["パラメータ+2"])
+    pre, _ = state((played, charm))
+    pre.hand = [0, 1]
+    key = sim.option_key(pre, 1)
+    tapped: list[tuple[str, str]] = []
+    after_select = View([
+        El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+        El("button", (0.5185, 0.875, 0.3556, 0.0625), "決定", "primary"),
+        El("tile", (0.113, 0.3115, 0.1648, 0.0927), "無自覚チャーム", tile_class="card", ref={"kind": "card", "id": 315}),
+    ], 11420)
+
+    async def fake_tap(el, desc):
+        tapped.append((el.text, desc))
+
+    monkeypatch.setattr(road, "nap", lambda *_a, **_kw: asyncio.sleep(0))
+    r = SimpleNamespace(
+        road_choices=[("copy_hand_bottom", 0, key)],
+        road_pre=(pre, 0),
+        tap=fake_tap,
+        scene=lambda: asyncio.sleep(0, result=after_select),
+    )
+    asyncio.run(road.pick_choice(r, views[0]))
+    assert tapped == [
+        ("無自覚チャーム", "choose card 1"),
+        ("決定", "confirm the choice (tile 1)"),
+    ]
+    assert r.road_choices == []
+    assert r.road_tapped == [0]
+
+
+def test_choice_fails_closed_on_mismatched_ambiguous_or_background_only_tiles(monkeypatch):
+    from gk.exam import sim
+    from tests.exam.test_sim import mk, state
+
+    v = View.parse(_road24_lilja_choice_scene_payload())
+
+    # Mismatched expected card fails closed.
+    assert targets.choice_button(v, 0, 1, expected_names=["祝福+"]) is None
+    assert targets.choice_button(v, 0, 1, expected_names=["エキサイト+"]) is None
+
+    # Oversized background played card alone (when choice tile is missing) must fail closed.
+    bg_only = View([e for e in v.elements if e.text != "無自覚チャーム"], v.ts)
+    assert targets.choice_button(bg_only, 0, 1) is None
+    assert targets.choice_button(bg_only, 0, 1, expected_names=["エキサイト+"]) is None
+
+    # Ambiguous extra normal-sized choice tile fails closed for count=1.
+    extra_tile = El("tile", (0.315, 0.3115, 0.1648, 0.0927), "祝福", tile_class="card", ref={"kind": "card", "id": 1})
+    ambiguous = View([*v.elements, extra_tile], v.ts)
+    assert targets.choice_button(ambiguous, 0, 1, expected_names=["無自覚チャーム+"]) is None
+
+    # Unlabeled tile fails closed when expected_names is provided.
+    unlabeled = View([
+        El("text", (0.2333, 0.175, 0.5389, 0.024), "スキルカードが選択されていません"),
+        El("tile", (0.113, 0.3115, 0.1648, 0.0927), "", tile_class="card"),
+        El("button", (0.5185, 0.875, 0.3556, 0.0625), "決定", "dim"),
+    ], 1)
+    assert targets.choice_button(unlabeled, 0, 1, expected_names=["無自覚チャーム+"]) is None
+
+    # pick_choice must NOT pop road_choices when choice_button fails closed.
+    played = mk("エキサイト+", ["パラメータ+1"])
+    other = mk("祝福+", ["パラメータ+2"])
+    pre, _ = state((played, other))
+    pre.hand = [0, 1]
+    key = sim.option_key(pre, 1)
+    tapped: list[str] = []
+
+    async def fake_tap(el, desc):
+        tapped.append(desc)
+
+    r = SimpleNamespace(
+        road_choices=[("copy_hand_bottom", 0, key)],
+        road_pre=(pre, 0),
+        tap=fake_tap,
+    )
+    with pytest.raises(Failed, match="choice row does not match the expected hand"):
+        asyncio.run(road.pick_choice(r, v))
+    assert tapped == []
+    assert r.road_choices == [("copy_hand_bottom", 0, key)]
+
+
+def test_open_idol_dismisses_orphaned_choice_overlay_or_fails_closed(monkeypatch):
+    v_choice = View.parse(_road24_lilja_choice_scene_payload())
+    v_battle = View([
+        El("text", (0.02, 0.02, 0.2, 0.03), "残りターン"),
+        El("button", (0.8, 0.85, 0.15, 0.06), "SKIP"),
+    ], 11421)
+
+    monkeypatch.setattr(road, "nap", lambda *_a, **_kw: asyncio.sleep(0))
+    monkeypatch.setattr(road, "cut_idol", lambda _r: "葛城リーリヤ")
+
+    # Happy path: orphaned 選択 overlay is dismissed via キャンセル and battle resumes.
+    scenes = iter([v_choice, v_battle, v_battle])
+    taps: list[str] = []
+
+    async def fake_tap(el, desc):
+        taps.append(el.text)
+
+    r = SimpleNamespace(
+        scene=lambda *_a, **_kw: asyncio.sleep(0, result=next(scenes)),
+        tap=fake_tap,
+    )
+    out = asyncio.run(road.open_idol(r, "葛城リーリヤ"))
+    assert out is v_battle
+    assert taps == ["×キャンセル"]
+
+    # Fail-closed path: if キャンセル leaves 選択されていません on screen, raise Failed.
+    scenes_stuck = iter([v_choice, v_choice])
+    r_stuck = SimpleNamespace(
+        scene=lambda *_a, **_kw: asyncio.sleep(0, result=next(scenes_stuck)),
+        tap=fake_tap,
+    )
+    with pytest.raises(Failed, match="missing choice context or unverified choice layout"):
+        asyncio.run(road.open_idol(r_stuck, "葛城リーリヤ"))
