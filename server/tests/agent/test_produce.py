@@ -24919,3 +24919,226 @@ def test_wave70h_top_hud_reread_context_fail_closed_negatives(monkeypatch):
     ws_out = produce.parse_week_status(v_out)
     assert ws_out.p_points is None
     assert growth.incomplete_schedule_hud(v_out, st, ws_out) is True
+
+
+def test_wave70j_is_receipt_spans_wait_offer_changed_and_wait_card():
+    """Wave 70J: `legend_reward.is_receipt` must look past transparent no-tap
+    `wait_offer_changed` and `wait_card` entries while failing closed on real
+    screen transitions, new taps, mismatched cards, or missing confirm history.
+    """
+    from gk.agent import legend_reward
+
+    card = "ひと呼吸+"
+    base_deck = ["パフォーマンスの基本", "深呼吸+"]
+    confirm_ev = {
+        "ts": 100.0,
+        "step": 65,
+        "week": 13,
+        "screen": "card_pick",
+        "dry_run": False,
+        "offer_deck": list(base_deck),
+        "recommendation": {"action": "confirm_card", "pick": card},
+        "planned_tap": {"label": "受け取る", "point": [0.5, 0.855]},
+    }
+
+    # Positive: wait_offer_changed on popup_reward/card_pick/unknown + wait_card on card_pick
+    st = produce.ProduceState(run_id="w70j-pos", week=13, dry_run=False, deck=[*base_deck, card])
+    st.prior_history = [
+        confirm_ev,
+        {
+            "ts": 118.0,
+            "step": 66,
+            "week": 13,
+            "screen": "popup_reward",
+            "dry_run": False,
+            "recommendation": {"action": "wait_offer_changed", "reason": "campaign offer changed during calculation"},
+            "planned_tap": None,
+        },
+        {
+            "ts": 119.0,
+            "step": 67,
+            "week": 13,
+            "screen": "card_pick",
+            "dry_run": False,
+            "recommendation": {"action": "wait_card", "reason": "invalid produce config: future deck: illegal or unaffordable option"},
+            "planned_tap": None,
+        },
+    ]
+    assert legend_reward.is_receipt(st, card) is True
+    assert legend_reward.is_receipt(st, "ひと呼吸") is False
+    assert legend_reward.is_receipt(st, "ハイタッチ+") is False
+
+    st.history.append({
+        "ts": 120.0,
+        "week": 13,
+        "screen": "unknown",
+        "dry_run": False,
+        "recommendation": {"action": "wait_offer_changed"},
+        "planned_tap": None,
+    })
+    assert legend_reward.is_receipt(st, card) is True
+
+    # Negative 1: wait_offer_changed on week_schedule ends receipt scope.
+    st_sched = produce.ProduceState(run_id="w70j-sched", week=13, dry_run=False, deck=[*base_deck, card])
+    st_sched.history = [
+        confirm_ev,
+        {"ts": 110.0, "week": 13, "screen": "week_schedule", "recommendation": {"action": "wait_offer_changed"}, "planned_tap": None},
+    ]
+    assert legend_reward.is_receipt(st_sched, card) is False
+
+    # Negative 2: unknown wait_offer_changed with lesson_clear_hints ends receipt scope.
+    st_clear = produce.ProduceState(run_id="w70j-clear", week=13, dry_run=False, deck=[*base_deck, card])
+    st_clear.history = [
+        confirm_ev,
+        {"ts": 110.0, "week": 13, "screen": "unknown", "lesson_clear_hints": ["CLEAR"], "recommendation": {"action": "wait_offer_changed"}, "planned_tap": None},
+    ]
+    assert legend_reward.is_receipt(st_clear, card) is False
+
+    # Negative 3: intervening planned_tap (e.g. select_card on a new picker) ends receipt scope.
+    st_tap = produce.ProduceState(run_id="w70j-tap", week=13, dry_run=False, deck=[*base_deck, card])
+    st_tap.history = [
+        confirm_ev,
+        {"ts": 110.0, "week": 13, "screen": "card_pick", "recommendation": {"action": "select_card", "pick": card}, "planned_tap": {"label": card, "point": [0.3, 0.7]}},
+        {"ts": 111.0, "week": 13, "screen": "card_pick", "recommendation": {"action": "wait_card"}, "planned_tap": None},
+    ]
+    assert legend_reward.is_receipt(st_tap, card) is False
+
+    # Negative 4: wait_card without prior confirm_card fails closed.
+    st_no_confirm = produce.ProduceState(run_id="w70j-noconf", week=13, dry_run=False, deck=[*base_deck, card])
+    st_no_confirm.history = [
+        {"ts": 110.0, "week": 13, "screen": "card_pick", "recommendation": {"action": "wait_card"}, "planned_tap": None},
+    ]
+    assert legend_reward.is_receipt(st_no_confirm, card) is False
+
+    # Negative 5: deck count mismatch fails closed even with confirm_card + wait_card.
+    st_mismatch = produce.ProduceState(run_id="w70j-mismatch", week=13, dry_run=False, deck=list(base_deck))
+    st_mismatch.history = [
+        confirm_ev,
+        {"ts": 111.0, "week": 13, "screen": "card_pick", "recommendation": {"action": "wait_card"}, "planned_tap": None},
+    ]
+    assert legend_reward.is_receipt(st_mismatch, card) is False
+
+
+def test_wave70j_single_card_receipt_over_dim_confirm_after_wait_offer_changed(tmp_path: Path):
+    """Wave 70J: earned-card receipt overlay (`ひと呼吸+` over dimmed `受け取る`) after
+    `confirm_card` -> `wait_offer_changed` -> `wait_card` advances as `receipt_only`
+    without re-evaluating `produce_terminal` or double-counting the card; without a
+    matching `confirm_card` it stays fail-closed.
+    """
+    scene = {
+        "ts": 1798576716.8667583,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.0, 0.0292, 0.2667, 0.0979], "text": "活動支給", "state": "secondary"},
+            {"kind": "button", "box": [0.7444, 0.326, 0.1778, 0.0312], "text": "獲得ガイド", "state": "dim"},
+            {"kind": "button", "box": [0.3519, 0.5958, 0.2963, 0.05], "text": "ひと呼吸+", "state": "secondary", "badge": True},
+            {"kind": "text", "box": [0.2426, 0.7104, 0.2, 0.0281], "text": "好調4ターン"},
+            {"kind": "text", "box": [0.2444, 0.7396, 0.1278, 0.0292], "text": "集中+5"},
+            {"kind": "text", "box": [0.4019, 0.6667, 0.2111, 0.0281], "text": "ひと呼吸+"},
+            {"kind": "button", "box": [0.3222, 0.825, 0.3556, 0.0615], "text": "受け取る", "state": "dim"},
+            {"kind": "text", "box": [0.4519, 0.0479, 0.1593, 0.0323], "text": "28/30"},
+            {"kind": "text", "box": [0.5074, 0.0823, 0.1, 0.0312], "text": "280"},
+            {"kind": "text", "box": [0.1185, 0.7708, 0.3704, 0.024], "text": "重複不可レッスン中1回"},
+            {"kind": "tile", "box": [0.3481, 0.424, 0.3056, 0.1906], "class": "card", "text": "ひと呼吸"},
+        ],
+    }
+    base_deck = ["パフォーマンスの基本", "深呼吸+"]
+    st = produce.ProduceState(
+        run_id="w70j-synth",
+        week=13,
+        dry_run=False,
+        deck=[*base_deck, "ひと呼吸+"],
+        terminal_version=1,
+    )
+    st.prior_history = [
+        {
+            "ts": 1798576515.59,
+            "step": 65,
+            "week": 13,
+            "screen": "card_pick",
+            "dry_run": False,
+            "offer_deck": list(base_deck),
+            "recommendation": {"action": "confirm_card", "pick": "ひと呼吸+"},
+            "planned_tap": {"label": "受け取る", "point": [0.5, 0.8547]},
+        },
+        {
+            "ts": 1798576533.48,
+            "step": 66,
+            "week": 13,
+            "screen": "popup_reward",
+            "dry_run": False,
+            "recommendation": {"action": "wait_offer_changed", "reason": "campaign offer changed during calculation"},
+            "planned_tap": None,
+        },
+        {
+            "ts": 1798576534.34,
+            "step": 67,
+            "week": 13,
+            "screen": "card_pick",
+            "dry_run": False,
+            "recommendation": {"action": "wait_card", "reason": "invalid produce config: future deck: illegal or unaffordable option"},
+            "planned_tap": None,
+        },
+    ]
+    rep = produce.scout_scene(scene, st)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "acquired_card": "ひと呼吸+",
+    }
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] == "ひと呼吸+"
+    v = produce._as_view(scene)
+    assert produce.ProduceGuard().check_tap(v, tap["label"], tap["point"])["decision"] == "allow"
+    assert st.deck.count("ひと呼吸+") == 1
+
+    # Fail-closed negative: without a matching confirm_card in history, never treat as receipt_only.
+    st_unconfirmed = produce.ProduceState(
+        run_id="w70j-unconf",
+        week=13,
+        dry_run=False,
+        deck=[*base_deck, "ひと呼吸+"],
+        terminal_version=1,
+    )
+    rep_unconf = produce.scout_scene(scene, st_unconfirmed)
+    assert not (rep_unconf.get("recommendation") or {}).get("receipt_only")
+
+    # Live Run #28 saved-frame + campaign_state.restore replay when archived evidence is present.
+    saved_scene = Path("/tmp/run28_meta_paused10_scene.json")
+    saved_run = Path("/media/gakumas/data/produce/runs/20261229-202821-初-legend-氷渡香名江_メタモルフォーゼ_.json")
+    if saved_scene.is_file() and saved_run.is_file():
+        from gk.agent import campaign_state
+
+        raw = json.loads(saved_scene.read_text())
+        live_scene = dict(raw["payload"], ts=raw["ts"])
+        run_data = json.loads(saved_run.read_text())
+        rdir = produce.runs_dir(tmp_path)
+        for src in [*run_data.get("campaign_sources", []), run_data["run_id"]]:
+            src_path = saved_run.parent / f"{src}.json"
+            if src_path.is_file():
+                (rdir / f"{src}.json").symlink_to(src_path.resolve())
+        resumed = produce.ProduceState(
+            run_id="wave70j-live-replay",
+            scenario=run_data["scenario"],
+            difficulty=run_data["difficulty"],
+            idol=run_data["idol"],
+            plan=run_data["plan"],
+            dry_run=False,
+        )
+        campaign_state.restore(tmp_path, resumed, expected_id=run_data["run_id"])
+        live_rep = produce.scout_scene(live_scene, resumed)
+        assert live_rep["screen"] == "popup_reward"
+        assert live_rep["recommendation"] == {
+            "action": "dismiss_popup",
+            "receipt_only": True,
+            "acquired_card": "ひと呼吸+",
+        }
+        live_tap = live_rep["planned_tap"]
+        assert live_tap is not None and live_tap["label"] == "ひと呼吸+"
+        assert produce.ProduceGuard().check_tap(
+            produce._as_view(live_scene), live_tap["label"], live_tap["point"]
+        )["decision"] == "allow"
+        assert resumed.deck.count("ひと呼吸+") == 1
+        assert len(resumed.deck) == 30
+        assert resumed.challenge_triggers.get("cards_acquired") == 23
