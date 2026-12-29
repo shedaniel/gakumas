@@ -14,6 +14,7 @@
 //! Cold OCR/UI/guard/screen/training-receipt modules live in the companion `gk-produce-ui`
 //! crate so `[profile.dev-release]` keeps `gk-produce` at `-O3` while compiling UI glue at `-O0`.
 
+pub mod box_v1;
 pub mod formation;
 pub mod master;
 pub mod memory_eval;
@@ -29,6 +30,10 @@ pub mod pitem;
 pub mod loadout_search;
 pub mod sim;
 
+pub use box_v1::{
+    BOX_V1_SCHEMA, BOX_V1_VERSION, BoxIdol, BoxMemory, BoxMemoryCard, BoxSupport, BoxV1,
+    BoxV1Error, BoxV1ValidationReport,
+};
 pub use master::{
     AuditionExamRecord, BattleConfigRecord, ConsultActionCost, ConsultCustomizeConfig,
     ConsultTable, EventChoiceEffect, EventSuggestionRecord, EventsTable, ExamSpec, ExamsTable,

@@ -191,6 +191,24 @@ Measured directly against real scraped records from `$GK_DATA/inventory/{support
 
 If a power user exceeds ~400 memories (fragment > 28 KB), the Android scanner offers 1-tap clipboard share string (`v1.<payload>`) or `.json` file export alongside the deep-link so Android `Intent` binder limits (~1 MB) and browser URL bar limits are never hit.
 
+### 3.5 Shared Rust Codec, WASM API & CLI Reference
+
+- **Shared Rust crate (`crates/gk-produce/src/box_v1.rs`):** Pure-Rust, `wasm32-unknown-unknown`-clean codec (`BoxV1`, `BoxIdol`, `BoxSupport`, `BoxMemory`, `BoxMemoryCard`, `BoxV1ValidationReport`, `BoxV1Error`) with fail-closed version/bounds/ID validation and lossless bidirectional conversion (`BoxV1::from_inventory(&Inventory)`, `BoxV1::to_inventory() -> Result<Inventory, String>`).
+- **WASM entry points (`crates/gk-wasm/src/lib.rs`):**
+  - `GkEngine::validate_box_v1(box_v1_json: &str) -> Result<String, JsValue>` — validates structure/bounds fail-closed and cross-checks IDs against the loaded masterdata catalogs (returning non-fatal warnings for unknown future IDs).
+  - `GkEngine::search_loadout_box_v1(box_v1_json: &str, request_json: &str) -> Result<String, JsValue>` — validates `box_v1`, converts via `BoxV1::to_inventory()`, and runs the shared `search_loadout` / `fast_search_loadout` path directly without duplicating `Inventory` parsing.
+- **Python wire-codec CLI (`tools/box_v1.py`):**
+  ```bash
+  # Export desktop inventory to canonical box_v1 JSON and print fragment size stats
+  python3 tools/box_v1.py export-inventory --inventory "$GK_DATA/inventory" --out /tmp/box_v1.json --fragment
+
+  # Encode a box_v1 JSON (or inventory dir) to a #box=v1.<payload> fragment
+  python3 tools/box_v1.py encode --in /tmp/box_v1.json
+
+  # Decode a #box=v1.<payload> fragment, share string, or full URL back to JSON
+  python3 tools/box_v1.py decode '#box=v1....' --pretty
+  ```
+
 ---
 
 ## 4. Non-Interactive Android Companion Scanner Flow
@@ -216,3 +234,21 @@ Public release workstreams sit alongside M4/M5 and strictly reuse the shared Rus
 | **PR2 — Offline CRN Sweeps & Static Computed Wiki** | Add reproducible batch sweep scripts under `tools/` generating versioned static JSON datasets (Support LB0→LB4 curves, Skill Cards & `特別指導`, P-Drinks, Idols, Reference Loadouts & Rentals with `ΔEval ± SE` and seed provenance) + build the zero-input static Computed Wiki frontend. | Static site builds to pure HTML/JS/CSS/JSON (`0` backend endpoints); every published ranking table cites sweep commit, masterdata revision, seed count, and `± SE`; deployed cleanly to static hosting. |
 | **PR3 — Client-Side WASM Personalized Optimizer** | Wire `#box=v1.<payload>`, share-string paste, and JSON upload into the static site; run multi-worker WASM search for Produce loadouts, Idol Road / Contest memsets, and personalized pull/LB `ΔEval ± SE`. | Importing a 150-support / 250-memory `box_v1` fragment completes in <200 ms; 4-worker WASM loadout search produces ranked Produce & Road loadouts in <10 s on a mid-range laptop/phone with zero network requests after page load. |
 | **PR4 — Non-Interactive Android Companion Scanner** | Build thin Kotlin Android app (`MediaProjection` + floating counter pill + on-device OCR + `gk-ffi` UniFFI wrapper around `gk-produce-ui` & `gk-produce::resolve`) exporting `box_v1`. | Zero `AccessibilityService` / input-injection permissions in `AndroidManifest.xml`; user-scrolled scan of 100+ supports and 150+ memories achieves ≥98% masterdata snap accuracy against desktop inventory ground truth and opens directly into the PR3 optimizer via `#box=v1....`. |
+
+### 5.1 Offline CRN Computed Wiki Generator (`tools/build_computed_wiki.py`)
+
+Generates the versioned static JSON datasets (`manifest.json`, `supports.json`, `cards.json`, `drinks.json`, `idols.json`) for `初` レジェンド by invoking the compiled release Rust `produce_sim` binary with matched Common Random Numbers (CRN) seeds (zero re-implemented game logic):
+
+```bash
+# Fast end-to-end smoke build (4 seeds, 2 SSR supports/plan + LB0 vs LB4 curve)
+python3 tools/build_computed_wiki.py --quick --out-dir /tmp/wiki_smoke
+
+# Full CRN sweep (32 seeds, all plan-eligible SSR supports + top-10 LB0 vs LB4 curves)
+python3 tools/build_computed_wiki.py \
+  --data-dir "$GK_DATA" \
+  --out-dir /tmp/wiki_full \
+  --seeds 32 \
+  --workers 0
+```
+
+Options: `--data-dir <dir>` (default `$GK_DATA` / `/media/gakumas/data`), `--rules-dir <dir>`, `--out-dir <dir>`, `--seeds <N>`, `--seed <N>`, `--quick`, `--workers <N>`, `--max-supports <N>`, `--produce-sim <path>`, `--model <path>`.

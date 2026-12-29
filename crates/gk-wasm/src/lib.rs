@@ -12,6 +12,7 @@ use gk_exam::{
     Action, CardPool, DistillModel, EndgameConfig, Objective, SearchConfig, SearchResult,
     build_keyed_state, can_use_endgame, endgame_evaluate, evaluate,
 };
+use gk_produce::box_v1::BoxV1;
 use gk_produce::loadout::{AccountBonus, Inventory, load_saved_loadout_json};
 use gk_produce::loadout_search::{SearchOptions, fast_search_loadout, search_loadout};
 use gk_produce::pick::{
@@ -432,14 +433,11 @@ impl GkEngine {
         serde_json::to_string(&report).map_err(|e| e.to_string())
     }
 
-    pub fn search_loadout_json_inner(&self, request_json: &str) -> Result<String, String> {
-        let req: SearchLoadoutRequest = serde_json::from_str(request_json)
-            .map_err(|e| format!("failed to parse loadout search request: {e}"))?;
-        let inv = Inventory::from_json(
-            req.supports_inventory_json.as_deref(),
-            req.memories_inventory_json.as_deref(),
-        )
-        .map_err(|e| e.to_string())?;
+    fn search_loadout_with_inventory(
+        &self,
+        inv: &Inventory,
+        req: SearchLoadoutRequest,
+    ) -> Result<String, String> {
         let info = self
             .env
             .master
@@ -467,7 +465,7 @@ impl GkEngine {
         let report = if req.fast {
             fast_search_loadout(
                 &self.env,
-                &inv,
+                inv,
                 &req.config,
                 self.q_model.as_ref(),
                 (label, preset_loadout),
@@ -476,7 +474,7 @@ impl GkEngine {
         } else {
             search_loadout(
                 &self.env,
-                &inv,
+                inv,
                 &req.config,
                 self.q_model.as_ref(),
                 (label, preset_loadout),
@@ -485,6 +483,37 @@ impl GkEngine {
         }
         .map_err(|e| e.to_string())?;
         serde_json::to_string(&report).map_err(|e| e.to_string())
+    }
+
+    pub fn validate_box_v1_inner(&self, box_v1_json: &str) -> Result<String, String> {
+        let bx = BoxV1::from_json(box_v1_json).map_err(|e| e.to_string())?;
+        let report = bx
+            .validate_against_catalogs(self.env.catalogs.as_ref(), Some(&self.env.master.idols))
+            .map_err(|e| e.to_string())?;
+        serde_json::to_string(&report).map_err(|e| e.to_string())
+    }
+
+    pub fn search_loadout_box_v1_inner(
+        &self,
+        box_v1_json: &str,
+        request_json: &str,
+    ) -> Result<String, String> {
+        let bx = BoxV1::from_json(box_v1_json).map_err(|e| e.to_string())?;
+        let inv = bx.to_inventory()?;
+        let req: SearchLoadoutRequest = serde_json::from_str(request_json)
+            .map_err(|e| format!("failed to parse loadout search request: {e}"))?;
+        self.search_loadout_with_inventory(&inv, req)
+    }
+
+    pub fn search_loadout_json_inner(&self, request_json: &str) -> Result<String, String> {
+        let req: SearchLoadoutRequest = serde_json::from_str(request_json)
+            .map_err(|e| format!("failed to parse loadout search request: {e}"))?;
+        let inv = Inventory::from_json(
+            req.supports_inventory_json.as_deref(),
+            req.memories_inventory_json.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        self.search_loadout_with_inventory(&inv, req)
     }
 }
 
@@ -517,6 +546,19 @@ impl GkEngine {
 
     pub fn evaluate_terminal(&self, request_json: &str) -> Result<String, JsValue> {
         self.evaluate_terminal_inner(request_json).map_err(js_err)
+    }
+
+    pub fn validate_box_v1(&self, box_v1_json: &str) -> Result<String, JsValue> {
+        self.validate_box_v1_inner(box_v1_json).map_err(js_err)
+    }
+
+    pub fn search_loadout_box_v1(
+        &self,
+        box_v1_json: &str,
+        request_json: &str,
+    ) -> Result<String, JsValue> {
+        self.search_loadout_box_v1_inner(box_v1_json, request_json)
+            .map_err(js_err)
     }
 
     pub fn search_loadout_json(&self, request_json: &str) -> Result<String, JsValue> {
@@ -738,5 +780,127 @@ mod tests {
         };
         let engine = GkEngine::from_bundle_json(&bundle_json, None).unwrap();
         assert!(engine.resolve_ocr_name_inner("invalid_kind", "foo").is_err());
+    }
+
+    #[test]
+    fn validate_box_v1_and_search_guards() {
+        let Some((bundle_json, _, master_dir, _)) = load_real_bundle_and_model() else {
+            return;
+        };
+        let engine = GkEngine::from_bundle_json(&bundle_json, None).unwrap();
+
+        // Fail-closed negative validation tests
+        assert!(
+            engine
+                .validate_box_v1_inner(r#"{"v":2,"supports":[],"memories":[]}"#)
+                .is_err()
+        );
+        assert!(
+            engine
+                .validate_box_v1_inner(
+                    r#"{"schema":"box_v1","supports":[["s_card-3-0017",99,4]],"memories":[]}"#
+                )
+                .is_err()
+        );
+        assert!(
+            engine
+                .search_loadout_box_v1_inner(
+                    r#"{"schema":"box_v1","supports":[],"memories":[]}"#,
+                    r#"{"config":{"idol":"葛城リーリヤ【Agitato】"}}"#
+                )
+                .is_err()
+        );
+        assert!(
+            engine
+                .search_loadout_box_v1_inner(
+                    r#"{"schema":"box_v1","supports":[["s_card-3-0017",50,2]],"memories":[]}"#,
+                    r#"{"config":{"idol":"存在しないアイドル"}}"#
+                )
+                .is_err()
+        );
+
+        // Positive validation with unknown-ID warning (forward-compatible)
+        let warn_json = engine
+            .validate_box_v1_inner(
+                r#"{"schema":"box_v1","supports":[["s_card-3-999999",50,2]],"memories":[]}"#,
+            )
+            .expect("unknown master ID is warning, not fatal");
+        let warn_report: gk_produce::BoxV1ValidationReport =
+            serde_json::from_str(&warn_json).unwrap();
+        assert!(warn_report.valid);
+        assert_eq!(warn_report.supports, 1);
+        assert!(!warn_report.warnings.is_empty());
+
+        // Real inventory round-trip validation
+        let inv_dir = master_dir.parent().unwrap().join("inventory");
+        if !inv_dir.join("supports.json").is_file() {
+            return;
+        }
+        let inv = Inventory::load(&inv_dir).expect("load real inventory");
+        let bx = BoxV1::from_inventory(&inv);
+        let box_json = bx.to_json().expect("serialize box_v1");
+
+        let val_json = engine
+            .validate_box_v1_inner(&box_json)
+            .expect("validate real box_v1");
+        let val_report: gk_produce::BoxV1ValidationReport =
+            serde_json::from_str(&val_json).unwrap();
+        assert!(val_report.valid);
+        assert_eq!(val_report.supports, bx.supports.len());
+        assert_eq!(val_report.memories, bx.memories.len());
+    }
+
+    #[test]
+    #[ignore = "runs full 18-week produce_sim; run with --profile dev-release -- --ignored"]
+    fn search_loadout_box_v1_end_to_end() {
+        let Some((bundle_json, _, master_dir, _)) = load_real_bundle_and_model() else {
+            return;
+        };
+        let inv_dir = master_dir.parent().unwrap().join("inventory");
+        if !inv_dir.join("supports.json").is_file() {
+            return;
+        }
+        let engine = GkEngine::from_bundle_json(&bundle_json, None).unwrap();
+        let inv = Inventory::load(&inv_dir).expect("load real inventory");
+        let mut small_bx = BoxV1::from_inventory(&inv);
+        if let Some(cats) = engine.env.catalogs.as_ref() {
+            small_bx.supports.retain(|s| {
+                cats.supports
+                    .get(&s.id)
+                    .is_some_and(|m| m.plan == "センス" || m.plan == "フリー")
+            });
+        }
+        small_bx.supports.truncate(5);
+        small_bx
+            .memories
+            .retain(|m| m.plan.as_deref() == Some("S") || m.plan.as_deref() == Some("センス"));
+        small_bx.memories.truncate(4);
+        let small_box_json = small_bx.to_json().expect("serialize small real box_v1");
+
+        let search_req = serde_json::json!({
+            "config": {
+                "idol": "葛城リーリヤ【Agitato】",
+                "deals": 1,
+                "exam_rollouts": 4,
+                "lesson_rollouts": 4
+            },
+            "options": {
+                "first_rung_runs": 2,
+                "rungs": 1,
+                "swap_rounds": 0,
+                "final_runs": 2,
+                "seed0": 42,
+                "workers": 0,
+                "search_deals": 1,
+                "confirm_runs": 0
+            },
+            "fast": true
+        });
+        let report_json = engine
+            .search_loadout_box_v1_inner(&small_box_json, &search_req.to_string())
+            .expect("search_loadout_box_v1");
+        let report: serde_json::Value = serde_json::from_str(&report_json).unwrap();
+        assert_eq!(report["supports"].as_array().map(|a| a.len()), Some(5));
+        assert!(report["memories"].as_array().is_some());
     }
 }
