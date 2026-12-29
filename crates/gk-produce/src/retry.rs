@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     master::{ProduceMaster, RivalEntry, LEGEND_STAT_CAP},
     pick::{
-        battle_utility_for_week, normalize_stage_spec, resolve_drink_slots, ProduceError,
-        ProduceStageSpec, RolloutOptions,
+        battle_utility_for_week, infer_plan, normalize_stage_spec, resolve_drink_slots,
+        should_use_heuristic_for_deck, ProduceError, ProduceStageSpec, RolloutOptions,
     },
     rating::{apply_exam_rank_stat_bonus, eval_legend},
     sim::play_searched_battle,
@@ -315,7 +315,7 @@ pub fn evaluate_final_retry(
     model: Option<&DistillModel>,
 ) -> Result<RetryDecision, ProduceError> {
     obs.score_bound()?;
-    if opts.deals < 2 || spec.exam_kind.as_deref() != Some("final") || model.is_none() {
+    if opts.deals < 2 || spec.exam_kind.as_deref() != Some("final") {
         return Err(invalid(
             "need a final exam, at least two deals and the search policy",
         ));
@@ -324,6 +324,15 @@ pub fn evaluate_final_retry(
     if norm.is_lesson || norm.setup.turn_types.len() != 12 || spec.stamina <= 0 {
         return Err(invalid("need the complete twelve-turn Legend exam start"));
     }
+    let plan = infer_plan(&norm, &[], cards);
+    // POLICY[PICK-03] Align final retry rollouts with live road.py / sim.rs policy routing.
+    let uses_heuristic = should_use_heuristic_for_deck(plan, &norm.deck, cards, &norm.custom_cards);
+    if !uses_heuristic && model.is_none() {
+        return Err(invalid(
+            "need a final exam, at least two deals and the search policy",
+        ));
+    }
+    let battle_model = if uses_heuristic { None } else { model };
     let deck = norm.resolve_deck(&norm.deck, cards)?;
     let (pool, ids) = CardPool::build(&deck, cards);
     let pool = Arc::new(pool);
@@ -355,7 +364,7 @@ pub fn evaluate_final_retry(
             let (mut state, rng) = build_keyed_state(Arc::clone(&pool), &ids, &stage, seed, true);
             state.set_drink_slots(slots.clone());
             state.set_utility(Some(util.clone()));
-            play_searched_battle(state, rng, seed, Objective::Mean, SEARCH_ROLLOUTS, model).score
+            play_searched_battle(state, rng, seed, Objective::Mean, SEARCH_ROLLOUTS, battle_model).score
         };
         (play(false), play(true))
     };
@@ -459,5 +468,74 @@ mod tests {
         assert!(o.score_bound().is_err());
         o.rivals.truncate(2);
         assert!(o.score_bound().is_err());
+    }
+
+    #[test]
+    fn final_retry_aligns_heuristic_routing_with_live_policy() {
+        let mut cards = BTreeMap::new();
+        for (name, plan) in [
+            ("sense_card", "センス"),
+            ("logic_card", "ロジック"),
+            ("anom_card", "アノマリー"),
+        ] {
+            cards.insert(
+                name.to_string(),
+                Card {
+                    name: name.to_string(),
+                    plan: plan.to_string(),
+                    card_type: gk_rules::CardType::Active,
+                    rarity: "R".to_string(),
+                    upgraded: false,
+                    cost: 1,
+                    direct: false,
+                    res_costs: vec![],
+                    conds: vec![],
+                    effects: vec![gk_rules::Effect::Score {
+                        value: 10,
+                        times: 1,
+                        focus_mult: 1.0,
+                        good_mult: 1.0,
+                        enth_mult: 1.0,
+                        fp_pct: 0,
+                        per_used: None,
+                    }],
+                    once: false,
+                    unique: false,
+                    start_in_hand: false,
+                    lines: vec![],
+                    unknown: vec![],
+                    tags: std::collections::BTreeSet::new(),
+                },
+            );
+        }
+        let drinks = BTreeMap::new();
+        let make_spec = |card: &str, plan: &str| -> ProduceStageSpec {
+            serde_json::from_value(serde_json::json!({
+                "plan": plan,
+                "exam_kind": "final",
+                "deck": vec![card; 6],
+                "stamina": 30,
+                "max_stamina": 30,
+                "turns": vec!["vo", "da", "vi", "vo", "da", "vi", "vo", "da", "vi", "vo", "da", "vi"],
+                "mults": {"vo": 10.0, "da": 10.0, "vi": 10.0}
+            }))
+            .unwrap()
+        };
+        let opts = RolloutOptions {
+            deals: 2,
+            seed0: 42,
+            workers: 1,
+        };
+        // Sense and Logic route to heuristic playouts (`None`), so they succeed without q_v2.npz.
+        let sense_res =
+            evaluate_final_retry(&make_spec("sense_card", "センス"), &observed(), &cards, &drinks, None, opts, None);
+        assert!(sense_res.is_ok(), "Sense final retry should use heuristic: {sense_res:?}");
+        let logic_res =
+            evaluate_final_retry(&make_spec("logic_card", "ロジック"), &observed(), &cards, &drinks, None, opts, None);
+        assert!(logic_res.is_ok(), "Logic final retry should use heuristic: {logic_res:?}");
+        // Anomaly retains q_v2.npz and still fails closed when model is None.
+        let anom_res =
+            evaluate_final_retry(&make_spec("anom_card", "アノマリー"), &observed(), &cards, &drinks, None, opts, None);
+        assert!(anom_res.is_err(), "Anomaly final retry must still require a distilled model");
     }
 }
