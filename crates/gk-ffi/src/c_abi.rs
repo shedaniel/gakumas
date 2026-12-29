@@ -13,19 +13,11 @@ use std::ffi::{CStr, CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
-use serde::Serialize;
-
-use crate::{GK_FFI_VERSION, ScannerSession};
+use crate::{GK_FFI_VERSION, ScannerSession, ffi_error_json};
 
 /// Opaque handle to a stateful [`ScannerSession`] owned across the C-ABI boundary.
 pub struct GkScannerHandle {
     session: ScannerSession,
-}
-
-#[derive(Serialize)]
-struct FfiErrorEnvelope {
-    ok: bool,
-    error: String,
 }
 
 fn to_c_string(s: String) -> *mut c_char {
@@ -41,12 +33,7 @@ fn to_c_string(s: String) -> *mut c_char {
 }
 
 fn error_json(msg: impl Into<String>) -> *mut c_char {
-    let payload = serde_json::to_string(&FfiErrorEnvelope {
-        ok: false,
-        error: msg.into(),
-    })
-    .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_string());
-    to_c_string(payload)
+    to_c_string(ffi_error_json(msg))
 }
 
 unsafe fn read_c_str<'a>(ptr: *const c_char) -> Result<&'a str, String> {

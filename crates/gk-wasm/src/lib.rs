@@ -903,4 +903,40 @@ mod tests {
         assert_eq!(report["supports"].as_array().map(|a| a.len()), Some(5));
         assert!(report["memories"].as_array().is_some());
     }
+
+    #[test]
+    fn engine_loads_exported_wasm_bundle_dir_when_set() {
+        let Some(bundle_dir) = std::env::var_os("GK_WASM_BUNDLE_DIR").map(PathBuf::from) else {
+            return;
+        };
+        let bundle_path = bundle_dir.join("bundle.json");
+        assert!(
+            bundle_path.is_file(),
+            "expected exported bundle at {}",
+            bundle_path.display()
+        );
+        let bundle_json = fs::read_to_string(&bundle_path).expect("read exported bundle.json");
+        let model_path = bundle_dir.join("q_v2.npz");
+        let model_bytes = if model_path.is_file() {
+            Some(fs::read(&model_path).expect("read exported q_v2.npz"))
+        } else {
+            None
+        };
+        let engine = GkEngine::from_bundle_json(&bundle_json, model_bytes.as_deref())
+            .expect("GkEngine::from_bundle_json on exported bundle");
+        assert_eq!(engine.version(), env!("CARGO_PKG_VERSION"));
+        let res_json = engine
+            .resolve_ocr_name_inner("card", "国民的アイドル")
+            .expect("resolve card from exported bundle");
+        let res: Option<gk_produce::Resolution> = serde_json::from_str(&res_json).unwrap();
+        assert_eq!(res.as_ref().map(|r| r.name.as_str()), Some("国民的アイドル"));
+        let val_json = engine
+            .validate_box_v1_inner(
+                r#"{"schema":"box_v1","supports":[["s_card-3-0017",60,4]],"memories":[]}"#,
+            )
+            .expect("validate box_v1 against exported bundle");
+        let val: gk_produce::BoxV1ValidationReport = serde_json::from_str(&val_json).unwrap();
+        assert!(val.valid);
+        assert!(val.warnings.is_empty(), "warnings: {:?}", val.warnings);
+    }
 }

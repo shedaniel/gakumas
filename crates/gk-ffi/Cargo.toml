@@ -8,9 +8,14 @@ description = "C-ABI / UniFFI-ready companion scanner core wrapping gk-produce-u
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[features]
+default = []
+jni = ["dep:jni"]
+
 [dependencies]
 gk-produce.workspace = true
 gk-produce-ui.workspace = true
+jni = { version = "0.21", optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

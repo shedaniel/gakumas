@@ -264,8 +264,12 @@ cd site && pnpm install && npm test && npm run typecheck
 # Generate offline CRN wiki datasets into site/public/data/ (gitignored)
 python3 tools/build_computed_wiki.py --quick --out-dir site/public/data
 
-# Optional: compile crates/gk-wasm into site/public/wasm/ (requires wasm-pack or wasm-bindgen-cli)
+# Optional: compile crates/gk-wasm + export bundle.json & q_v2.npz into site/public/wasm/
+# (requires wasm-pack or wasm-bindgen-cli; set SKIP_WASM_BUNDLE=1 to skip bundle export)
 bash site/scripts/build_wasm.sh
+
+# Or export only the masterdata + Q-model browser bundle (stdlib-only)
+python3 tools/export_wasm_bundle.py --data-dir "$GK_DATA" --out-dir site/public/wasm
 
 # Local dev server or static production build (deploy site/dist/ to GitHub Pages / Cloudflare Pages)
 cd site && npm run dev
@@ -276,9 +280,9 @@ cd site && npm run build
 
 Wave 68C adds the PR4 foundation:
 
-- **`crates/gk-ffi`** (`crate-type = ["cdylib", "staticlib", "rlib"]`): pure-Rust companion scanner core (`#![deny(unsafe_code)]` across core logic, with an isolated panic-safe C-ABI boundary in `crates/gk-ffi/src/c_abi.rs`). Exposes stateful `ScannerSession`:
+- **`crates/gk-ffi`** (`crate-type = ["cdylib", "staticlib", "rlib"]`): pure-Rust companion scanner core (`#![deny(unsafe_code)]` across core logic, with an isolated panic-safe C-ABI boundary in `crates/gk-ffi/src/c_abi.rs` and an optional `jni` feature in `crates/gk-ffi/src/jni_bridge.rs` exporting the exact `NativeScannerBridge` JNI entry points). Exposes stateful `ScannerSession`:
   - `ScannerSession::new(catalogs_json)` — reuses `gk_produce::MasterResolver::from_json_bundle` directly.
-  - `ScannerSession::ingest_scene(ocr_scene_json)` — classifies scenes via `gk_produce_ui::inspect_produce_screen` + inventory-screen detection, snaps observed supports / memories / P-idols against masterdata, deduplicates into canonical `BoxV1` state (retaining highest `(limit_break, level)` for supports and `(limit_break, training_level)` for idols, plus canonical `memory_dedupe_key` for memories), and returns live `ScanProgress` JSON.
+  - `ScannerSession::ingest_scene(ocr_scene_json)` — classifies scenes via `gk_produce_ui::inspect_produce_screen` + inventory-screen detection, snaps observed supports / memories / P-idols against masterdata, infers support limit breaks from rarity-aware level caps (`SSR 40..=60`, `SR 30..=50`, `R 20..=40` step 5), deduplicates into canonical `BoxV1` state (retaining highest `(limit_break, level)` for supports and `(limit_break, training_level)` for idols, plus canonical `memory_dedupe_key` for memories), and returns live `ScanProgress` JSON.
   - `ScannerSession::export_box_v1_json()` — validates fail-closed via `BoxV1::validate()` and returns canonical minified `box_v1` JSON.
 - **`android/`**: strictly read-only Kotlin + Jetpack Compose companion app scaffold (`android/README.md`):
   - `AndroidManifest.xml` declares **only** `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`, and `POST_NOTIFICATIONS` — **zero** `BIND_ACCESSIBILITY_SERVICE`, **zero** input-injection permissions, and **zero** `INTERNET` permission.

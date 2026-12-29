@@ -399,7 +399,7 @@ fn validate_custom_value(v: &Value, mem_idx: usize, card_idx: usize) -> Result<(
     }
 }
 
-pub fn dedupe_supports(entries: &[BoxSupport]) -> Vec<BoxSupport> {
+fn dedupe_supports(entries: &[BoxSupport]) -> Vec<BoxSupport> {
     let mut order: Vec<String> = Vec::with_capacity(entries.len());
     let mut best: BTreeMap<String, BoxSupport> = BTreeMap::new();
     for s in entries {

@@ -14,6 +14,7 @@ if str(REPO_ROOT / "tools") not in sys.path:
 
 import box_v1  # noqa: E402
 import build_computed_wiki as wiki  # noqa: E402
+import export_wasm_bundle as wasm_bundle  # noqa: E402
 
 
 SAMPLE_BOX = {
@@ -170,3 +171,60 @@ def test_real_inventory_box_v1_roundtrip_if_available() -> None:
     assert len(exported["supports"]) > 0
     assert len(exported["memories"]) > 0
     assert box_v1.decode_box_v1_fragment(frag) == exported
+
+
+def test_find_produce_sim_honors_cargo_target_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_bin = tmp_path / "release" / "produce_sim"
+    fake_bin.parent.mkdir(parents=True)
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_bin.chmod(0o755)
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(tmp_path))
+    assert wiki.find_produce_sim() == fake_bin
+
+
+def test_export_wasm_bundle_schema_and_fail_closed(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    master_dir = data_dir / "master"
+    models_dir = data_dir / "models"
+    rules_dir = tmp_path / "rules"
+    out_dir = tmp_path / "out"
+    master_dir.mkdir(parents=True)
+    models_dir.mkdir(parents=True)
+    rules_dir.mkdir(parents=True)
+
+    # Missing required inputs must fail closed.
+    with pytest.raises(FileNotFoundError):
+        wasm_bundle.export_wasm_bundle(data_dir=data_dir, rules_dir=rules_dir, out_dir=out_dir)
+
+    (master_dir / "produce_hajime_legend.json").write_text('{"idols": {}}', encoding="utf-8")
+    (master_dir / "supports.json").write_text('{"supports": []}', encoding="utf-8")
+    (rules_dir / "cards.json").write_text("[]", encoding="utf-8")
+    (rules_dir / "drinks.json").write_text("[]", encoding="utf-8")
+    (models_dir / "q_v2.npz").write_bytes(b"PK\x03\x04dummy-npz")
+
+    summary = wasm_bundle.export_wasm_bundle(
+        data_dir=data_dir, rules_dir=rules_dir, out_dir=out_dir
+    )
+    bundle_path = out_dir / "bundle.json"
+    model_path = out_dir / "q_v2.npz"
+    assert bundle_path.is_file()
+    assert model_path.is_file()
+    assert summary["bundle_bytes"] == bundle_path.stat().st_size
+    assert summary["model_bytes"] == len(b"PK\x03\x04dummy-npz")
+
+    emitted = json.loads(bundle_path.read_text(encoding="utf-8"))
+    assert set(emitted.keys()) == {"legend", "rules_cards", "rules_drinks", "master_supports"}
+    assert json.loads(emitted["legend"]) == {"idols": {}}
+    assert json.loads(emitted["rules_cards"]) == []
+    assert json.loads(emitted["master_supports"]) == {"supports": []}
+
+    # Explicit missing --model fails closed.
+    with pytest.raises(FileNotFoundError):
+        wasm_bundle.export_wasm_bundle(
+            data_dir=data_dir,
+            rules_dir=rules_dir,
+            out_dir=out_dir,
+            model_path=tmp_path / "missing.npz",
+        )

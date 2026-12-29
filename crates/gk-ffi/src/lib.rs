@@ -10,6 +10,8 @@
 #![deny(unsafe_code)]
 
 pub mod c_abi;
+#[cfg(feature = "jni")]
+pub mod jni_bridge;
 pub mod parser;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +26,21 @@ use thiserror::Error;
 
 /// Crate version exported over FFI.
 pub const GK_FFI_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Serialize)]
+struct FfiErrorEnvelope {
+    ok: bool,
+    error: String,
+}
+
+/// Shared JSON error envelope serialized by both `c_abi` and `jni_bridge`.
+pub(crate) fn ffi_error_json(msg: impl Into<String>) -> String {
+    serde_json::to_string(&FfiErrorEnvelope {
+        ok: false,
+        error: msg.into(),
+    })
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_string())
+}
 
 /// Errors returned by [`ScannerSession`].
 #[derive(Debug, Error)]
@@ -422,7 +439,9 @@ mod tests {
         let supports = serde_json::json!({
             "supports": [
                 {"id": "s_card-3-0017", "name": "おいしい顔、いただき〜！", "plan": "フリー", "rarity": "SSR", "lines": []},
-                {"id": "s_card-3-0110", "name": "きみは、自慢の生徒です", "plan": "センス", "rarity": "SSR", "lines": []}
+                {"id": "s_card-3-0110", "name": "きみは、自慢の生徒です", "plan": "センス", "rarity": "SSR", "lines": []},
+                {"id": "s_card-2-0005", "name": "放課後のひととき", "plan": "ロジック", "rarity": "SR", "lines": []},
+                {"id": "s_card-1-0002", "name": "念入りにストレッチ", "plan": "フリー", "rarity": "R", "lines": []}
             ]
         });
         let legend = serde_json::json!({
@@ -691,5 +710,54 @@ mod tests {
             .expect("validate_against_catalogs");
         assert!(report.valid);
         assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
+    }
+
+    #[test]
+    fn rarity_aware_support_lb_cap_inference() {
+        // Direct unit assertions for SSR (40..=60), SR (30..=50), R (20..=40), and unknown.
+        for (lb, cap) in [(0, 40), (1, 45), (2, 50), (3, 55), (4, 60)] {
+            assert_eq!(parser::infer_lb_from_cap(cap, Some("SSR")), Some(lb));
+        }
+        assert_eq!(parser::infer_lb_from_cap(35, Some("SSR")), None);
+        assert_eq!(parser::infer_lb_from_cap(65, Some("SSR")), None);
+
+        for (lb, cap) in [(0, 30), (1, 35), (2, 40), (3, 45), (4, 50)] {
+            assert_eq!(parser::infer_lb_from_cap(cap, Some("SR")), Some(lb));
+        }
+        assert_eq!(parser::infer_lb_from_cap(25, Some("SR")), None);
+        assert_eq!(parser::infer_lb_from_cap(55, Some("SR")), None);
+
+        for (lb, cap) in [(0, 20), (1, 25), (2, 30), (3, 35), (4, 40)] {
+            assert_eq!(parser::infer_lb_from_cap(cap, Some("R")), Some(lb));
+        }
+        assert_eq!(parser::infer_lb_from_cap(15, Some("R")), None);
+        assert_eq!(parser::infer_lb_from_cap(45, Some("R")), None);
+
+        // Unknown / missing rarity fails closed.
+        assert_eq!(parser::infer_lb_from_cap(40, None), None);
+        assert_eq!(parser::infer_lb_from_cap(40, Some("")), None);
+        assert_eq!(parser::infer_lb_from_cap(42, Some("SSR")), None);
+
+        // End-to-end ScannerSession: same cap Lv.40/40 infers LB0 for SSR, LB2 for SR, LB4 for R.
+        let mut session = ScannerSession::new(&synthetic_catalogs_json()).expect("session");
+        for (name, cap_str) in [
+            ("おいしい顔、いただき〜！", "Lv.40/40"),
+            ("放課後のひととき", "Lv.40/40"),
+            ("念入りにストレッチ", "Lv.40/40"),
+        ] {
+            let frame = serde_json::json!([
+                {"kind": "text", "text": "サポート詳細", "box_xywh": [0.1, 0.05, 0.3, 0.04]},
+                {"kind": "text", "text": name, "box_xywh": [0.1, 0.20, 0.6, 0.04]},
+                {"kind": "text", "text": cap_str, "box_xywh": [0.1, 0.25, 0.2, 0.04]}
+            ])
+            .to_string();
+            session.ingest_scene(&frame).expect("ingest");
+        }
+        let bx = session.export_box_v1().expect("export");
+        assert_eq!(bx.supports.len(), 3);
+        let by_id: BTreeMap<_, _> = bx.supports.iter().map(|s| (s.id.as_str(), s)).collect();
+        assert_eq!(by_id["s_card-3-0017"].limit_break, Some(0)); // SSR cap 40 -> LB0
+        assert_eq!(by_id["s_card-2-0005"].limit_break, Some(2)); // SR  cap 40 -> LB2
+        assert_eq!(by_id["s_card-1-0002"].limit_break, Some(4)); // R   cap 40 -> LB4
     }
 }

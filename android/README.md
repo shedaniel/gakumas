@@ -35,7 +35,7 @@ Audited directly in [AndroidManifest.xml](app/src/main/AndroidManifest.xml):
   cargo install cargo-ndk
   ```
 
-### 1. Build `libgk_ffi.so` from the workspace root
+### 1. Build `libgk_ffi.so` (with JNI bridge) from the workspace root
 
 ```bash
 cargo ndk \
@@ -43,7 +43,7 @@ cargo ndk \
   -t armeabi-v7a \
   -t x86_64 \
   -o android/app/src/main/jniLibs \
-  build --release -p gk-ffi
+  build --release -p gk-ffi --features jni
 ```
 
 ### 2. Bundle pinned masterdata catalogs (optional for offline snapping)

@@ -52,12 +52,24 @@ def find_produce_sim(explicit: Path | None = None) -> Path:
         if not explicit.is_file():
             raise FileNotFoundError(f"--produce-sim not found: {explicit}")
         return explicit
-    candidates = [
-        REPO_ROOT / "target/release/produce_sim",
-        Path("/home/shedaniel/.t3/projects/gakumas/target/release/produce_sim"),
-        REPO_ROOT / "target/dev-release/produce_sim",
-        Path("/home/shedaniel/.t3/projects/gakumas/target/dev-release/produce_sim"),
-    ]
+    candidates: list[Path] = []
+    cargo_target = os.environ.get("CARGO_TARGET_DIR")
+    if cargo_target:
+        target_root = Path(cargo_target)
+        candidates.extend(
+            [
+                target_root / "release/produce_sim",
+                target_root / "dev-release/produce_sim",
+            ]
+        )
+    candidates.extend(
+        [
+            REPO_ROOT / "target/release/produce_sim",
+            Path("/home/shedaniel/.t3/projects/gakumas/target/release/produce_sim"),
+            REPO_ROOT / "target/dev-release/produce_sim",
+            Path("/home/shedaniel/.t3/projects/gakumas/target/dev-release/produce_sim"),
+        ]
+    )
     for path in candidates:
         if path.is_file() and os.access(path, os.X_OK):
             return path
@@ -561,7 +573,6 @@ def generate_wiki(args: argparse.Namespace) -> dict[str, Any]:
         for idx, sup in enumerate(cands):
             caps = sup.get("level_caps") or [40, 45, 50, 55, 60]
             lb4_cap = int(caps[-1])
-            lb0_cap = int(caps[0])
             print(
                 f"[wiki] plan={plan} support {idx + 1}/{len(cands)}: {sup['id']} {sup['name']} (LB4 Lv{lb4_cap})",
                 file=sys.stderr,

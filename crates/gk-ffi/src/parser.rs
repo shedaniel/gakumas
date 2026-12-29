@@ -225,16 +225,22 @@ pub fn parse_level_token(text: &str) -> Option<(u32, Option<u32>)> {
     Some((lv, cap))
 }
 
-/// Infer SSR support limit break from level cap (`40→0, 45→1, 50→2, 55→3, 60→4`).
-fn infer_lb_from_cap(cap: u32) -> Option<u32> {
-    match cap {
-        40 => Some(0),
-        45 => Some(1),
-        50 => Some(2),
-        55 => Some(3),
-        60 => Some(4),
-        _ => None,
+/// Infer support limit break (`0..=4`) from level cap and card rarity:
+/// - `SSR`: `40..=60` step 5 (`40→0, 45→1, 50→2, 55→3, 60→4`)
+/// - `SR`:  `30..=50` step 5 (`30→0, 35→1, 40→2, 45→3, 50→4`)
+/// - `R`:   `20..=40` step 5 (`20→0, 25→1, 30→2, 35→3, 40→4`)
+pub fn infer_lb_from_cap(cap: u32, rarity: Option<&str>) -> Option<u32> {
+    let base = match rarity.map(|r| r.trim().to_ascii_uppercase()).as_deref() {
+        Some("SSR") => 40,
+        Some("SR") => 30,
+        Some("R") => 20,
+        _ => return None,
+    };
+    if cap < base || (cap - base) % 5 != 0 {
+        return None;
     }
+    let lb = (cap - base) / 5;
+    (lb <= MAX_LIMIT_BREAK).then_some(lb)
 }
 
 /// Parse explicit limit-break marker (`LB 2`, `上限解放 3`, `才能開花 2`, `★3`, `2凸`).
@@ -313,6 +319,7 @@ fn find_nearby_level_and_lb(
     anchor: &SceneItem,
     items: &[SceneItem],
     is_detail_screen: bool,
+    support_rarity: Option<&str>,
 ) -> (Option<u32>, Option<u32>) {
     let mut best_lv: Option<(f64, u32, Option<u32>)> = None;
     let mut best_lb: Option<(f64, u32)> = None;
@@ -351,7 +358,9 @@ fn find_nearby_level_and_lb(
     let level = best_lv.map(|(_, lv, _)| lv);
     let lb = best_lb
         .map(|(_, lb)| lb)
-        .or_else(|| best_lv.and_then(|(_, _, cap)| cap.and_then(infer_lb_from_cap)));
+        .or_else(|| {
+            best_lv.and_then(|(_, _, cap)| cap.and_then(|c| infer_lb_from_cap(c, support_rarity)))
+        });
     (level, lb)
 }
 
@@ -382,7 +391,8 @@ pub fn extract_supports(
         if !res.id.starts_with("s_card-") {
             continue;
         }
-        let (level, limit_break) = find_nearby_level_and_lb(item, items, is_detail_screen);
+        let (level, limit_break) =
+            find_nearby_level_and_lb(item, items, is_detail_screen, Some(res.rarity.as_str()));
         out.push(BoxSupport {
             id: res.id,
             level,
@@ -419,7 +429,7 @@ pub fn extract_idols(
         if !res.id.starts_with("i_card-") {
             continue;
         }
-        let (_, lb_opt) = find_nearby_level_and_lb(item, items, is_detail_screen);
+        let (_, lb_opt) = find_nearby_level_and_lb(item, items, is_detail_screen, None);
         let mut training_level = parse_training_level_token(&item.text);
         if training_level.is_none() {
             let [ax, ay] = item.centre();
