@@ -15820,6 +15820,8 @@ async def _run_battle_handoff(
     }
     if battle_spec is not None and _play_battle_accepts_spec(road.play_battle):
         call_kwargs["battle_spec"] = battle_spec
+    if state.idol and not r.args.get("idol"):
+        r.args["idol"] = state.idol
     # A produce run contains several independent battles. Only road.current_battle
     # may reattach a trace for an actual resume.
     r.lesson_trace_windows = context.get("trace_windows") if eff_lesson and resumed else None
@@ -19994,22 +19996,28 @@ async def produce_play(r: Run) -> str:
                     state.post_produce = True
                     opening = "recovered_shop"
             if opening == "lesson_or_exam" and not first_view.dialog and not guard.classify(first_view).dangerous:
+                from gk.agent import battle_targets
+
                 try:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
                 except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                     return f"stopped safely: campaign verification failed ({exc})"
                 campaign_restored = True
-                pending_battle = _verify_pending_campaign_battle_entry(first_view, state, guard=guard)
-                if pending_battle is not None:
-                    if pending_battle.get("kind") in ("lesson", "oikomi"):
-                        state.resume_lesson = {
-                            **pending_battle,
-                            "trace_windows": [],
-                            "lesson_limit_up": 0,
-                            "sp": bool(pending_battle.get("sp")),
-                            "pre_lesson": True,
-                        }
-                    opening = "verified_battle_entry"
+                if battle_targets.is_battle_pile_picker(first_view):
+                    if _resume_stopped_lesson(data_dir, state, campaign_id) and state.campaign_origin:
+                        opening = "verified_battle_entry"
+                else:
+                    pending_battle = _verify_pending_campaign_battle_entry(first_view, state, guard=guard)
+                    if pending_battle is not None:
+                        if pending_battle.get("kind") in ("lesson", "oikomi"):
+                            state.resume_lesson = {
+                                **pending_battle,
+                                "trace_windows": [],
+                                "lesson_limit_up": 0,
+                                "sp": bool(pending_battle.get("sp")),
+                                "pre_lesson": True,
+                            }
+                        opening = "verified_battle_entry"
             if opening == "setup_modal" and not guard.classify(first_view).dangerous:
                 opening_info = inspect_produce_screen(first_view, guard=guard)
                 if opening_info.modal_title == _FULL_HP_RECOVERY_MODAL_TITLE:

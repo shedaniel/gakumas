@@ -2902,3 +2902,294 @@ def test_resume_lesson_dismisses_open_pdrink_detail_via_cancel(tmp_path, monkeyp
     res_bad = asyncio.run(produce.produce_play(r_bad))
     assert "stopped safely: interrupted lesson P-drink verification failed" in res_bad
     assert bad_taps == []
+
+
+def test_pile_picker_blank_tile_probe_and_fail_closed(monkeypatch):
+    """Wave 70S: blank-text card tiles in `手札へ移動` are probed as `label_exact=False`
+    candidates and confirmed ONLY when the post-tap preview verifies the target card."""
+    monkeypatch.setattr(road, "nap", AsyncMock())
+
+    blank_tile = El("tile", (0.3167, 0.6458, 0.1648, 0.0927), "", tile_class="card")
+    open_modal = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "手札へ移動", state="secondary"),
+        El("text", (0.2315, 0.175, 0.5389, 0.024), "スキルカードが選択されていません"),
+        El("tile", (0.1111, 0.5312, 0.1648, 0.0938), "深呼吸", tile_class="card", ref={"kind": "card", "id": 73}),
+        blank_tile,
+        El("button", (0.3222, 0.875, 0.3556, 0.0625), "移動", state="dim"),
+    ], 100.0, size=(540, 960))
+
+    cands = battle_targets.pile_picker_candidates(open_modal, "ひと呼吸+", allow_base_match=True)
+    assert cands == [(blank_tile, False)]
+    # Exact/art matches stay ahead of blank-text fallback tiles.
+    art_cands = battle_targets.pile_picker_candidates(open_modal, "深呼吸+", allow_base_match=True)
+    assert [t.text for t, _ in art_cands] == ["深呼吸", ""]
+
+    # 1) Positive: tapping the blank tile reveals `ひと呼吸+` in preview -> confirms `移動`.
+    selected_ok = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "手札へ移動", state="secondary"),
+        El("tile", (0.055, 0.085, 0.20, 0.11), "", tile_class="card"),
+        El("text", (0.275, 0.095, 0.40, 0.03), "ひと呼吸+"),
+        El("tile", (0.1111, 0.5312, 0.1648, 0.0938), "深呼吸", tile_class="card", ref={"kind": "card", "id": 73}),
+        blank_tile,
+        El("button", (0.3222, 0.875, 0.3556, 0.0625), "移動", state="primary"),
+    ], 101.0, size=(540, 960))
+    closed = View([El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 102.0, size=(540, 960))
+    scenes_ok = iter([selected_ok, closed])
+    taps_ok: list[str] = []
+
+    async def fake_scene_ok(want, what, timeout):
+        v = next(scenes_ok)
+        assert want(v), f"predicate failed for {what}"
+        return v
+
+    async def fake_tap_ok(el, *args):
+        taps_ok.append(el.text)
+
+    r_ok = SimpleNamespace(_scene=fake_scene_ok, tap=fake_tap_ok)
+    asyncio.run(road._pick_pile_drink_card(
+        r_ok, "初星黒酢", ("ひと呼吸+", (0, 0, 0, 0)),
+        after_ts=0.0, initial_modal=open_modal, allow_base_match=True,
+    ))
+    assert taps_ok == ["", "移動"]
+
+    # 2) Negative (fail-closed): blank tile previews a different card (`祝福+`) -> never confirms `移動`.
+    selected_wrong = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "手札へ移動", state="secondary"),
+        El("text", (0.275, 0.095, 0.40, 0.03), "祝福+"),
+        El("tile", (0.1111, 0.5312, 0.1648, 0.0938), "深呼吸", tile_class="card", ref={"kind": "card", "id": 73}),
+        blank_tile,
+        El("button", (0.3222, 0.875, 0.3556, 0.0625), "移動", state="primary"),
+    ], 101.0, size=(540, 960))
+    taps_wrong: list[str] = []
+
+    async def fake_scene_wrong(want, what, timeout):
+        return selected_wrong
+
+    async def fake_tap_wrong(el, *args):
+        taps_wrong.append(el.text)
+
+    r_wrong = SimpleNamespace(_scene=fake_scene_wrong, tap=fake_tap_wrong)
+    with pytest.raises(Failed, match="not found or unverified in pile picker"):
+        asyncio.run(road._pick_pile_drink_card(
+            r_wrong, "初星黒酢", ("ひと呼吸+", (0, 0, 0, 0)),
+            after_ts=0.0, initial_modal=open_modal, allow_base_match=True,
+        ))
+    assert taps_wrong == [""]
+
+
+def test_resume_campaign_open_lesson_pile_picker_and_tile_verification(tmp_path, monkeypatch):
+    """Wave 70S: `produce_play(resume_campaign=...)` safely resumes an open lesson pile picker,
+    hydrates `r.args['idol']`, and `_maybe_recover_open_pile_picker` tolerates blank tiles +
+    isolated low-confidence icon mismatches while failing closed on confident or small-grid mismatches."""
+    import json
+    from gk.agent import produce, supervised
+    from gk.exam import sim, traces
+
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(supervised, "enabled", lambda: False)
+    lib = road.load_cards()
+    idol = "氷渡香名江【メタモルフォーゼ】"
+    origin_id = "20261229-220628-初-legend-test"
+    run_id = "20261229-234637-初-legend-test"
+
+    deck = [
+        "柔らかな光の中で+", "エキサイト+", "静かな意志",
+        "勢い任せ+", "シュプレヒコール+", "コール＆レスポンス+", "覚醒",
+        "奥義、受け流し！+", "天下無双", "アイドル宣言", "思考の基本+",
+        "落ち着きの基本+", "タイミングの基本", "深呼吸+", "深呼吸+", "深呼吸",
+        "ひと呼吸+", "スポットライト+", "スリリング+", "国民的アイドル+", "天真爛漫", "魅惑の視線+",
+    ]
+    m = road.Mirror(
+        deck, [1.0] * 8, 30, lib,
+        drinks=["厳選初星マキアート", "ブーストエキス", "初星黒酢"],
+        is_lesson=True, clear_score=280, perfect_score=550,
+    )
+    m.sync_hand(["柔らかな光の中で+", "エキサイト+", "静かな意志"])
+
+    # Build a 19-tile modal: 17 matched + 1 blank (`ひと呼吸+`) + 1 low-conf icon mismatch (`ポーズの基本`, 0.591).
+    grid_specs = [
+        ("勢い任せ", 0.76), ("シュプレヒコール", 0.568), ("コール&レスポンス", 0.709), ("覚醒", 0.587),
+        ("奥義、受け流し!", 0.708), ("天下無双", 0.681), ("アイドル宣言", 0.635), ("思考の基本", 0.576),
+        ("落ち着きの基本", 0.618), ("ポーズの基本", 0.591), ("深呼吸", 0.657), ("深呼吸", 0.748),
+        ("深呼吸", 0.782), ("", None), ("スポットライト", 0.555), ("スリリング", 0.618),
+        ("国民的アイドル", 0.59), ("天真爛漫", 0.519), ("魅惑の視線", 0.647),
+    ]
+    tiles = [
+        El(
+            "tile",
+            (0.1111 + (idx % 4) * 0.204, 0.301 + (idx // 4) * 0.115, 0.165, 0.093),
+            label,
+            score=sc,
+            tile_class="card",
+            ref={"kind": "card"} if label else None,
+        )
+        for idx, (label, sc) in enumerate(grid_specs)
+    ]
+    open_modal = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "手札へ移動", state="secondary"),
+        El("text", (0.2315, 0.175, 0.5389, 0.024), "スキルカードが選択されていません"),
+        *tiles,
+        El("button", (0.3222, 0.875, 0.3556, 0.0625), "移動", state="dim"),
+    ], 1798588199.0, size=(540, 960))
+
+    trace_name = "test-meta-produce-lesson-1798588092.jsonl"
+    road_dir = tmp_path / "road"
+    traces_dir = road_dir / "traces"
+    traces_dir.mkdir(parents=True)
+    trace_path = traces_dir / trace_name
+    traces.snapshot_path(trace_path).write_text(json.dumps({
+        "idol": idol,
+        "stage_key": "produce-lesson",
+        "saved": 1798588089.0,
+        "turns": ["vi"] * 8,
+        "is_lesson": True,
+    }, ensure_ascii=False))
+    state_snap_path = traces.state_snapshot_path(trace_path)
+    state_snap_path.write_text(json.dumps({
+        "version": 1, "t": 1798588092.0, "turn": 1, "turns_left": 8,
+        "last_row_t": None, "state": m.s.to_snapshot(),
+    }, ensure_ascii=False))
+    (road_dir / "current.json").write_text(json.dumps({
+        "idol": idol, "stage": None, "stage_key": "produce-lesson",
+        "trace": trace_name, "t": 1798588092.0,
+    }, ensure_ascii=False))
+
+    monkeypatch.setattr(
+        road.search, "evaluate_choices",
+        lambda s, a, **kw: [((("ひと呼吸+", (0, 0, 0, 0)),), 1600.0, 20, 1600.0)],
+    )
+
+    # 1) `_maybe_recover_open_pile_picker` succeeds on blank tile + 1 low-conf mismatch (17 verified).
+    selected_modal = View([
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "手札へ移動", state="secondary"),
+        El("text", (0.275, 0.095, 0.40, 0.03), "ひと呼吸+"),
+        *tiles,
+        El("button", (0.3222, 0.875, 0.3556, 0.0625), "移動", state="primary"),
+    ], 1798588200.0, size=(540, 960))
+    closed_hud = View([El("button", (0.85, 0.58, 0.12, 0.06), "SKIP", state="secondary")], 1798588201.0, size=(540, 960))
+    scenes = iter([selected_modal, closed_hud])
+    taps: list[str] = []
+
+    async def fake_scene(want, what, timeout):
+        v = next(scenes)
+        assert want(v)
+        return v
+
+    async def fake_tap(el, *args):
+        taps.append(el.text)
+
+    r_rec = SimpleNamespace(
+        args={"idol": idol},
+        lesson_trace_windows=[(1798587997.0, 1798588105.0)],
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=open_modal),
+        _scene=fake_scene,
+        tap=fake_tap,
+        step=AsyncMock(),
+    )
+    battle_spec = {"kind": "lesson", "turn_type": "vi", "turns": 8}
+    assert asyncio.run(road._maybe_recover_open_pile_picker(r_rec, battle_spec, lib, budget=0.5)) is True
+    assert taps == ["", "移動"]
+
+    # 2) Fail-closed: confident mismatch (score=0.72 >= 0.65) or all-blank tiles must raise Failed.
+    state_snap_path.write_text(json.dumps({
+        "version": 1, "t": 1798588092.0, "turn": 1, "turns_left": 8,
+        "last_row_t": None, "state": m.s.to_snapshot(),
+    }, ensure_ascii=False))
+    confident_bad_tiles = [
+        El("tile", t.box, t.text, score=0.72 if t.text == "ポーズの基本" else t.score, tile_class="card", ref=t.ref)
+        for t in tiles
+    ]
+    bad_modal = View([*open_modal.elements[:2], *confident_bad_tiles, open_modal.elements[-1]], 1798588199.0, size=(540, 960))
+    r_bad = SimpleNamespace(
+        args={"idol": idol},
+        lesson_trace_windows=[(1798587997.0, 1798588105.0)],
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=bad_modal),
+        tap=AsyncMock(),
+        step=AsyncMock(),
+    )
+    with pytest.raises(Failed, match="not in snapshot pile"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_bad, battle_spec, lib, budget=0.5))
+    r_bad.tap.assert_not_awaited()
+
+    all_blank_modal = View([
+        open_modal.elements[0], open_modal.elements[1],
+        El("tile", (0.3167, 0.6458, 0.1648, 0.0927), "", tile_class="card"),
+        open_modal.elements[-1],
+    ], 1798588199.0, size=(540, 960))
+    r_blank = SimpleNamespace(
+        args={"idol": idol},
+        lesson_trace_windows=[(1798587997.0, 1798588105.0)],
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), view=all_blank_modal),
+        tap=AsyncMock(),
+        step=AsyncMock(),
+    )
+    with pytest.raises(Failed, match="no verifiable card tiles"):
+        asyncio.run(road._maybe_recover_open_pile_picker(r_blank, battle_spec, lib, budget=0.5))
+    r_blank.tap.assert_not_awaited()
+
+    # 3) `produce_play(resume_campaign=run_id)` without explicit `idol`: resumes open lesson pile picker,
+    #    and rejects a non-lesson campaign checkpoint (fail-closed).
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    saved_lesson = {
+        "run_id": run_id,
+        "campaign_origin": origin_id,
+        "scenario": "初",
+        "difficulty": "legend",
+        "idol": idol,
+        "plan": "センス",
+        "known_plan": "センス",
+        "dry_run": False,
+        "status": "failed",
+        "started_at": 1798587997.0,
+        "updated_at": 1798588105.0,
+        "week": 14,
+        "total_weeks": 18,
+        "midterm_week": 10,
+        "weeks_remaining": 4,
+        "weeks_to_exam": 4,
+        "stamina": 30,
+        "max_stamina": 30,
+        "p_points": 540,
+        "stats": {"vo": 1251, "da": 490, "vi": 1131},
+        "deck": deck,
+        "items": [],
+        "drinks": ["厳選初星マキアート", "ブーストエキス", "初星黒酢"],
+        "last_battle_spec": {"kind": "lesson", "week": 14, "sp": True, "turn_type": "vi", "turns": 8, "lesson_limit_up": 90},
+        "history": [
+            {
+                "ts": 1798588025.0, "step": 1, "screen": "week_schedule", "week": 14, "dry_run": False,
+                "recommendation": {"kind": "lesson", "stat": "vi", "action": {"kind": "lesson", "stat": "vi", "sp": True, "label": "Vi.レッスン"}},
+                "planned_tap": {"label": "Vi.レッスン", "point": [0.72, 0.84]},
+            },
+            {
+                "ts": 1798588027.0, "step": 2, "screen": "week_schedule", "week": 14, "dry_run": False,
+                "recommendation": {"kind": "confirm_selected"},
+                "planned_tap": {"label": "Vi.レッスン", "point": [0.72, 0.83]},
+            },
+            {
+                "ts": 1798588044.0, "step": 3, "screen": "lesson_or_exam", "week": 14, "dry_run": False,
+                "recommendation": {"action": "handoff_battle"},
+                "planned_tap": None,
+            },
+        ],
+    }
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved_lesson, ensure_ascii=False))
+    from test_produce import FakeProduceRun
+
+    r_camp = FakeProduceRun(
+        [open_modal],
+        args={"dry_run": "1", "scenario": "初", "difficulty": "legend", "resume_campaign": run_id, "max_steps": "1"},
+        data_dir=tmp_path,
+    )
+    assert asyncio.run(produce.produce_play(r_camp)) == "dry_run: matching campaign checkpoint"
+
+    # Non-lesson checkpoint (stopped on week_schedule, never entered battle) must fail closed.
+    saved_non_lesson = {**saved_lesson, "status": "stopped", "last_battle_spec": None, "history": saved_lesson["history"][:1]}
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved_non_lesson, ensure_ascii=False))
+    r_camp_bad = FakeProduceRun(
+        [open_modal],
+        args={"dry_run": "1", "scenario": "初", "difficulty": "legend", "resume_campaign": run_id, "max_steps": "1"},
+        data_dir=tmp_path,
+    )
+    assert asyncio.run(produce.produce_play(r_camp_bad)) == "stopped safely: expected an in-Produce map or reward"

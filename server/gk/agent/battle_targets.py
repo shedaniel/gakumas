@@ -527,6 +527,7 @@ def pile_picker_candidates(
     known = _known_card_keys()
     exact_hits: list[tuple[El, bool]] = []
     art_hits: list[tuple[El, bool]] = []
+    blank_hits: list[tuple[El, bool]] = []
     for tile in tiles:
         if _ref_mods_mismatch(tile, target_mods):
             continue
@@ -538,12 +539,16 @@ def pile_picker_candidates(
                 art_hits.append((tile, False))
             continue
         tile_canon = resolve.card_key(tile.text) if tile.text else ""
-        if not tile_canon or tile_canon.removesuffix("+") != target_base:
+        if not tile_canon:
+            if not tile.text:
+                blank_hits.append((tile, False))
+            continue
+        if tile_canon.removesuffix("+") != target_base:
             continue
         if tile_canon.endswith("+") and not want_plus and not allow_base_match:
             continue
         art_hits.append((tile, False))
-    return exact_hits + art_hits
+    return exact_hits + art_hits + blank_hits
 
 
 def pile_picker_selection_matches(

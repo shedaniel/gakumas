@@ -7961,15 +7961,30 @@ async def _maybe_recover_open_pile_picker(
     a = sim.drink_action(slot)
     pile_bases = {resolve.card_key(s.cards[i].name).removesuffix("+") for i in (*s.deck, *s.discard)}
     verified_tiles = 0
+    low_conf_mismatches: list[str] = []
     for t in tiles:
-        if t.text and is_effect_line_name(t.text):
+        if not t.text:
             continue
-        tk = resolve.card_key(t.text) if t.text else ""
+        if is_effect_line_name(t.text):
+            continue
+        tk = resolve.card_key(t.text)
         if not tk or tk.removesuffix("+") not in pile_bases:
+            if t.score is not None and t.score < 0.65:
+                low_conf_mismatches.append(t.text)
+                continue
             raise Failed(f"{mode_label} pile picker: visible tile {t.text!r} not in snapshot pile")
         verified_tiles += 1
     if verified_tiles == 0:
         raise Failed(f"{mode_label} pile picker: no verifiable card tiles in snapshot pile")
+    if low_conf_mismatches and (verified_tiles < 8 or len(low_conf_mismatches) > max(1, verified_tiles // 8)):
+        raise Failed(
+            f"{mode_label} pile picker: visible tile {low_conf_mismatches[0]!r} not in snapshot pile"
+        )
+    if low_conf_mismatches:
+        log.warning(
+            "%s pile picker: ignoring %d low-confidence icon mismatch(es) %r (%d verified tiles in pile)",
+            mode_label, len(low_conf_mismatches), low_conf_mismatches, verified_tiles,
+        )
     if dry_run:
         return True
     m_snap = Mirror.__new__(Mirror)
