@@ -13376,6 +13376,172 @@ def test_lesson_drink_reveal_pitem_popup_split_effect_line(tmp_path: Path):
     assert abs(tx - 0.5046) < 0.01 and abs(ty - 0.6818) < 0.01
 
 
+def test_wave72l_lesson_drink_reveal_duplicate_title_replay(tmp_path: Path):
+    """Post-lesson P-drink reveal (`初星水`) whose dimmed reward thumbnail also OCRs `初星水`
+    below `パラメータ+10` resolves uniquely to the upper banner title and resumes cleanly.
+
+    Uses the exact live OCR boxes from `20261230-134845-初-legend-花海咲季_Agitato_` (`/tmp/speedrun_paused9_scene.json`).
+    """
+    base_elements = [
+        _el("text", "パラメータ+10", 0.1167, 0.7135, 0.2389, 0.025),
+        _el("text", "初星水", 0.4204, 0.6594, 0.1704, 0.0396),
+        _el("text", "Vi.レッスン", 0.0778, 0.0281, 0.1481, 0.0208),
+        _el("text", "審查基準", 0.7833, 0.0271, 0.1204, 0.0208),
+        _el("text", "41/43", 0.4648, 0.0417, 0.1352, 0.026),
+        _el("text", "125", 0.5111, 0.0719, 0.0981, 0.0312),
+        _el("text", "950", 0.7481, 0.0667, 0.063, 0.0187),
+        _el("text", "獲得Pポ", 0.1037, 0.5823, 0.1463, 0.0281),
+        _el("text", "80", 0.8019, 0.5813, 0.0815, 0.0323),
+        _el("text", "初星水", 0.1556, 0.7458, 0.0907, 0.0323),
+    ]
+    v_with_icon = _view(
+        produce.El("icon", (0.4278, 0.4938, 0.137, 0.0833), "初星水"),
+        *base_elements,
+        ts=1798638878.3665395,
+    )
+    v_text_only = _view(*base_elements, ts=1798638878.3665395)
+
+    def _prior_state(run_id: str) -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id=run_id,
+            campaign_origin=run_id,
+            idol="花海咲季【Agitato】",
+            plan="ロジック",
+            dry_run=False,
+            week=14,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=38,
+            max_stamina=43,
+            p_points=45,
+            stats={"vo": 651, "da": 826, "vi": 1390},
+            drinks=["厳選初星ブレンド"],
+            history=[
+                {
+                    "ts": 1798638841.998, "step": 33, "week": 14, "screen": "popup_reward", "dry_run": False,
+                    "recommendation": {"action": "dismiss_popup", "cues": ["stat_gain"]},
+                    "planned_tap": {"label": "Da.が90上昇した!", "point": [0.53055, 0.81195]},
+                },
+                {
+                    "ts": 1798638844.755, "step": 35, "week": 14, "screen": "popup_reward", "dry_run": False,
+                    "recommendation": {"action": "dismiss_popup", "cues": ["獲得Pポイント"]},
+                    "planned_tap": {"label": "獲得Pポイント", "point": [0.23155, 0.5974]},
+                },
+                {
+                    "ts": 1798638847.151, "step": 37, "week": 14, "screen": "popup_reward", "dry_run": False,
+                    "recommendation": {"action": "dismiss_popup", "cues": ["drink_popup"]},
+                    "planned_tap": None,
+                },
+            ],
+        )
+
+    guard = ProduceGuard()
+
+    for label_case, view in (("with_icon", v_with_icon), ("text_only", v_text_only)):
+        rep = produce.scout_scene(view, _prior_state(f"t-w14-{label_case}"), guard=guard)
+        assert rep["screen"] == "popup_reward", label_case
+        assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "初星水"}, label_case
+        tap = rep["planned_tap"]
+        assert tap is not None, label_case
+        assert tap["label"] == "初星水", label_case
+        assert abs(tap["point"][0] - 0.5056) < 0.005, (label_case, tap)
+        assert abs(tap["point"][1] - 0.6792) < 0.005, (label_case, tap)
+        assert guard.check_tap(view, tap["label"], tap["reason"])["decision"] == "allow"
+
+    # `_scout_live_scene` also resolves the exact anchored banner tap.
+    st_live = _prior_state("t-w14-live")
+    r_live = FakeProduceRun([v_with_icon], data_dir=tmp_path)
+    rep_live = asyncio.run(produce._scout_live_scene(r_live, v_with_icon, st_live, 0, guard))
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "初星水"
+    assert abs(rep_live["planned_tap"]["point"][1] - 0.6792) < 0.005
+
+    # `produce_play(resume_campaign=...)` resuming directly on `v_with_icon` dismisses cleanly.
+    d = tmp_path / "resume_w14_drink"
+    parent = _prior_state("20261230-134845-lesson-drink")
+    produce.save_run(d, parent)
+    r_resume = FakeProduceRun(
+        [v_with_icon],
+        args={"dry_run": "0", "idol": parent.idol, "resume_campaign": parent.run_id, "max_steps": "1"},
+        data_dir=d,
+    )
+    out = asyncio.run(produce.produce_play(r_resume))
+    assert not out.startswith("stopped safely:"), out
+    assert len(r_resume.taps) == 1
+    tap_label, _why, (tx, ty) = r_resume.taps[0]
+    assert tap_label == "初星水"
+    assert abs(tx - 0.5056) < 0.005 and abs(ty - 0.6792) < 0.005
+
+
+def test_wave72l_lesson_drink_reveal_duplicate_title_fail_closed():
+    """`_lesson_drink_receipt` fails closed on multi-drink views, ambiguous dual above-effect titles,
+    mismatched effects, or picker controls."""
+    st = produce.ProduceState(
+        run_id="t-w14-neg",
+        campaign_origin="t-w14-neg",
+        idol="花海咲季【Agitato】",
+        plan="ロジック",
+        dry_run=False,
+        week=14,
+        total_weeks=18,
+        midterm_week=10,
+        history=[
+            {
+                "ts": 100.0, "step": 1, "week": 14, "screen": "popup_reward", "dry_run": False,
+                "recommendation": {"action": "dismiss_popup", "cues": ["獲得Pポイント"]},
+                "planned_tap": {"label": "獲得Pポイント", "point": [0.23, 0.59]},
+            },
+        ],
+    )
+    hud = [
+        _el("text", "Vi.レッスン", 0.0778, 0.0281, 0.1481, 0.0208),
+        _el("text", "獲得Pポ", 0.1037, 0.5823, 0.1463, 0.0281),
+        _el("text", "80", 0.8019, 0.5813, 0.0815, 0.0323),
+    ]
+
+    # 1. Two distinct canonical drinks visible -> fail closed.
+    v_two_drinks = _view(
+        *hud,
+        _el("text", "初星水", 0.4204, 0.6594, 0.1704, 0.0396),
+        _el("text", "パラメータ+10", 0.1167, 0.7135, 0.2389, 0.025),
+        _el("text", "厳選初星ブレンド", 0.1556, 0.7458, 0.20, 0.0323),
+        ts=200.0,
+    )
+    assert produce._lesson_drink_receipt(v_two_drinks, st) is None
+
+    # 2. Two identical drink titles BOTH above the effect line -> ambiguous anchor -> fail closed.
+    v_dual_above = _view(
+        *hud,
+        _el("text", "初星水", 0.4204, 0.6100, 0.1704, 0.0396),
+        _el("text", "初星水", 0.4204, 0.6594, 0.1704, 0.0396),
+        _el("text", "パラメータ+10", 0.1167, 0.7135, 0.2389, 0.025),
+        ts=200.0,
+    )
+    assert produce._lesson_drink_receipt(v_dual_above, st) is None
+
+    # 3. Mismatched effect text -> fail closed.
+    v_wrong_effect = _view(
+        *hud,
+        _el("text", "初星水", 0.4204, 0.6594, 0.1704, 0.0396),
+        _el("text", "パラメータ+999", 0.1167, 0.7135, 0.2389, 0.025),
+        _el("text", "初星水", 0.1556, 0.7458, 0.0907, 0.0323),
+        ts=200.0,
+    )
+    assert produce._lesson_drink_receipt(v_wrong_effect, st) is None
+
+    # 4. Picker control (`受け取る`) present -> fail closed.
+    v_picker_ctrl = _view(
+        *hud,
+        _el("text", "初星水", 0.4204, 0.6594, 0.1704, 0.0396),
+        _el("text", "パラメータ+10", 0.1167, 0.7135, 0.2389, 0.025),
+        _el("text", "初星水", 0.1556, 0.7458, 0.0907, 0.0323),
+        _el("button", "受け取る", 0.35, 0.85, 0.30, 0.05, state="secondary"),
+        ts=200.0,
+    )
+    assert produce._lesson_drink_receipt(v_picker_ctrl, st) is None
+
+
 def test_card_pick_drink_reveal_overlay_w12_step11(tmp_path: Path):
     """Foreground P-drink reveal (`初星ホエイプロテイン`) over a dimmed `card_pick` resolves cleanly
     (including dropped-katakana `スルカド使用数追加+1`) and resumes without `unverified receipt`.

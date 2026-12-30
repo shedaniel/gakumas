@@ -9838,12 +9838,18 @@ def _lesson_drink_receipt(v: View, state: ProduceState) -> tuple[El, str] | None
     from gk.agent import supply
 
     items = list(supply.drink_titles(v.all("text"), v.all("text")))
-    if len(items) != 1:
+    names = {name for _, name in items}
+    if len(names) != 1:
         return None
-    title, name = items[0]
+    name = next(iter(names))
     effect = rulelang.drink_db()[name].get("source_text", [])
-    if not supply.drink_effects(v.all("text"), title, effect[:1]):
+    matched_titles = [
+        el for el, _ in items
+        if supply.drink_effects(v.all("text"), el, effect[:1])
+    ]
+    if len(matched_titles) != 1:
         return None
+    title = matched_titles[0]
     prior = _last_reward_input(state)
     rec = (prior.get("recommendation") or {}) if prior else {}
     label_ok = bool(prior and (
@@ -11619,7 +11625,10 @@ def scout_scene(
             return consult_res
         if info.kind in ("event_choice", "unknown") and (reveal_res := _confirmed_card_reveal_result(v, st, result)):
             return reveal_res
-        if info.kind == "popup_reward" and "pitem_popup" in info.cues and not info.acquired_item:
+        if (
+            info.kind == "popup_reward"
+            and ("drink_popup" in info.cues or ("pitem_popup" in info.cues and not info.acquired_item))
+        ):
             if receipt := _lesson_drink_receipt(v, st):
                 title, name = receipt
                 result.update(
