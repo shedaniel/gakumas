@@ -3760,20 +3760,35 @@ _HUD_STAT_INLINE_PREFIXES: tuple[tuple[str, ...], ...] = (
 )
 
 
+_HUD_STAT_PCT_LOOSE_RE = re.compile(r"^[^\d\s]{0,2}\d{1,2}(?:\.\d)?[%％]$")
+_HUD_MERGED_STATS_COMPACT_RE = re.compile(r"^\d{6,8}$")
+_HUD_MERGED_STATS_SPACED_RE = re.compile(r"^(\d{2,4})\s+(\d{2,4})$")
+
+
 def _hud_stat_axis_anchors(v: View) -> list[tuple[float, float] | None]:
     """Derive `[vo, da, vi]` (cx, cy) column anchors from detected `%`, `/cap`, or label elements."""
     from gk.agent import ocr_norm
 
     # 1. Three evenly-spaced growth-rate `%` anchors on a common horizontal band.
+    # Allow at most one degraded integer `%` (e.g. `11.4%` -> `4%` on dark background)
+    # when the other two parse cleanly via `parse_pct_with_icon`.
     pct_els = sorted(
         (
             e for e in v.elements
             if e.kind in ("text", "button", "icon")
-            and ocr_norm.parse_pct_with_icon(e.text) is not None
+            and (
+                ocr_norm.parse_pct_with_icon(e.text) is not None
+                or _HUD_STAT_PCT_LOOSE_RE.fullmatch(
+                    re.sub(r"\s+", "", unicodedata.normalize("NFKC", e.text or ""))
+                )
+            )
         ),
         key=lambda e: e.centre[0],
     )
-    if len(pct_els) == 3:
+    if (
+        len(pct_els) == 3
+        and sum(1 for e in pct_els if ocr_norm.parse_pct_with_icon(e.text) is not None) >= 2
+    ):
         xs = [e.centre[0] for e in pct_els]
         ys = [e.centre[1] for e in pct_els]
         g01, g12 = xs[1] - xs[0], xs[2] - xs[1]
@@ -3822,10 +3837,90 @@ def _hud_stat_axis_anchors(v: View) -> list[tuple[float, float] | None]:
     return anchors
 
 
+def _split_merged_stat_pair(text: str, cap: int) -> tuple[str, str] | None:
+    """Split a merged 2-column stat string (e.g. `'11631613'` or `'1163 1613'`) iff unique & in-range."""
+    txt = unicodedata.normalize("NFKC", text or "").replace(",", "").strip()
+    if not txt or any(ch in txt for ch in ("/", "%", "％", ":", "+")):
+        return None
+    if m := _HUD_MERGED_STATS_SPACED_RE.fullmatch(txt):
+        left_s, right_s = m.group(1), m.group(2)
+        if (
+            not left_s.startswith("0")
+            and not right_s.startswith("0")
+            and 1 <= int(left_s) <= cap
+            and 1 <= int(right_s) <= cap
+        ):
+            return (left_s, right_s)
+        return None
+    if not _HUD_MERGED_STATS_COMPACT_RE.fullmatch(txt):
+        return None
+    valid: list[tuple[str, str]] = []
+    n = len(txt)
+    for k in range(2, 5):
+        rem = n - k
+        if not (2 <= rem <= 4):
+            continue
+        left_s, right_s = txt[:k], txt[k:]
+        if left_s.startswith("0") or right_s.startswith("0"):
+            continue
+        if 1 <= int(left_s) <= cap and 1 <= int(right_s) <= cap:
+            valid.append((left_s, right_s))
+    return valid[0] if len(valid) == 1 else None
+
+
+def _split_hud_merged_stats(v: View) -> View:
+    """Split a wide OCR box merging two adjacent Vo/Da/Vi stat values into column-aligned text elements.
+
+    Appends synthetic elements after `v.elements` so original `UiTarget.element_index` values stay exact.
+    Strictly fail-closed: requires all 3 column anchors, a box spanning exactly one adjacent column pair
+    directly above the anchor row, and a unique valid in-range `(left, right)` split.
+    """
+    anchors = _hud_stat_axis_anchors(v)
+    if not all(a is not None for a in anchors):
+        return v
+    xs = [a[0] for a in anchors if a is not None]
+    ys = [a[1] for a in anchors if a is not None]
+    anchor_y = sum(ys) / 3.0
+    col_step = (xs[2] - xs[0]) / 2.0
+    if col_step < 0.10:
+        return v
+    caps: list[int] = []
+    for e in v.elements:
+        compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", e.text or "").replace(",", ""))
+        if (cm := _HUD_STAT_CAP_RE.fullmatch(compact)) and 1000 <= int(cm.group(2)) <= 3500:
+            caps.append(int(cm.group(2)))
+    cap = max(caps) if caps else max(LEGEND_STAT_CAPS.values())
+    extra: list[El] = []
+    for e in v.elements:
+        if e.kind not in ("text", "icon"):
+            continue
+        x, y, w, h = e.box
+        if w < 0.80 * col_step or h <= 0:
+            continue
+        dy = anchor_y - e.centre[1]
+        if not (0 < dy <= max(0.12, 4.0 * h)):
+            continue
+        x1 = x + w
+        tol = 0.25 * col_step
+        covered = [idx for idx, ax in enumerate(xs) if x <= ax + tol and x1 >= ax - tol]
+        if covered not in ([0, 1], [1, 2]):
+            continue
+        pair = _split_merged_stat_pair(e.text, cap)
+        if pair is None:
+            continue
+        i, j = covered[0], covered[1]
+        sub_w = min(w * 0.45, col_step * 0.70)
+        extra.append(El("text", (xs[i] - sub_w / 2.0, y, sub_w, h), pair[0]))
+        extra.append(El("text", (xs[j] - sub_w / 2.0, y, sub_w, h), pair[1]))
+    return View([*v.elements, *extra], v.ts) if extra else v
+
+
 def _element_has_stat_value(e: El, val: int) -> bool:
-    """True when `e.text` contains standalone stat integer `val` (not a `/cap`, `+gain`, or `%`)."""
+    """True when `e.text` contains standalone stat integer `val` (not a `/cap`, `+gain`, `%`, or timer)."""
+    if e.kind == "timer":
+        return False
     txt = unicodedata.normalize("NFKC", e.text or "").replace(",", "")
-    if "%" in txt or "％" in txt:
+    if "%" in txt or "％" in txt or ":" in txt:
         return False
     target = str(val)
     for m in re.finditer(r"(?<![/\uff0f+\uff0b\d])(\d{1,4})(?!\d)", txt):
@@ -3953,7 +4048,7 @@ def parse_week_status(
 ) -> WeekStatus:
     """Parse weekly HUD counters and schedule buttons via Rust `gk-produce::screen::parse_week_status`."""
     v = _as_view(scene)
-    aug = _split_hud_stat_ring_denoms(_split_hud_stamina_pp(v))
+    aug = _split_hud_merged_stats(_split_hud_stat_ring_denoms(_split_hud_stamina_pp(v)))
     raw = _rust.load().parse_week_status(aug, total_weeks=int(total_weeks), midterm_week=int(midterm_week))
     raw_stats = raw.get("stats") or {}
     parsed_stats = _validate_hud_stat_columns(

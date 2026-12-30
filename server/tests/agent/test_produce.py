@@ -27231,3 +27231,169 @@ def test_wave72k_consult_drink_receipt_fail_closed_negatives():
         "elements": _wave72k_consult_drink_receipt_elements(include_effects=False),
     })
     assert produce._consult_purchase_receipt(v_no_effects, verified_state) is None
+
+
+def test_wave72p_split_merged_stat_pair_unit_and_fail_closed() -> None:
+    """Wave 72P: `_split_merged_stat_pair` splits unique in-range pairs and rejects ambiguous/invalid inputs."""
+    assert produce._split_merged_stat_pair("11631613", 3000) == ("1163", "1613")
+    assert produce._split_merged_stat_pair("9631613", 3000) == ("963", "1613")
+    assert produce._split_merged_stat_pair("1163980", 3000) == ("1163", "980")
+    assert produce._split_merged_stat_pair("376980", 3000) == ("376", "980")
+    assert produce._split_merged_stat_pair("1163 1613", 3000) == ("1163", "1613")
+    assert produce._split_merged_stat_pair("12001400", 1500) == ("1200", "1400")
+
+    # Fail-closed negatives: ambiguous, out-of-range, leading zero, wrong length, punctuation.
+    assert produce._split_merged_stat_pair("1201200", 3000) is None  # 120|1200 vs 1201|200
+    assert produce._split_merged_stat_pair("12001600", 1500) is None
+    assert produce._split_merged_stat_pair("35001613", 3000) is None
+    assert produce._split_merged_stat_pair("11633500", 3000) is None
+    assert produce._split_merged_stat_pair("01231613", 3000) is None
+    assert produce._split_merged_stat_pair("11630123", 3000) is None
+    assert produce._split_merged_stat_pair("12345", 3000) is None
+    assert produce._split_merged_stat_pair("123456789", 3000) is None
+    assert produce._split_merged_stat_pair("1163/3000", 3000) is None
+    assert produce._split_merged_stat_pair("11:63", 3000) is None
+    assert produce._split_merged_stat_pair("1163%", 3000) is None
+    assert produce._split_merged_stat_pair("+11631613", 3000) is None
+
+
+def _wave72p_schedule_elements(
+    *,
+    vo_text: str | None = "376",
+    merged_text: str = "11631613",
+    merged_box: list[float] | None = None,
+    vi_text: str | None = None,
+    vo_pct: str = "4%",
+    da_pct: str = "26.5%",
+    vi_pct: str = "36.9%",
+) -> list[dict]:
+    els: list[dict] = [
+        {"kind": "text", "box": [0.0944, 0.0281, 0.1222, 0.0219], "text": "最終まで"},
+        {"kind": "text", "box": [0.0944, 0.0563, 0.1241, 0.0510], "text": "2週"},
+        {"kind": "text", "box": [0.4093, 0.0385, 0.1907, 0.0292], "text": "18/28"},
+        {"kind": "button", "box": [0.3889, 0.0729, 0.2222, 0.0333], "text": "90", "state": "secondary"},
+        {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基準 950", "state": "secondary"},
+        {"kind": "timer", "box": [0.7259, 0.3958, 0.0648, 0.0240], "text": "16:00"},
+        {"kind": "timer", "box": [0.7315, 0.4365, 0.0574, 0.0198], "text": "10:00"},
+        {"kind": "icon", "box": [0.8296, 0.4875, 0.1222, 0.0865], "text": "P手帳"},
+        {"kind": "text", "box": [0.2667, 0.5625, 0.0889, 0.0177], "text": "3000"},
+        {"kind": "text", "box": [0.4389, 0.5563, 0.1204, 0.0302], "text": "13000"},
+        {"kind": "icon", "box": [0.6019, 0.4594, 0.1611, 0.1302], "text": "3000"},
+        {"kind": "text", "box": [0.3019, 0.5885, 0.0519, 0.0146], "text": vo_pct},
+        {"kind": "text", "box": [0.4278, 0.5833, 0.1370, 0.0250], "text": da_pct},
+        {"kind": "text", "box": [0.6259, 0.5844, 0.1333, 0.0219], "text": vi_pct},
+        {"kind": "text", "box": [0.1722, 0.8281, 0.1981, 0.0312], "text": "Vo.レッスン"},
+        {"kind": "text", "box": [0.3981, 0.8302, 0.2019, 0.0281], "text": "Da.レッスン"},
+        {"kind": "icon", "box": [0.6241, 0.7510, 0.1963, 0.1073], "text": "Vi.レッスン"},
+    ]
+    if vo_text is not None:
+        els.append({"kind": "icon", "box": [0.2574, 0.4510, 0.1444, 0.1177], "text": vo_text})
+    if merged_text:
+        els.append({
+            "kind": "text",
+            "box": merged_box or [0.4352, 0.5281, 0.3722, 0.0354],
+            "text": merged_text,
+        })
+    if vi_text is not None:
+        els.append({"kind": "text", "box": [0.6250, 0.5281, 0.1400, 0.0354], "text": vi_text})
+    return els
+
+
+def test_wave72p_parse_week_status_merged_stats_and_fail_closed() -> None:
+    """Wave 72P: split merged Da/Vi and Vo/Da boxes, reject timers as stats, and fail closed on ambiguity."""
+    # 1. Da/Vi merged `"11631613"` with degraded `"4%"` Vo rate and background `timer` `"10:00"`.
+    ws_da_vi = produce.parse_week_status({"ts": 1798645179.0, "size": [540, 960], "elements": _wave72p_schedule_elements()})
+    assert ws_da_vi.week == 16
+    assert ws_da_vi.stats == {"vo": 376, "da": 1163, "vi": 1613}
+    assert len(ws_da_vi.options) == 3
+
+    # 2. Vo/Da merged `"11631200"` with standalone Vi `"1613"`.
+    ws_vo_da = produce.parse_week_status({
+        "ts": 1798645179.0,
+        "size": [540, 960],
+        "elements": _wave72p_schedule_elements(
+            vo_text=None,
+            merged_text="11631200",
+            merged_box=[0.2500, 0.5281, 0.3400, 0.0354],
+            vi_text="1613",
+        ),
+    })
+    assert ws_vo_da.stats == {"vo": 1163, "da": 1200, "vi": 1613}
+
+    # 3. Fail-closed: ambiguous 7-digit merge `"1201200"` must NOT split, and timer `"10:00"` must NOT become `vi=10`.
+    ws_ambig = produce.parse_week_status({
+        "ts": 1798645179.0,
+        "size": [540, 960],
+        "elements": _wave72p_schedule_elements(merged_text="1201200"),
+    })
+    assert ws_ambig.stats == {"vo": 376, "da": None, "vi": None}
+
+    # 4. Fail-closed: box spanning all 3 columns does NOT split into 2.
+    ws_three_col = produce.parse_week_status({
+        "ts": 1798645179.0,
+        "size": [540, 960],
+        "elements": _wave72p_schedule_elements(merged_box=[0.2400, 0.5281, 0.5700, 0.0354]),
+    })
+    assert ws_three_col.stats["da"] is None
+    assert ws_three_col.stats["vi"] is None
+
+    # 5. Fail-closed: fewer than 2 valid `parse_pct_with_icon` rates rejects loose `%` anchors.
+    ws_bad_pct = produce.parse_week_status({
+        "ts": 1798645179.0,
+        "size": [540, 960],
+        "elements": _wave72p_schedule_elements(vo_pct="4%", da_pct="6%", vi_pct="36.9%"),
+    })
+    assert ws_bad_pct.stats["da"] is None
+
+    # 6. Timer / clock elements are never valid stat values.
+    assert not produce._element_has_stat_value(El("timer", (0.73, 0.43, 0.06, 0.02), "10:00"), 10)
+    assert not produce._element_has_stat_value(El("text", (0.73, 0.43, 0.06, 0.02), "16:00"), 16)
+
+
+def test_wave72p_saved_paused14_scene_replay(tmp_path: Path) -> None:
+    """Wave 72P: saved `/tmp/speedrun_paused14_scene.json` parses `vo=376, da=1163, vi=1613` and plans W16."""
+    scene_path = Path("/tmp/speedrun_paused14_scene.json")
+    if not scene_path.exists():
+        pytest.skip("saved paused14 scene not present")
+    payload = json.loads(scene_path.read_text(encoding="utf-8"))["payload"]
+    ws = produce.parse_week_status(payload)
+    assert ws.week == 16
+    assert (ws.stamina, ws.max_stamina, ws.p_points) == (18, 28, 90)
+    assert ws.stats == {"vo": 376, "da": 1163, "vi": 1613}
+
+    run_id = "20261230-145235-初-legend-倉本千奈_Wonder_Scale_"
+    runs_dir = Path("/media/gakumas/data/produce/runs")
+    json_path = runs_dir / f"{run_id}.json"
+    jsonl_path = runs_dir / f"{run_id}.jsonl"
+    if not (json_path.exists() and jsonl_path.exists()):
+        return
+    import shutil
+    from gk.agent import campaign_state
+
+    isolated_runs = tmp_path / "produce" / "runs"
+    isolated_runs.mkdir(parents=True)
+    shutil.copy2(json_path, isolated_runs / json_path.name)
+    shutil.copy2(jsonl_path, isolated_runs / jsonl_path.name)
+
+    st = produce.ProduceState(
+        "wave72p-replay",
+        scenario="初",
+        difficulty="legend",
+        idol="倉本千奈【Wonder Scale】",
+    )
+    st.dry_run = False
+    campaign_state.restore(
+        tmp_path,
+        st,
+        expected_id=run_id,
+    )
+    planned = None
+    for _ in range(5):
+        res = produce.scout_scene(payload, state=st)
+        if res.get("planned_tap") is not None:
+            planned = res["planned_tap"]
+            break
+    assert st.stats == {"vo": 376, "da": 1163, "vi": 1613}
+    assert not st.stats_suspect
+    assert planned is not None
+    assert planned["label"] in {"Vo.レッスン", "Da.レッスン", "Vi.レッスン"}
