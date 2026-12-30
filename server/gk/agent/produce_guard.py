@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
-from gk.agent.scene import El, View
+from gk.agent.scene import El, View, norm
 from gk.exam import _rust
 
 log = logging.getLogger("gk.agent.produce_guard")
@@ -194,6 +196,286 @@ def _report_from_rust(raw: Mapping[str, Any]) -> DangerReport:
     )
 
 
+_PASSIVE_GACHA_RE = re.compile(r"ガ[チシ][ャヤ]")
+_RENTAL_PLV_TOKEN_RE = re.compile(r"PLV\d+", re.IGNORECASE)
+_RENTAL_PAGE_TOKEN_RE = re.compile(r"\d/\d")
+_RENTAL_PRICE_RE = re.compile(
+    r"(?:[¥￥$]\s*[1-9]\d{0,5}|[1-9]\d{0,5}\s*円|\b(?:JPY|USD)\s*[1-9]\d*)",
+    re.IGNORECASE,
+)
+_RENTAL_PICKER_BUTTON_DISQUALIFIERS: tuple[str, ...] = (
+    "ガシャ",
+    "ガチャ",
+    "10回引く",
+    "1回引く",
+    "10連",
+    "引く",
+    "提供割合",
+    "ガシャ詳細",
+    "購入",
+    "ジュエル",
+    "有償",
+    "課金",
+    "決済",
+    "パス購入",
+    "パック購入",
+    "AP回復",
+    "APドリンク",
+    "スタミナ回復",
+    "ショップ",
+    "交換所",
+    "メモリー削除",
+    "メモリー変換",
+    "メモリー売却",
+    "サポート変換",
+    "一括変換",
+    "一括削除",
+    "アカウント削除",
+    "データ削除",
+    "削除",
+    "変換",
+    "売却",
+    "リタイア",
+    "短縮",
+    "おまかせ",
+    "リセット",
+    "消費",
+)
+_RENTAL_PICKER_SCREEN_DISQUALIFIERS: tuple[str, ...] = (
+    "ガシャを引く",
+    "ガチャを引く",
+    "10回引く",
+    "1回引く",
+    "10連",
+    "提供割合",
+    "ガシャ詳細",
+    "プラチナガシャ",
+    "ピックアップガシャ",
+    "ステップアップガシャ",
+    "スカウトガシャ",
+    "購入手続き",
+    "購入確認",
+    "ジュエル",
+    "無償ジュエル",
+    "有償ジュエル",
+    "スタージュエル",
+    "課金",
+    "有償",
+    "決済",
+    "特定商取引法",
+    "特商法",
+    "資金決済法",
+    "DMMポイント",
+    "DMMPOINT",
+    "AP回復",
+    "APドリンク",
+    "APが不足",
+    "AP不足",
+    "スタミナ回復",
+    "プロデュースデータの破棄",
+    "リタイア確認",
+    "リタイアしますか",
+    "メモリー削除",
+    "メモリー変換",
+    "メモリー売却",
+    "アカウント削除",
+    "データ初期化",
+    "ショップ",
+    "交換所",
+    "購入",
+)
+
+
+def _verified_rental_picker_list_bounds(
+    items: list[_SceneTuple],
+) -> tuple[float, float] | None:
+    """Return `(list_top_y, bottom_bar_y)` iff `items` is an unmistakable, non-dialog `rental_picker`
+    with zero gacha/spend/jewel/AP/destructive cues; otherwise return `None` (fail-closed)."""
+    if any(kind == "dialog" for _text, kind, _state, _box in items):
+        return None
+
+    normed = [(norm(text), kind, state, box) for text, kind, state, box in items]
+    if any(
+        kind == "button" and any(bad in nt for bad in _RENTAL_PICKER_BUTTON_DISQUALIFIERS)
+        for nt, kind, _state, _box in normed
+    ):
+        return None
+
+    joined = " ".join(nt for nt, _kind, _state, _box in normed if nt)
+    if any(bad in joined for bad in _RENTAL_PICKER_SCREEN_DISQUALIFIERS):
+        return None
+    if _RENTAL_PRICE_RE.search(joined):
+        return None
+
+    plv_boxes = [
+        box
+        for nt, kind, _state, box in normed
+        if kind == "text" and box is not None and box[2] > 0 and box[3] > 0 and _RENTAL_PLV_TOKEN_RE.search(nt)
+    ]
+    if not plv_boxes:
+        return None
+    min_plv_y = min(b[1] for b in plv_boxes)
+
+    cancel_boxes = [
+        box
+        for nt, kind, _state, box in normed
+        if kind in ("button", "text")
+        and "キャンセル" in nt
+        and box is not None
+        and box[2] > 0
+        and box[3] > 0
+        and box[1] > min_plv_y
+    ]
+    confirm_boxes = [
+        box
+        for nt, kind, _state, box in normed
+        if kind in ("button", "text")
+        and nt in ("決定", "決定する")
+        and box is not None
+        and box[2] > 0
+        and box[3] > 0
+        and box[1] > min_plv_y
+    ]
+    has_formation_detail = "編成詳細" in joined
+    has_bottom_controls = (bool(cancel_boxes) and bool(confirm_boxes)) or (
+        has_formation_detail and (bool(cancel_boxes) or bool(confirm_boxes))
+    )
+    if not has_bottom_controls:
+        return None
+    bottom_bar_y = min(b[1] for b in (*cancel_boxes, *confirm_boxes))
+
+    has_rental_title = any(
+        tok in joined for tok in ("レンタルサポート", "レンタルカード", "フレンド", "リスト更新")
+    )
+    has_plan_fit = any(tok in joined for tok in ("プラン適正", "プ適正", "プン適正"))
+    has_support_preview = "スキルカードサポート" in joined
+    has_follow_btn = any(
+        kind == "button" and ("フォロー" in nt or "フォロ-" in nt)
+        for nt, kind, _state, _box in normed
+    )
+    has_top_stat_bar = all(tok in joined for tok in ("ボーカル", "ダンス", "ビジュアル"))
+    cue_count = sum(
+        (
+            has_rental_title,
+            has_plan_fit,
+            has_support_preview,
+            has_follow_btn,
+            has_top_stat_bar,
+            has_formation_detail,
+        )
+    )
+    if cue_count < 2:
+        return None
+
+    header_bottoms = [
+        box[1] + box[3]
+        for nt, kind, _state, box in normed
+        if box is not None
+        and box[2] > 0
+        and box[3] > 0
+        and (box[1] + box[3]) <= min_plv_y
+        and (
+            "スキルカードサポート" in nt
+            or (kind == "text" and bool(_RENTAL_PAGE_TOKEN_RE.fullmatch(nt)))
+            or (kind == "text" and nt in ("ボーカル", "ダンス", "ビジュアル", "体力"))
+        )
+    ]
+    if not header_bottoms:
+        return None
+    list_top_y = max(header_bottoms)
+    if list_top_y >= bottom_bar_y:
+        return None
+    return (list_top_y, bottom_bar_y)
+
+
+def _sanitize_passive_gacha_text(text: str) -> str:
+    return _PASSIVE_GACHA_RE.sub("", unicodedata.normalize("NFKC", text))
+
+
+def _is_passive_rental_gacha_text(
+    text: str,
+    kind: str,
+    box: tuple[float, float, float, float] | None,
+    list_top_y: float,
+    bottom_bar_y: float,
+) -> bool:
+    return (
+        kind == "text"
+        and box is not None
+        and box[2] > 0
+        and box[3] > 0
+        and box[1] >= list_top_y
+        and (box[1] + box[3]) <= bottom_bar_y
+        and bool(_PASSIVE_GACHA_RE.search(norm(text)))
+    )
+
+
+def sanitize_rental_picker_passive_gacha_items(
+    items: list[_SceneTuple],
+) -> list[_SceneTuple]:
+    """Strip passive `ガチャ`/`ガシャ` tokens from non-button user-authored friend `text`
+    elements inside a verified `rental_picker` friend list before Rust guard checks.
+
+    Strictly fail-closed: returns `items` unchanged if any dialog, gacha/spend/jewel/AP/
+    destructive button or screen cue is present, or if `rental_picker` structural anchors
+    cannot be verified. Never touches `button`/`dialog`/`title`/`icon` elements or non-gacha text.
+    """
+    if not any(
+        kind == "text" and _PASSIVE_GACHA_RE.search(norm(text))
+        for text, kind, _state, _box in items
+    ):
+        return items
+    bounds = _verified_rental_picker_list_bounds(items)
+    if bounds is None:
+        return items
+    list_top_y, bottom_bar_y = bounds
+    return [
+        (
+            _sanitize_passive_gacha_text(text)
+            if _is_passive_rental_gacha_text(text, kind, box, list_top_y, bottom_bar_y)
+            else text,
+            kind,
+            state,
+            box,
+        )
+        for text, kind, state, box in items
+    ]
+
+
+def sanitize_rental_picker_passive_gacha_view(v: View) -> View:
+    """Return a copy of `v` with passive friend `ガチャ`/`ガシャ` text stripped on verified `rental_picker`."""
+    if not any(
+        e.kind == "text" and _PASSIVE_GACHA_RE.search(norm(e.text))
+        for e in v.elements
+    ):
+        return v
+    bounds = _verified_rental_picker_list_bounds(_scene_to_items(v))
+    if bounds is None:
+        return v
+    list_top_y, bottom_bar_y = bounds
+    changed = False
+    new_els: list[El] = []
+    for e in v.elements:
+        if _is_passive_rental_gacha_text(e.text or "", e.kind, _parse_box(e.box), list_top_y, bottom_bar_y):
+            new_els.append(
+                El(
+                    e.kind,
+                    e.box,
+                    _sanitize_passive_gacha_text(e.text or ""),
+                    e.state,
+                    e.badge,
+                    e.tile_class,
+                    e.score,
+                    e.ref,
+                    e.fill,
+                )
+            )
+            changed = True
+        else:
+            new_els.append(e)
+    return View(new_els, v.ts, v.size) if changed else v
+
+
 def _guard_items(scene: Any) -> list[_SceneTuple]:
     """Prepare scene items for Rust guard checks, applying fail-closed passive-label normalizations."""
     items = _scene_to_items(scene)
@@ -203,6 +485,11 @@ def _guard_items(scene: Any) -> list[_SceneTuple]:
     if any("メモリー変" in text for text, _kind, _state, _box in items):
         from gk.agent.memory_finish import sanitize_passive_memory_convert_items
         items = sanitize_passive_memory_convert_items(items)
+    if any(
+        kind == "text" and _PASSIVE_GACHA_RE.search(norm(text))
+        for text, kind, _state, _box in items
+    ):
+        items = sanitize_rental_picker_passive_gacha_items(items)
     return items
 
 

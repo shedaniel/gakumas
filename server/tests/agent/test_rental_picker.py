@@ -2032,3 +2032,184 @@ def test_wave71g_run30_saved_rental_picker_replay():
         assert rep["recommendation"]["action"] == "scroll_rental_picker"
         assert st_fresh.setup_rental_verified is False
         assert guard.check_tap(scenes[step_num], rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_wave71h_rental_picker_passive_gacha_bio_and_name_fail_closed(tmp_path: Path):
+    """Wave 71H: Passive `ガチャ`/`ガシャ` in user-generated friend names or scrolled/OCR-clipped
+    bios (e.g. `PLV /U` + `ガチャ禁ができそうでできない` from Live Run #30 Step 45) must not trigger
+    `[gacha]` scene danger on a verified `rental_picker`, while all real gacha/spend/dialog/button
+    and forbidden-tap cases remain strictly fail-closed."""
+    from gk.agent.produce_guard import GuardBlocked
+
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+
+    # Exact reproduction of Run #30 Step 45: partially scrolled top row where `PLv 70` OCR'd as `PLV /U`.
+    v_scrolled_bio = View(
+        [
+            _el("text", "ボーカル", 0.1963, 0.0198, 0.1315, 0.0271),
+            _el("text", "ダンス", 0.4074, 0.0229, 0.0963, 0.0219),
+            _el("text", "ビジュアル", 0.5778, 0.024, 0.1444, 0.0208),
+            _el("text", "体力", 0.8407, 0.0229, 0.0667, 0.0229),
+            _el("text", "わたしのペースで", 0.0296, 0.1208, 0.2778, 0.0271),
+            _el("button", "スキルカードサポート： ボーカルレッスン/確率小", 0.0204, 0.3198, 0.9593, 0.0458, state="secondary"),
+            _el("text", "1/2", 0.4463, 0.4, 0.1074, 0.0312),
+            _el("text", "PLV /U", 0.5093, 0.4365, 0.113, 0.0208),
+            _el("text", "ガチャ禁ができそうでできない", 0.5111, 0.4562, 0.3981, 0.0208),
+            _el("text", "デルーハ", 0.0556, 0.5563, 0.1648, 0.0292),
+            _el("button", "フォロー", 0.7778, 0.5479, 0.1852, 0.025, state="primary"),
+            _el("text", "サポート重複", 0.1667, 0.5854, 0.187, 0.025),
+            _el("text", "PLv63", 0.5056, 0.5844, 0.1167, 0.025),
+            _el("text", "よろしくお願いします!", 0.5093, 0.6083, 0.3093, 0.0208),
+            _el("text", "鷹プロ", 0.0556, 0.7104, 0.1222, 0.026),
+            _el("text", "PLv 71", 0.5074, 0.7385, 0.1167, 0.025),
+            _el("text", "よろしくお願いします！", 0.5074, 0.7573, 0.3185, 0.0281),
+            _el("text", "プラン適正", 0.7944, 0.7812, 0.1556, 0.025),
+            _el("button", "国 編成詳細", 0.0389, 0.8063, 0.2593, 0.0469, state="secondary"),
+            _el("button", "キャンセル", 0.1278, 0.875, 0.35, 0.0625, state="secondary"),
+            _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        ],
+        45.0,
+    )
+
+    assert not guard.classify(v_scrolled_bio).dangerous
+    info = produce.inspect_produce_screen(v_scrolled_bio, guard=guard)
+    assert info.kind == "setup_wizard"
+    assert info.setup_step == "rental_picker"
+    for safe_label in ("リスト更新", "フレンドリスト", "決定"):
+        assert guard.check_tap(v_scrolled_bio, safe_label, "rental picker action")["decision"] == "allow"
+
+    # Also safe when `ガチャ禁ができそうでできない` is a player name on the left of a friend row.
+    v_gacha_name = View(
+        [
+            _el("text", "ガチャ禁ができそうでできない", e.box[0], e.box[1], e.box[2], e.box[3])
+            if e.text == "鷹プロ"
+            else e
+            for e in v_scrolled_bio.elements
+            if e.text != "ガチャ禁ができそうでできない"
+        ],
+        46.0,
+    )
+    assert not guard.classify(v_gacha_name).dangerous
+    info_name = produce.inspect_produce_screen(v_gacha_name, guard=guard)
+    assert info_name.kind == "setup_wizard"
+    assert info_name.setup_step == "rental_picker"
+
+    # `_plan_rental_picker` must never emit a forbidden user-generated name as `planned_tap["label"]`.
+    st_pick = produce.ProduceState(run_id="t-71h-pick")
+    st_pick.run_data_dir = tmp_path
+    st_pick.setup_rental_target = {"id": "s_card-3-0093", "name": "長旅おつかれさま！"}
+    rep_name = produce.scout_scene(v_gacha_name, state=st_pick, guard=guard)
+    assert rep_name["screen"] == "setup_wizard"
+    assert rep_name["parsed"]["step"] == "rental_picker"
+    assert rep_name["planned_tap"] is not None
+    assert "ガチャ" not in rep_name["planned_tap"]["label"]
+    assert guard.check_tap(v_gacha_name, rep_name["planned_tap"]["label"], rep_name["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Negative fail-closed tests:
+    # 1. Tapping a forbidden label still blocks.
+    with pytest.raises(GuardBlocked) as exc_tap:
+        guard.check_tap(v_scrolled_bio, "ガチャ禁ができそうでできない", "forbidden label")
+    assert exc_tap.value.category == "gacha"
+
+    # 2. Dialog over `rental_picker` still blocks.
+    v_dialog = View([*v_scrolled_bio.elements, _el("dialog", "確認", 0.1, 0.3, 0.8, 0.3)], 47.0)
+    assert guard.classify(v_dialog).dangerous
+
+    # 3. Real gacha / jewel / purchase screen cues on `rental_picker` still block.
+    for cue in ("ガシャを引く", "10連", "提供割合", "有償ジュエル", "購入"):
+        v_bad_cue = View([*v_scrolled_bio.elements, _el("text", cue, 0.5, 0.5, 0.25, 0.03)], 48.0)
+        assert guard.classify(v_bad_cue).dangerous, f"expected danger for cue {cue!r}"
+
+    # 4. `ガチャ` button (not `text`) still blocks.
+    v_gacha_btn = View([*v_scrolled_bio.elements, _el("button", "ガチャ", 0.5, 0.5, 0.2, 0.04, state="primary")], 49.0)
+    assert guard.classify(v_gacha_btn).dangerous
+
+    # 5. `ガチャ` text outside the friend list (in top header above `1/2`) still blocks.
+    v_header_gacha = View([*v_scrolled_bio.elements, _el("text", "ガチャイベント", 0.2, 0.15, 0.3, 0.03)], 50.0)
+    assert guard.classify(v_header_gacha).dangerous
+
+    # 6. Non-gacha danger (`石消費`) in a friend bio still blocks even if `ガチャ` is also present.
+    v_non_gacha_bio = View([*v_scrolled_bio.elements, _el("text", "ガチャ石消費", 0.51, 0.63, 0.3, 0.02)], 51.0)
+    assert guard.classify(v_non_gacha_bio).dangerous
+
+    # 7. Missing upper header anchors (`header_bottoms` empty) fails closed even with other rental cues.
+    v_no_header = View(
+        [
+            e
+            for e in v_scrolled_bio.elements
+            if e.text not in ("ボーカル", "ダンス", "ビジュアル", "体力", "1/2")
+            and "スキルカードサポート" not in e.text
+        ],
+        51.5,
+    )
+    assert guard.classify(v_no_header).dangerous
+
+    # 8. Real gacha screen still blocks.
+    v_real_gacha = View(
+        [
+            _el("text", "プラチナガシャ", 0.2, 0.05, 0.4, 0.04),
+            _el("button", "10回引く", 0.5, 0.8, 0.35, 0.06, state="primary"),
+            _el("text", "提供割合", 0.1, 0.8, 0.2, 0.03),
+        ],
+        52.0,
+    )
+    assert guard.classify(v_real_gacha).dangerous
+
+
+def test_wave71h_run30_paused5_and_step45_replay(tmp_path: Path):
+    """Wave 71H: Replay `/tmp/run30_kotone_paused5_scene.json` (and Run #30 Step 45 evidence when
+    present) and verify fresh `produce-play` starting directly on `rental_picker` cleanly continues
+    searching for `s_card-3-0105` (`私を楽しませろ`) without aborting."""
+    paused5_path = Path("/tmp/run30_kotone_paused5_scene.json")
+    if not paused5_path.is_file():
+        pytest.skip("/tmp/run30_kotone_paused5_scene.json not present on this host")
+
+    raw = json.loads(paused5_path.read_text(encoding="utf-8"))
+    v_paused5 = View.parse(raw["payload"])
+    guard = ProduceGuard()
+    assert not guard.classify(v_paused5).dangerous
+    info5 = produce.inspect_produce_screen(v_paused5, guard=guard)
+    assert info5.kind == "setup_wizard"
+    assert info5.setup_step == "rental_picker"
+    for safe_label in ("リスト更新", "フレンドリスト", "決定"):
+        assert guard.check_tap(v_paused5, safe_label, "paused5 check")["decision"] == "allow"
+
+    # Fresh ProduceState (no resume_campaign) starting directly on `rental_picker` continues cleanly.
+    st_fresh = produce.ProduceState(
+        run_id="t-71h-paused5-fresh",
+        idol="藤田ことね【ガラクタロード】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    st_fresh.run_data_dir = tmp_path
+    st_fresh.setup_rental_target = {"id": "s_card-3-0105", "name": "私を楽しませろ"}
+    rep_fresh = produce.scout_scene(v_paused5, state=st_fresh, guard=guard)
+    assert rep_fresh["screen"] == "setup_wizard"
+    assert rep_fresh["parsed"]["step"] == "rental_picker"
+    assert rep_fresh["recommendation"]["action"] in ("scroll_rental_picker", "refresh_rental_picker", "select_rental_card")
+    assert rep_fresh["planned_tap"] is not None
+    assert guard.check_tap(v_paused5, rep_fresh["planned_tap"]["label"], rep_fresh["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Also replay exact Step 45 evidence frame from Run #30 if present.
+    step45_path = Path(
+        "/media/gakumas/data/produce/evidence/20261230-032423-初-legend-藤田ことね_ガラクタロード_/events.jsonl"
+    )
+    if step45_path.is_file():
+        v_step45 = None
+        with step45_path.open(encoding="utf-8") as fh:
+            for line in fh:
+                if "ガチャ禁ができそうでできない" in line:
+                    ev = json.loads(line)
+                    if ev.get("event") == "scene":
+                        v_step45 = View.parse(ev["scene"])
+                        break
+        assert v_step45 is not None
+        assert not guard.classify(v_step45).dangerous
+        info45 = produce.inspect_produce_screen(v_step45, guard=guard)
+        assert info45.kind == "setup_wizard"
+        assert info45.setup_step == "rental_picker"
+        rep45 = produce.scout_scene(v_step45, state=st_fresh, guard=guard)
+        assert rep45["screen"] == "setup_wizard"
+        assert rep45["recommendation"]["action"] in ("scroll_rental_picker", "refresh_rental_picker", "select_rental_card")
+        assert guard.check_tap(v_step45, rep45["planned_tap"]["label"], rep45["planned_tap"]["reason"])["decision"] == "allow"

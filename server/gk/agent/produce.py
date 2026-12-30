@@ -47,6 +47,7 @@ from gk.agent.produce_guard import (
     card_reroll_allowed,
     classify_danger,
     is_forbidden_tap_label,
+    sanitize_rental_picker_passive_gacha_view,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.stat_filter import StatFilter
@@ -1835,6 +1836,16 @@ def _sync_rental_to_terminal_setup(
         )
 
 
+def _safe_rental_tap_label(row: _RentalRow) -> str:
+    """Return a non-forbidden tap label for a `rental_picker` friend row (never raw forbidden user text)."""
+    raw = (row.tap_el.text or "").strip()
+    if raw and not is_forbidden_tap_label(raw):
+        return raw
+    if row.plv_norm and not is_forbidden_tap_label(row.plv_norm):
+        return row.plv_norm
+    return "フレンドレンタル"
+
+
 def _plan_rental_picker(
     v: View,
     st: ProduceState,
@@ -2126,10 +2137,11 @@ def _plan_rental_picker(
                 if attempts >= RENTAL_PICKER_MAX_MATCH_ATTEMPTS:
                     _record_rental_row_inspected(st, best)
                 st.setup_rental_pending_tap = (_rental_row_identity(best), header_sig, False)
+                tap_label = _safe_rental_tap_label(best)
                 rec_match: dict[str, Any] = {
                     "action": "select_rental_card",
                     "step": step_tag,
-                    "pick": best.tap_el.text,
+                    "pick": tap_label,
                     "target_match": True,
                     "target_rental_id": info.id or None,
                 }
@@ -2140,12 +2152,12 @@ def _plan_rental_picker(
                     rec_match["expected_rental_id"] = primary_info.id or None
                 result["recommendation"] = rec_match
                 result["planned_tap"] = {
-                    "label": best.tap_el.text,
+                    "label": tap_label,
                     "point": list(best.tap_el.centre),
                     "reason": (
-                        f"select matching fallback friend rental ({info.name or info.id} via {best.tap_el.text})"
+                        f"select matching fallback friend rental ({info.name or info.id} via {tap_label})"
                         if is_fallback
-                        else f"select matching target friend rental ({info.name or info.id} via {best.tap_el.text})"
+                        else f"select matching target friend rental ({info.name or info.id} via {tap_label})"
                     ),
                 }
                 return result
@@ -2164,17 +2176,18 @@ def _plan_rental_picker(
                     st.setup_rental_picked = True
                     _record_rental_row_inspected(st, probe)
                     st.setup_rental_pending_tap = (_rental_row_identity(probe), header_sig, True)
+                    tap_label = _safe_rental_tap_label(probe)
                     result["recommendation"] = {
                         "action": "select_rental_card",
                         "step": step_tag,
-                        "pick": probe.tap_el.text,
+                        "pick": tap_label,
                         "inspecting": True,
                         "target_rental_id": info.id or None,
                     }
                     result["planned_tap"] = {
-                        "label": probe.tap_el.text,
+                        "label": tap_label,
                         "point": list(probe.tap_el.centre),
-                        "reason": f"inspect friend rental card ({probe.tap_el.text}) for target {info.name or info.id}",
+                        "reason": f"inspect friend rental card ({tap_label}) for target {info.name or info.id}",
                     }
                     return result
 
@@ -2327,22 +2340,23 @@ def _plan_rental_picker(
         else fallback_pool[0]
     )
     st.setup_rental_picked = True
+    tap_label = _safe_rental_tap_label(best_row)
     rec_pick: dict[str, Any] = {
         "action": "select_rental_card",
         "step": step_tag,
-        "pick": best_row.tap_el.text,
+        "pick": tap_label,
     }
     if target_spec is not None and primary_info is not None:
         rec_pick["fallback"] = True
         rec_pick["expected_rental_id"] = primary_info.id or None
     result["recommendation"] = rec_pick
     result["planned_tap"] = {
-        "label": best_row.tap_el.text,
+        "label": tap_label,
         "point": list(best_row.tap_el.centre),
         "reason": (
-            f"select fallback friend rental card ({best_row.tap_el.text})"
+            f"select fallback friend rental card ({tap_label})"
             if target_spec is not None
-            else f"select eligible friend rental card ({best_row.tap_el.text})"
+            else f"select eligible friend rental card ({tap_label})"
         ),
     }
     return result
@@ -3216,7 +3230,9 @@ def inspect_produce_screen(
     _ = guard  # `gk_produce::inspect_produce_screen` invokes `classify_danger` directly in Rust.
     v = _as_view(scene)
     from gk.agent import slot20
-    v_guard = slot20.sanitize_challenge_badge_view(v)
+    v_guard = sanitize_rental_picker_passive_gacha_view(
+        slot20.sanitize_challenge_badge_view(v)
+    )
     raw = _rust.load().inspect_produce_screen(
         v_guard,
         lib=_rust.library(),
