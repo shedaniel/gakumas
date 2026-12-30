@@ -8,9 +8,12 @@ Never use fuzzy matching (`match_canonical`) for payment totals, balances, or da
 from __future__ import annotations
 
 from collections.abc import Iterable
+import re
 import unicodedata
 
 from gk.exam import _rust
+
+WEEK_SCHEDULE_LESSON_LABEL_RE = re.compile(r"^(VO|DA|VI)[.・。,:･]?レツスン?$")
 
 
 def strip_icon_glyphs(text: str, *, strip_p: bool = True) -> str:

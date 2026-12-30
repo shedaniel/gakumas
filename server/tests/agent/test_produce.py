@@ -27397,3 +27397,224 @@ def test_wave72p_saved_paused14_scene_replay(tmp_path: Path) -> None:
     assert not st.stats_suspect
     assert planned is not None
     assert planned["label"] in {"Vo.レッスン", "Da.レッスン", "Vi.レッスン"}
+
+
+def test_wave72t_transient_cached_key_flicker_debounced_and_sustained_fails_closed():
+    """Wave 72T: a single transient OCR flicker during post-simulation fresh-screen recheck
+    (e.g. hitting replan 0's cached key after replan 1) must be debounced on the next fresh
+    frame, while sustained offer/key/tap mismatches still fail closed."""
+    import asyncio
+    import time
+    from types import SimpleNamespace as NS
+    from unittest.mock import patch
+    from gk.agent import terminal
+    from gk.agent.actions import Failed
+
+    def make_state():
+        return produce.ProduceState(
+            "w72t-week-flicker",
+            terminal_version=1,
+            week=7,
+            stamina=13,
+            max_stamina=27,
+            p_points=510,
+            stats={"vo": 472, "da": 487, "vi": 486},
+            deck=["笑顔の基本"],
+            growth_reading={"growth_pct": {"vo": 23.4, "da": 21.5, "vi": 27.9}},
+        )
+
+    opts_a = [
+        {"kind": "lesson", "stat": "vo", "sp": False},
+        {"kind": "lesson", "stat": "da", "sp": False},
+        {"kind": "lesson", "stat": "vi", "sp": False},
+    ]
+    opts_b = [
+        {"kind": "lesson", "stat": "vo", "sp": False},
+        {"kind": "lesson", "stat": "da", "sp": True},
+        {"kind": "lesson", "stat": "vi", "sp": False},
+    ]
+
+    def fake_terminal(master_dir, rules_dir, request, setup, model):
+        req = json.loads(request)
+        n = len(req["choices"])
+        best = 1 if any(c.get("sp") for c in req["choices"]) else 0
+        return {
+            "best_index": best,
+            "ranked": [
+                {"index": best, "mean_grade": 18500.0, "delta_vs_base": 0.0,
+                 "win_rate_vs_base": 0.5, "paired_se_vs_base": 10.0},
+                *[
+                    {"index": i, "mean_grade": 18000.0 - 10.0 * i, "delta_vs_base": -500.0,
+                     "win_rate_vs_base": 0.2, "paired_se_vs_base": 10.0}
+                    for i in range(n) if i != best
+                ],
+            ],
+        }
+
+    async def step(text, kind="info"):
+        pass
+
+    guard = NS(classify=lambda v: NS(dangerous=False))
+
+    # 1. Replan 0 plans opts_a, fresh check sees opts_b twice -> triggers replan 1 (opts_b).
+    #    Replan 1's fresh check flickers ONCE back to cached opts_a, then settles on opts_b -> passes.
+    seq = iter(["b", "b", "a", "b"])
+    base_ts = time.time()
+    counter = [0]
+
+    async def read_fresh_recover(want, what):
+        counter[0] += 1
+        v = NS(ts=base_ts + counter[0], kind=next(seq))
+        assert want(v)
+        return v
+
+    async def scout_pair(run, view, trial, deals, gd):
+        choices = opts_b if view.kind == "b" else opts_a
+        await asyncio.to_thread(terminal.evaluate, trial, choices, deals)
+        lbl = "Da.レッスン" if view.kind == "b" else "Vo.レッスン"
+        pt = [0.50, 0.84] if view.kind == "b" else [0.27, 0.84]
+        return {"screen": "week_schedule", "planned_tap": {"label": lbl, "point": pt}}
+
+    real_rust = terminal._rust.load()
+
+    class _FakeRust:
+        def __getattr__(self, name):
+            return getattr(real_rust, name)
+
+        def produce_terminal(self, *args, **kwargs):
+            return fake_terminal(*args, **kwargs)
+
+    fake_rust = _FakeRust()
+
+    st = make_state()
+    run_ok = NS(scene=read_fresh_recover, step=step, campaign_estimates={})
+    with patch.object(terminal, "setup_for", return_value={"idol": "test"}), \
+         patch.object(terminal._rust, "resolve_policy_model", return_value=None), \
+         patch.object(terminal._rust, "load", return_value=fake_rust), \
+         patch.object(produce, "_scout_live_scene", scout_pair):
+        out_v, out_rep = asyncio.run(terminal.scout(run_ok, NS(ts=base_ts, kind="a"), st, 8, guard))
+    assert out_v.kind == "b"
+    assert out_rep["planned_tap"]["label"] == "Da.レッスン"
+
+    # 2. Fail-closed: sustained (2 consecutive frames) cached-key mismatch STILL aborts.
+    seq_sustained = iter(["b", "b", "a", "a"])
+    counter_s = [0]
+
+    async def read_fresh_sustained(want, what):
+        counter_s[0] += 1
+        v = NS(ts=base_ts + counter_s[0], kind=next(seq_sustained))
+        assert want(v)
+        return v
+
+    st_fail = make_state()
+    run_fail = NS(scene=read_fresh_sustained, step=step, campaign_estimates={})
+    with patch.object(terminal, "setup_for", return_value={"idol": "test"}), \
+         patch.object(terminal._rust, "resolve_policy_model", return_value=None), \
+         patch.object(terminal._rust, "load", return_value=fake_rust), \
+         patch.object(produce, "_scout_live_scene", scout_pair):
+        with pytest.raises(Failed, match="campaign offer changed during calculation"):
+            asyncio.run(terminal.scout(run_fail, NS(ts=base_ts, kind="a"), st_fail, 8, guard))
+
+    # 3. Fail-closed: sustained planned-tap mismatch with matching keys STILL aborts.
+    counter_t = [0]
+
+    async def read_fresh_tap(want, what):
+        counter_t[0] += 1
+        v = NS(ts=base_ts + counter_t[0], kind="fresh")
+        assert want(v)
+        return v
+
+    async def scout_bad_tap(run, view, trial, deals, gd):
+        await asyncio.to_thread(terminal.evaluate, trial, opts_b, deals)
+        lbl = "Da.レッスン" if view.kind == "pre" else "Vi.レッスン"
+        return {"screen": "week_schedule", "planned_tap": {"label": lbl, "point": [0.50, 0.84]}}
+
+    st_tap = make_state()
+    run_tap = NS(scene=read_fresh_tap, step=step, campaign_estimates={})
+    with patch.object(terminal, "setup_for", return_value={"idol": "test"}), \
+         patch.object(terminal._rust, "resolve_policy_model", return_value=None), \
+         patch.object(terminal._rust, "load", return_value=fake_rust), \
+         patch.object(produce, "_scout_live_scene", scout_bad_tap):
+        with pytest.raises(Failed, match="campaign offer changed during calculation"):
+            asyncio.run(terminal.scout(run_tap, NS(ts=base_ts, kind="pre"), st_tap, 8, guard))
+
+
+def test_wave72t_schedule_sp_view_ocr_label_variants_and_paused19_replay(tmp_path):
+    """Wave 72T: `_schedule_sp_view` matches OCR punctuation/kana variants of lesson labels
+    via shared `ocr_norm.WEEK_SCHEDULE_LESSON_LABEL_RE` and detects the SP badge on
+    `/tmp/speedrun_paused19.{jpg,json}`."""
+    import asyncio
+    import re
+    from types import SimpleNamespace as NS
+    from gk.agent import ocr_norm
+
+    for valid in ("Vo.レッスン", "Da・レッスン", "Da.レツスン", "Vi。レッスン", "Da.レッス"):
+        folded = re.sub(r"\s+", "", ocr_norm.fold_jp_ocr(produce._clean(valid))).upper()
+        assert ocr_norm.WEEK_SCHEDULE_LESSON_LABEL_RE.fullmatch(folded), valid
+    for invalid in ("おでかけ", "休む", "Da.テスト", "SPレッスン", "授業"):
+        folded = re.sub(r"\s+", "", ocr_norm.fold_jp_ocr(produce._clean(invalid))).upper()
+        assert not ocr_norm.WEEK_SCHEDULE_LESSON_LABEL_RE.fullmatch(folded), invalid
+
+    scene_path = Path("/tmp/speedrun_paused19_scene.json")
+    img_path = Path("/tmp/speedrun_paused19.jpg")
+    if not (scene_path.exists() and img_path.exists()):
+        return
+    import cv2
+
+    raw = json.loads(scene_path.read_text(encoding="utf-8"))
+    payload = raw.get("payload", raw)
+    frame = cv2.imread(str(img_path))
+    assert frame is not None
+
+    async def get_frame():
+        return frame
+
+    r = NS(frame=get_frame)
+
+    # Verify both exact `"Da.レッスン"` and OCR-jittered `"Da・レッスン"` / `"Daレッスン"` detect SP badge cleanly.
+    for da_variant in ("Da.レッスン", "Da・レッスン", "Daレッスン"):
+        mut = json.loads(json.dumps(payload))
+        for el in mut["elements"]:
+            if el.get("text") == "Da.レッスン":
+                el["text"] = da_variant
+        v = produce._as_view(mut)
+        enriched = asyncio.run(produce._schedule_sp_view(r, v))
+        ws = produce.parse_week_status(enriched, total_weeks=18, midterm_week=10)
+        da_opts = [o for o in ws.options if o.kind == "lesson" and o.stat == "da"]
+        assert len(da_opts) == 1
+        assert da_opts[0].sp is True, da_variant
+
+    # Saved-frame replay with isolated `campaign_state.restore` + recovered stats.
+    run_id = "20261230-163707-初-legend-篠澤広_光景_"
+    runs_dir = Path("/media/gakumas/data/produce/runs")
+    json_path = runs_dir / f"{run_id}.json"
+    jsonl_path = runs_dir / f"{run_id}.jsonl"
+    if not (json_path.exists() and jsonl_path.exists()):
+        return
+    import shutil
+    from gk.agent import campaign_state, growth
+
+    isolated_runs = tmp_path / "produce" / "runs"
+    isolated_runs.mkdir(parents=True)
+    shutil.copy2(json_path, isolated_runs / json_path.name)
+    shutil.copy2(jsonl_path, isolated_runs / jsonl_path.name)
+
+    st = produce.ProduceState(
+        "wave72t-replay",
+        scenario="初",
+        difficulty="legend",
+        idol="篠澤広【光景】",
+    )
+    st.dry_run = False
+    campaign_state.restore(tmp_path, st, expected_id=run_id)
+    assert st.week == 7
+    assert (st.stamina, st.max_stamina, st.p_points) == (13, 27, 510)
+    assert st.stats == {"vo": 472, "da": 487, "vi": 486}
+
+    v_raw = produce._as_view(payload)
+    v_sp = asyncio.run(produce._schedule_sp_view(r, v_raw))
+    v_rec = growth.apply_map_stats(v_sp, {"vo": 472, "da": 487})
+    ws_rec = produce.parse_week_status(v_rec, total_weeks=st.total_weeks, midterm_week=st.midterm_week)
+    assert ws_rec.stats == {"vo": 472, "da": 487, "vi": 486}
+    assert not growth.incomplete_schedule_hud(v_rec, st, ws_rec)
+    assert any(o.kind == "lesson" and o.stat == "da" and o.sp for o in ws_rec.options)

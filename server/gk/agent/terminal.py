@@ -1797,9 +1797,6 @@ def _trial_state(state):
     return trial
 
 
-_WEEK_SCHEDULE_LESSON_LABEL_RE = re.compile(r"^(VO|DA|VI)[.・。,:･]?レツスン?$")
-
-
 def _norm_tap_label(label: str) -> str:
     """Fold P-coin icon glyph jitter (`削除 ©100` vs `削除 100`), Latin diacritics (`Š`->`S`), and dash variants."""
     return ocr_norm.fold_latin_diacritics(ocr_norm.fold_jp_ocr(ocr_norm.strip_icon_glyphs(label))).upper()
@@ -1810,7 +1807,7 @@ def _week_schedule_label_canonical(label: str) -> str | None:
     norm = re.sub(r"\s+", "", _norm_tap_label(label))
     if not norm:
         return None
-    m = _WEEK_SCHEDULE_LESSON_LABEL_RE.fullmatch(norm)
+    m = ocr_norm.WEEK_SCHEDULE_LESSON_LABEL_RE.fullmatch(norm)
     if m:
         return f"lesson:{m.group(1)}"
     if norm == "ホーカルレツスン":
@@ -1824,6 +1821,21 @@ def _week_schedule_label_canonical(label: str) -> str | None:
     if norm in ("追い込みレツスン", "おいこみレツスン"):
         return "oikomi"
     return None
+
+
+def _same_planned_tap(report: Mapping[str, Any] | None, checked: Mapping[str, Any] | None) -> bool:
+    return bool(
+        checked
+        and checked.get("planned_tap")
+        and report
+        and report.get("planned_tap")
+        and _tap_labels_match(
+            report["planned_tap"]["label"],
+            checked["planned_tap"]["label"],
+            screen=report["screen"],
+        )
+        and all(abs(a - b) <= 0.03 for a, b in zip(checked["planned_tap"]["point"], report["planned_tap"]["point"]))
+    )
 
 
 def _tap_labels_match(before_label: str, after_label: str, *, screen: str | None = None) -> bool:
@@ -1927,6 +1939,7 @@ async def scout(run, view, state, deals, guard):
                     fresh = checked = None
                     input_changed = False
                     input_changed_streak = 0
+                    offer_mismatch_streak = 0
                     for attempt in range(6):
                         fresh = await run.scene(lambda v: v.ts > after, "fresh post-simulation screen")
                         if fresh.ts <= after or guard.classify(fresh).dangerous:
@@ -1939,6 +1952,7 @@ async def scout(run, view, state, deals, guard):
                         except Failed as exc:
                             if str(exc) == "campaign inputs changed during calculation":
                                 input_changed_streak += 1
+                                offer_mismatch_streak = 0
                                 if input_changed_streak < 2 and attempt < 5:
                                     continue
                                 input_changed = True
@@ -1948,7 +1962,18 @@ async def scout(run, view, state, deals, guard):
                         rec_kind = (checked.get("recommendation") or {}).get("kind") or ""
                         if (checked["screen"] == report["screen"] and not checked.get("planned_tap")
                                 and rec_kind.startswith("wait")):
+                            offer_mismatch_streak = 0
                             continue
+                        same_tap = _same_planned_tap(report, checked)
+                        if (
+                            checked
+                            and checked["screen"] == report["screen"]
+                            and checked.get("planned_tap")
+                            and (not _keys_equivalent(before, session["keys"]) or not same_tap)
+                        ):
+                            offer_mismatch_streak += 1
+                            if offer_mismatch_streak < 2 and attempt < 5:
+                                continue
                         break
                     if input_changed:
                         if replan < _INPUT_CHANGE_REPLAN_LIMIT:
@@ -1959,17 +1984,7 @@ async def scout(run, view, state, deals, guard):
                             view = fresh
                             continue
                         raise Failed("campaign inputs changed during calculation")
-                    same_tap = (
-                        checked
-                        and checked.get("planned_tap")
-                        and report.get("planned_tap")
-                        and _tap_labels_match(
-                            report["planned_tap"]["label"],
-                            checked["planned_tap"]["label"],
-                            screen=report["screen"],
-                        )
-                        and all(abs(a - b) <= 0.03 for a, b in zip(checked["planned_tap"]["point"], report["planned_tap"]["point"]))
-                    )
+                    same_tap = _same_planned_tap(report, checked)
                     if not checked or not _keys_equivalent(before, session["keys"]) or checked["screen"] != report["screen"] or not same_tap:
                         if (
                             checked is not None

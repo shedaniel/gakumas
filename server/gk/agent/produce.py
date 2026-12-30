@@ -9555,7 +9555,12 @@ async def _schedule_sp_view(r: Run, v: View) -> View:
 
     if v.dialog or not hasattr(r, "frame") or not _is_week_schedule_view(v):
         return v
-    labels = [e for e in v.elements if re.fullmatch(r"(?:Vo|Da|Vi)\.?レッスン", norm(e.text), re.I)]
+    labels = [
+        e for e in v.elements
+        if ocr_norm.WEEK_SCHEDULE_LESSON_LABEL_RE.fullmatch(
+            re.sub(r"\s+", "", ocr_norm.fold_jp_ocr(norm(e.text))).upper()
+        )
+    ]
     if not labels:
         return v
     try:
