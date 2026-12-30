@@ -1957,7 +1957,8 @@ def test_wave58f_step4_challenge_panel_and_start_produce_with_icon_glyphs(badge_
     rep = produce.scout_scene(View.parse(sc), st, deals=16, guard=guard)
     assert rep["recommendation"]["action"] == "start_produce"
     assert rep["planned_tap"] is not None
-    assert rep["planned_tap"]["label"] == "プロデュース開始"
+    assert rep["planned_tap"]["label"] == "プロデュース開始 100→80"
+    assert produce._anchored_tap(View.parse(sc), rep["planned_tap"]) is True
     assert guard.check_tap(sc, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
 
 
@@ -2079,7 +2080,8 @@ def test_wave58n_step4_transient_missing_challenge_panel_waits_then_starts():
     rep_ok = produce.scout_scene(View.parse(_X11_STEP4_CONFIRM_EQUIPPED_20261227), st, deals=16, guard=guard)
     assert rep_ok["recommendation"]["action"] == "start_produce"
     assert rep_ok["planned_tap"] is not None
-    assert rep_ok["planned_tap"]["label"] == "プロデュース開始"
+    assert rep_ok["planned_tap"]["label"] == "プロデュース開始 100→80"
+    assert produce._anchored_tap(View.parse(_X11_STEP4_CONFIRM_EQUIPPED_20261227), rep_ok["planned_tap"]) is True
     assert st._step4_challenge_panel_waits == 0
     assert guard.check_tap(
         _X11_STEP4_CONFIRM_EQUIPPED_20261227,

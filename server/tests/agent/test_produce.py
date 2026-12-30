@@ -26203,3 +26203,139 @@ def test_result_advance_label_tolerates_tap_to_next_ocr_jitter_and_fails_closed(
     assert rep_eval_term["screen"] == "result"
     assert rep_eval_term["recommendation"]["action"] == "wait_result"
     assert rep_eval_term["planned_tap"] is None
+
+
+def test_wave71j_step4_confirm_anchored_start_button_and_fresh_play(tmp_path: Path):
+    """Wave 71J (Run #30 Step 29): `4.開始確認` button `"プロデュース開始 82→62"` must keep its
+    exact OCR label so `_anchored_tap` passes in `_scout_live_scene` and fresh `produce_play`
+    enters Week 1 instead of stopping with `had no planned tap 4 times`.
+    """
+    # Exact saved Run #30 Step 29 `4.開始確認` payload (`/tmp/run30_kotone_paused8_scene.json`).
+    run30_step4_payload = {
+        "ms": 544,
+        "size": [540, 960],
+        "ts": 1798603289.7036796,
+        "elements": [
+            {"kind": "button", "box": [0.1648, 0.0208, 0.2667, 0.0333], "text": "4.開始確認", "score": 0.998, "state": "dim"},
+            {"kind": "button", "box": [0.4704, 0.349, 0.1704, 0.0573], "text": "④合計 +90", "score": 0.854, "state": "primary"},
+            {"kind": "button", "box": [0.0, 0.6896, 0.4593, 0.0521], "text": "イベントボーナス", "score": 0.992, "state": "secondary"},
+            {"kind": "button", "box": [0.4593, 0.6896, 0.3296, 0.0521], "text": "+45.0%", "score": 0.996, "state": "secondary"},
+            {"kind": "button", "box": [0.7889, 0.6896, 0.2111, 0.0521], "text": "+50.0%", "score": 0.995, "state": "secondary"},
+            {"kind": "icon", "box": [0.7148, 0.7333, 0.1056, 0.0792], "text": "使う", "score": 0.924},
+            {"kind": "icon", "box": [0.8537, 0.7427, 0.087, 0.0698], "text": "使う", "score": 0.943},
+            {"kind": "button", "box": [0.3241, 0.8208, 0.3537, 0.0625], "text": "プロデュース開始 82→62", "score": 1.0, "state": "primary"},
+            {"kind": "button", "box": [0.0333, 0.8292, 0.2556, 0.0437], "text": "育成情報", "score": 0.994, "state": "secondary"},
+            {"kind": "button", "box": [0.7074, 0.8292, 0.2556, 0.0437], "text": "国 編成詳細", "score": 0.998, "state": "secondary"},
+            {"kind": "text", "box": [0.7037, 0.024, 0.263, 0.025], "text": "[ガラクタロード]", "score": 0.992},
+            {"kind": "text", "box": [0.6056, 0.05, 0.363, 0.0458], "text": "藤田ことね", "score": 1.0},
+            {"kind": "text", "box": [0.5667, 0.0969, 0.2648, 0.0312], "text": "ガラクタロード", "score": 0.952},
+            {"kind": "text", "box": [0.5722, 0.2292, 0.0926, 0.0271], "text": "120", "score": 0.997},
+            {"kind": "text", "box": [0.6833, 0.2292, 0.1333, 0.026], "text": "229", "score": 0.99},
+            {"kind": "text", "box": [0.8685, 0.2292, 0.0944, 0.026], "text": "239", "score": 0.998},
+            {"kind": "text", "box": [0.5259, 0.251, 0.1278, 0.024], "text": "公9.4%", "score": 0.902},
+            {"kind": "text", "box": [0.6833, 0.2552, 0.1315, 0.0177], "text": "公28.0%", "score": 0.894},
+            {"kind": "text", "box": [0.8278, 0.2542, 0.1333, 0.0208], "text": "公40.4%", "score": 0.93},
+            {"kind": "text", "box": [0.5463, 0.7281, 0.15, 0.024], "text": "獲得量上昇", "score": 0.989},
+            {"kind": "text", "box": [0.5463, 0.7479, 0.1222, 0.025], "text": "アイテム", "score": 0.963},
+            {"kind": "tile", "box": [0.6648, 0.3542, 0.0815, 0.0469], "detected": 0.954, "class": "item"},
+            {"kind": "tile", "box": [0.7685, 0.3542, 0.0833, 0.0458], "detected": 0.968, "class": "item"},
+            {"kind": "tile", "box": [0.8722, 0.3531, 0.0815, 0.0469], "detected": 0.951, "class": "item"},
+        ],
+    }
+
+    v = View.parse(run30_step4_payload)
+    guard = ProduceGuard()
+    st = produce.ProduceState(run_id="wave71j-scout", difficulty="legend")
+    rep = produce.scout_scene(v, st, deals=16, guard=guard)
+    assert rep["screen"] == "setup_wizard"
+    assert rep["parsed"]["step"] == "step4_confirm"
+    assert rep["parsed"]["ap_before"] == 82
+    assert rep["parsed"]["ap_after"] == 62
+    assert rep["parsed"]["ap_sufficient"] is True
+    assert rep["parsed"]["challenge_empty_slots"] == 0
+    assert rep["recommendation"]["action"] == "start_produce"
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == "プロデュース開始 82→62"
+    assert tap["point"] == pytest.approx([0.3241 + 0.3537 / 2, 0.8208 + 0.0625 / 2], abs=1e-4)
+    assert produce._anchored_tap(v, tap) is True
+    assert guard.check_tap(v, tap["label"], tap["reason"])["decision"] == "allow"
+
+    # Fresh `produce_play` (NO `resume_campaign`) starting directly on `4.開始確認` cleanly taps
+    # `"プロデュース開始 82→62"` and enters Week 1 without hitting `had no planned tap 4 times`.
+    week1_view = _view(
+        _el("text", "1週目", 0.05, 0.02, 0.14, 0.03),
+        _el("text", "残り 17週", 0.05, 0.05, 0.18, 0.03),
+        _el("text", "体力 33/40", 0.72, 0.02, 0.22, 0.03),
+        _el("text", "Vo 120 Da 229 Vi 239", 0.25, 0.08, 0.50, 0.03),
+        _el("button", "ボーカルレッスン", 0.10, 0.65, 0.25, 0.08, state="primary"),
+        _el("button", "ダンスレッスン", 0.38, 0.65, 0.25, 0.08, state="primary"),
+        _el("button", "ビジュアルレッスン", 0.66, 0.65, 0.25, 0.08, state="primary"),
+        ts=1798603295.0,
+    )
+    r = FakeProduceRun(
+        [v, week1_view],
+        args={
+            "dry_run": "0",
+            "difficulty": "legend",
+            "idol": "藤田ことね【ガラクタロード】",
+            "loadout": "keep",
+            "max_steps": "1",
+        },
+        data_dir=tmp_path / "wave71j_fresh_play",
+    )
+    out = asyncio.run(produce.produce_play(r))
+    assert not out.startswith("stopped safely"), out
+    assert len(r.taps) == 1
+    assert r.taps[0][0] == "プロデュース開始 82→62"
+
+
+def test_wave71j_step4_confirm_fail_closed_on_dimmed_or_ap_refill():
+    """Wave 71J negative tests: dimmed/disabled/non-primary `プロデュース開始`, `AP回復`,
+    jewel spend cues, and unrelated `プロデュース開始時から所持` text must never be tapped.
+    """
+    assert produce._is_step4_start_label("プロデュース開始") is True
+    assert produce._is_step4_start_label("プロデュース開始 82→62") is True
+    assert produce._is_step4_start_label("プロデュース開始 100→80") is True
+    assert produce._is_step4_start_label("プロデュース開始時から所持") is False
+    assert produce._is_step4_start_label("プロデュース開始 AP回復") is False
+    assert produce._is_step4_start_label("AP回復") is False
+    assert produce._is_step4_start_label("ジュエルでAP回復") is False
+
+    def _base_step4(*extra: El) -> View:
+        return _view(
+            _el("button", "4.開始確認", 0.1648, 0.0208, 0.2667, 0.0333, state="dim"),
+            _el("button", "④合計 +90", 0.4704, 0.349, 0.1704, 0.0573, state="primary"),
+            _el("text", "獲得量上昇", 0.5463, 0.7281, 0.15, 0.024),
+            _el("text", "アイテム", 0.5463, 0.7479, 0.1222, 0.025),
+            El("tile", (0.6648, 0.3542, 0.0815, 0.0469), "", tile_class="item"),
+            El("tile", (0.7685, 0.3542, 0.0833, 0.0458), "", tile_class="item"),
+            El("tile", (0.8722, 0.3531, 0.0815, 0.0469), "", tile_class="item"),
+            *extra,
+            ts=100.0,
+        )
+
+    guard = ProduceGuard()
+
+    # 1. Dimmed / disabled / secondary `プロデュース開始 82→62` fails closed (even if a separate
+    #    `プロデュース開始` text element exists on screen).
+    for bad_state in ("dim", "disabled", "secondary"):
+        v_bad = _base_step4(
+            _el("button", "プロデュース開始 82→62", 0.3241, 0.8208, 0.3537, 0.0625, state=bad_state),
+            _el("text", "プロデュース開始", 0.34, 0.82, 0.32, 0.03),
+        )
+        rep = produce.scout_scene(v_bad, produce.ProduceState(run_id=f"dim-{bad_state}", difficulty="legend"), guard=guard)
+        assert rep["screen"] == "setup_wizard"
+        assert rep["recommendation"]["action"] == "wait_start"
+        assert rep["planned_tap"] is None
+
+    # 2. `AP回復` / jewel cues on `4.開始確認` must refuse to tap and trigger guard danger.
+    for bad_btn_text in ("AP回復", "プロデュース開始 AP回復", "ジュエルでAP回復"):
+        v_danger = _base_step4(
+            _el("button", bad_btn_text, 0.3241, 0.8208, 0.3537, 0.0625, state="primary"),
+        )
+        rep = produce.scout_scene(v_danger, produce.ProduceState(run_id="danger", difficulty="legend"), guard=guard)
+        assert rep["planned_tap"] is None
+        assert produce._find_step4_start_control(v_danger) is None
+        with pytest.raises(GuardBlocked):
+            guard.check_tap(v_danger, bad_btn_text, "test")

@@ -797,6 +797,37 @@ def _find_setup_next_el(v: View) -> El | None:
     return None
 
 
+def _is_step4_start_label(text: str) -> bool:
+    """Return True iff `text` is strictly `プロデュース開始` with an optional `NN→NN` AP transition."""
+    ct = _clean(text)
+    if not ct.startswith("プロデュース開始"):
+        return False
+    rest = ct[len("プロデュース開始"):]
+    if not rest:
+        return True
+    return _AP_TRANSITION_RE.fullmatch(rest) is not None
+
+
+def _find_step4_start_control(v: View) -> El | None:
+    """Find an enabled `プロデュース開始` control on `4.開始確認` (fail-closed on dimmed/non-primary/AP-refill).
+
+    Prefers an enabled `primary` (or stateless synthetic) `button` matching `プロデュース開始` with
+    optional `NN→NN` AP suffix. If any matching `button` exists on screen, never falls back to a
+    `text` element so a dimmed/disabled button always fails closed.
+    """
+    if v.dialog:
+        return None
+    buttons = [e for e in v.all("button") if _is_step4_start_label(e.text)]
+    if buttons:
+        enabled = [e for e in buttons if e.state in ("primary", "", None)]
+        return enabled[0] if len(enabled) == 1 else None
+    texts = [
+        e for e in v.all("text")
+        if _clean(e.text) == "プロデュース開始" and e.state not in ("dim", "disabled")
+    ]
+    return texts[0] if len(texts) == 1 else None
+
+
 def _is_step3_memory_preset_empty(v: View) -> bool:
     """Return True when a `step3_memory` preset clearly has 0 memories equipped.
 
@@ -14279,8 +14310,8 @@ def scout_scene(
             ):
                 result["recommendation"] = {"action": "wait_start", "reason": "already submitted Produce start"}
                 return result
-            start_el = _find_any(v, ("プロデュース開始",), ("button", "text"))
-            if start_el is None or start_el.state in ("dim", "disabled"):
+            start_el = _find_step4_start_control(v)
+            if start_el is None:
                 result["recommendation"] = {"action": "wait_start", "reason": "await enabled Produce start"}
                 return result
             pt = list(start_el.centre)
@@ -14292,7 +14323,7 @@ def scout_scene(
                 "challenge_equipped": list(st.setup_challenge_equipped),
             }
             result["planned_tap"] = {
-                "label": "プロデュース開始",
+                "label": start_el.text,
                 "point": pt,
                 "reason": "start 定期公演『初』 レジェンド produce (boost items untouched)",
             }
