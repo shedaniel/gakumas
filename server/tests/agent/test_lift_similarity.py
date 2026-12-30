@@ -42,3 +42,177 @@ def test_normalized_noisy_title_requires_independent_matching_label_and_margin(m
     assert not road.recovered_lift_x(frame, view, hand, target, "")
     view.elements[1].text = ""
     assert not road.recovered_lift_x(frame, view, hand, target, "")
+
+
+def test_wave72i_select_card_settle_reread_and_fail_closed(monkeypatch):
+    """Wave 72I: `select_card` re-reads once on a transient `"unknown"` tooltip OCR read
+    (e.g. `+` → `も` mid-fade) and stays strictly fail-closed on wrong cards, upgrade
+    mismatches, and persistent noise."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    panel = (71, 439, 398, 189)
+    names = ["えいえいおー+", "励まし", "距離感の基本"]
+    meant = "えいえいおー+"
+
+    # Never loosen `lift_verdict` for `+` → `も` or `+` vs non-`+`.
+    assert road.lift_verdict("えいえいおーも", meant, names) == "unknown"
+    assert road.lift_verdict("えいえいおー", meant, names) == "unknown"
+    assert road.lift_verdict("励まし", meant, names) == "wrong"
+
+    monkeypatch.setattr(road, "_card_motion", AsyncMock(return_value=(780.0, 500.0)))
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _f: panel)
+
+    def _run_select(reads: list[str]):
+        calls = 0
+
+        async def fake_ocr_regions(_r, _f, _boxes):
+            nonlocal calls
+            text = reads[min(calls, len(reads) - 1)]
+            calls += 1
+            return {"title": [{"text": text, "box": [197, 446, 148, 27]}]}
+
+        monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+        run = SimpleNamespace(frame=AsyncMock(return_value=frame), poke=AsyncMock())
+        verdict, title = asyncio.run(road.select_card(run, 108.5, meant, names))
+        return verdict, title, calls
+
+    # Positive: transient `+` → `も` recovers on settled second read.
+    assert _run_select(["えいえいおーも", "えいえいおー+"]) == ("ok", "えいえいおー+", 2)
+    # Happy path: clean first read does not incur a second OCR call.
+    assert _run_select(["えいえいおー+"]) == ("ok", "えいえいおー+", 1)
+    # Fail-closed: settled unupgraded title still returns `"unknown"` (never `"ok"`).
+    assert _run_select(["えいえいおーも", "えいえいおー"]) == ("unknown", "えいえいおー", 2)
+    # Fail-closed: settled wrong card returns `"wrong"`.
+    assert _run_select(["えいえいおーも", "励まし"]) == ("wrong", "励まし", 2)
+    # Fail-closed: persistent noisy read remains `"unknown"`.
+    assert _run_select(["えいえいおーも", "えいえいおーも"]) == ("unknown", "えいえいおーも", 2)
+
+
+def test_wave72i_checked_selection_and_saved_lift_replay(monkeypatch):
+    """Wave 72I replay: W7 Da Lesson Turn 1/8 (`えいえいおー+` misread as `えいえいおーも`
+    on the initial lift crop while the settled full-frame scene reads `えいえいおー+`)."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from gk.agent import pile_scan
+
+    saved_scene = {
+        "ts": 1798634890.4942615,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.0278, 0.0219, 0.2222, 0.0729], "text": "残りターン数 8", "state": "dim"},
+            {"kind": "button", "box": [0.8704, 0.5813, 0.1037, 0.0583], "text": "SKIP", "state": "secondary"},
+            {"kind": "text", "box": [0.3648, 0.4646, 0.2741, 0.0281], "text": "えいえいおー+", "score": 0.978},
+            {"kind": "text", "box": [0.4574, 0.4938, 0.0852, 0.0177], "text": "Mental", "score": 0.999},
+            {"kind": "text", "box": [0.1074, 0.8396, 0.1463, 0.0208], "text": "えいえいお", "score": 0.976},
+            {"kind": "text", "box": [0.137, 0.8667, 0.1, 0.0187], "text": "SELEC", "score": 0.987},
+            {"kind": "text", "box": [0.4519, 0.8594, 0.0981, 0.0229], "text": "励まし", "score": 1.0},
+            {"kind": "text", "box": [0.7093, 0.8594, 0.1815, 0.024], "text": "距離感の基本", "score": 1.0},
+        ],
+    }
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    panel = (71, 439, 398, 189)
+    meant = "えいえいおー+"
+    slot_x = 108.513
+    hand = [(meant, slot_x), ("励まし", 270.0), ("距離感の基本", 432.0)]
+    deck = [n for n, _ in hand]
+    view = View.parse(saved_scene)
+
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _f: panel)
+    monkeypatch.setattr(battle_targets, "selected_card", lambda _f, _x=None: (107, 726))
+    monkeypatch.setattr(pile_scan, "inventory_button", lambda _f: (418, 900))
+
+    # `_turns_left_matches`: corroborates `None` from full-frame `残りターン数 8`,
+    # but never overrides an explicit conflicting `turns_left`.
+    assert road._turns_left_matches({"turns_left": None}, view, 8) is True
+    assert road._turns_left_matches({"turns_left": None}, view, 7) is False
+    assert road._turns_left_matches({"turns_left": 7}, view, 8) is False
+    assert road._turns_left_matches({"turns_left": 8}, view, None) is False
+
+    # `_checked_selection` recovers even when `fresh["turns_left"]` was `None`.
+    hud = {"turns_left": 8, "hp": 32, "genki": 0, "score": 0, "skip": True, "select": False,
+           "lesson_dial": True, "hand": hand, "frame": frame}
+    run = SimpleNamespace(
+        frame=AsyncMock(return_value=frame),
+        poke=AsyncMock(),
+        step=AsyncMock(),
+        service=SimpleNamespace(reader=lambda _f: saved_scene),
+    )
+    monkeypatch.setattr(road, "select_card", AsyncMock(return_value=("unknown", "えいえいおーも")))
+    monkeypatch.setattr(road, "read_hud", AsyncMock(return_value=dict(hud, turns_left=None, select=True)))
+    assert asyncio.run(road._checked_selection(run, slot_x, meant, deck, deck, [], [], hud, deck)) == (107, "ok", meant)
+
+    # Fail-closed: explicit turn change blocks recovery.
+    monkeypatch.setattr(road, "read_hud", AsyncMock(return_value=dict(hud, turns_left=7, select=True)))
+    assert asyncio.run(road._checked_selection(run, slot_x, meant, deck, deck, [], [], hud, deck)) == (
+        slot_x, "unknown", "えいえいおーも"
+    )
+
+    # Exact tooltip title + aligned HSV marker recovers even when `SELEC` OCR is dropped
+    # and the hand-strip OCR is truncated (`えいえいお`).
+    view_no_select = View.parse({
+        **saved_scene,
+        "elements": [e for e in saved_scene["elements"] if e["text"] != "SELEC"],
+    })
+    assert road.selected_label(frame, view_no_select, 107, meant) is None
+    assert road.recovered_lift_x(frame, view_no_select, hand, meant, "えいえいおーも") == 107
+
+    # Fail-closed negatives on `recovered_lift_x`:
+    # 1) Unupgraded tooltip vs upgraded target (`+` mismatch).
+    view_unupgraded = View.parse({
+        **saved_scene,
+        "elements": [
+            {**e, "text": "えいえいおー"} if e["text"] == "えいえいおー+" else e
+            for e in saved_scene["elements"]
+            if e["text"] != "SELEC"
+        ],
+    })
+    assert road.recovered_lift_x(frame, view_unupgraded, hand, meant, "えいえいおーも") is None
+    # 2) Upgraded tooltip vs unupgraded target (`+` mismatch).
+    assert road.recovered_lift_x(
+        frame, view_no_select, [("えいえいおー", slot_x), ("励まし", 270.0)], "えいえいおー", "えいえいおーも"
+    ) is None
+    # 3) Wrong card tooltip.
+    view_wrong = View.parse({
+        **saved_scene,
+        "elements": [
+            {**e, "text": "励まし"} if e["text"] == "えいえいおー+" else e
+            for e in saved_scene["elements"]
+            if e["text"] != "SELEC"
+        ],
+    })
+    assert road.recovered_lift_x(frame, view_wrong, hand, meant, "えいえいおーも") is None
+    # 4) Misaligned HSV marker (marker on slot 1 while `meant` is on slot 0).
+    monkeypatch.setattr(battle_targets, "selected_card", lambda _f, _x=None: (270, 726))
+    assert road.recovered_lift_x(frame, view_no_select, hand, meant, "えいえいおーも") is None
+
+    # Direct on-disk artifact replay when present on the live box (read-only).
+    trace_json = Path(
+        "/media/gakumas/data/road/traces/花海咲季【Agitato】-produce-lesson-1798634889.lift-1798634890902348639.json"
+    )
+    trace_jpg = trace_json.with_suffix(".jpg")
+    if trace_json.is_file() and trace_jpg.is_file():
+        monkeypatch.undo()
+        live_frame = cv2.imread(str(trace_jpg))
+        live_data = json.loads(trace_json.read_text())
+        live_view = View.parse(live_data["scene"])
+        live_meant = live_data["meant"]
+        live_x = live_data["slot_x"]
+        live_hand = [(live_meant, live_x), ("励まし", 270.0), ("距離感の基本", 432.0)]
+        assert road.recovered_lift_x(live_frame, live_view, live_hand, live_meant, "えいえいおーも") == 107
+        assert road._turns_left_matches({"turns_left": None}, live_view, 8) is True
+        assert road.recovered_lift_x(live_frame, live_view, live_hand, "励まし", "えいえいおーも") is None
+
+    paused_json = Path("/tmp/speedrun_paused6_scene.json")
+    paused_jpg = Path("/tmp/speedrun_paused6.jpg")
+    if paused_json.is_file() and paused_jpg.is_file():
+        paused_frame = cv2.imread(str(paused_jpg))
+        paused_payload = json.loads(paused_json.read_text())["payload"]
+        paused_view = View.parse(paused_payload)
+        assert road.recovered_lift_x(paused_frame, paused_view, hand, meant, "えいえいおーも") == 107
+        assert road.recovered_lift_x(paused_frame, paused_view, hand, "励まし", "えいえいおーも") is None

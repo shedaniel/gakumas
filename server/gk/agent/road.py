@@ -4957,6 +4957,10 @@ def recovered_lift_x(frame, view, hand, meant, title):
     observed = _norm_card_key(titles[0])
     if resolve.rules_canonical("card", ocr_norm.collapse_double_plus(titles[0])) not in (None, key) or observed.endswith("+") != key.endswith("+"):
         return None
+    if _card_titles_match(titles[0], meant):
+        meant_xs = [cx for n, cx in hand if _norm_card_key(n) == key]
+        if len(meant_xs) == 1 and abs(x - meant_xs[0]) < 0.20 * w:
+            return x
     strip = [e for e in view.elements if e.kind in ("text", "button", "icon")
              and abs(e.centre[0]*width-x) < .14*w and e.centre[1]*height > marker[1]
              and _norm_card_key(e.text) == key]
@@ -4966,6 +4970,27 @@ def recovered_lift_x(frame, view, hand, meant, title):
                     for n in options if n != key)):
         return x
     return None
+
+
+_TURN_PILL_RE = re.compile(r"残りターン数\s*(\d+)")
+
+
+def _turns_left_matches(fresh: dict, view: View, expected: int | None) -> bool:
+    """Confirm `fresh` is still on `expected` turns_left, corroborating from `view` only when `fresh` missed it."""
+    if expected is None:
+        return False
+    observed = fresh.get("turns_left")
+    if observed is not None:
+        return observed == expected
+    seen = {
+        int(m.group(1))
+        for e in view.elements
+        if e.kind in ("button", "text")
+        and e.centre[1] < 0.15
+        and e.text
+        and (m := _TURN_PILL_RE.search(norm(e.text))) is not None
+    }
+    return len(seen) == 1 and next(iter(seen)) == expected
 
 
 async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, names):
@@ -5016,7 +5041,7 @@ async def _checked_selection(r, x, meant, catalogue, deck, slots, lifts, hud, na
                 record_verified_slot(slots, x, variant)
                 await r.step(f"verified {variant} instead of {meant}, re-ranking this hand")
                 return x, "replan", variant
-        if fresh.get("turns_left") == hud.get("turns_left") and (slot := recovered_lift_x(
+        if _turns_left_matches(fresh, view, hud.get("turns_left")) and (slot := recovered_lift_x(
                 frame, view, hud["hand"], meant, title)) is not None:
             lifts.append([round(slot), meant, "ok"])
             return slot, "ok", meant
@@ -5113,12 +5138,44 @@ def settled_preview_decision(before: dict, first: dict, second: dict, meant: str
     return "replan" if first["score"] > before["score"] else "refuse"
 
 
+async def _read_lift_tooltip_title(
+    r: Run,
+    frame: np.ndarray,
+    panel: tuple[int, int, int, int],
+    timeout: float,
+) -> str | None:
+    """Read the title line from a detected lifted-card tooltip within `timeout` seconds."""
+    from gk.agent import trained_hand
+
+    if timeout <= 0:
+        return None
+    left, top, width, _ = panel
+    title_box = (
+        left + round(width * .03),
+        top + round(width * .01),
+        round(width * .86),
+        round(width * .10),
+    )
+    task = asyncio.create_task(ocr_regions(r, frame, {"title": title_box}))
+    done, _ = await asyncio.wait({task}, timeout=timeout)
+    if task in done and task.exception() is None:  # the title line only, not 「Mental」 under it
+        return "".join(
+            e["text"] for e in task.result()["title"]
+            if e["box"][1] + e["box"][3] / 2 < top + .08 * width
+            and not trained_hand.is_title_cost_badge(e["text"], e["box"][0] + e["box"][2] / 2, left, width)
+        )
+    if task not in done:
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    return None
+
+
 async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[str, str | None]:
     """Tap the card at x once: it lifts and opens its detail box. Read the box's title as soon as the box shows
-    (a crop of the frame, one OCR call) and return (lift_verdict, the title read). Returns no sooner than
-    TAP_GAP after the tap, the old wait between the two taps, so the playing tap comes no earlier than it did;
-    a read still running at LIFT_WAIT is left to finish unused ("unknown")."""
-    from gk.agent import trained_hand
+    (a crop of the frame, one OCR call) and return (lift_verdict, the title read). On a transient `"unknown"`
+    read, wait briefly for the tooltip pop-in/fade to settle and re-read once under the same fail-closed
+    `lift_verdict`. Returns no sooner than TAP_GAP after the tap, the old wait between the two taps, so the
+    playing tap comes no earlier than it did; a read still running at LIFT_WAIT is left to finish unused
+    ("unknown")."""
     from gk.agent.actions import Failed
 
     try:
@@ -5146,30 +5203,28 @@ async def select_card(r: Run, x: float, meant: str, names: list[str]) -> tuple[s
             raise
     await r.poke(x, y)
     t0 = time.monotonic()
-    task, top = None, 0
+    title = None
+    panel = None
     while time.monotonic() - t0 < LIFT_WAIT:
         f = await r.frame()
         if (panel := battle_targets.tooltip(f)) is not None:
-            left, top, width, _ = panel
-            title_box = (left + round(width * .03), top + round(width * .01),
-                         round(width * .86), round(width * .10))
-            task = asyncio.create_task(ocr_regions(r, f, {"title": title_box}))
+            title = await _read_lift_tooltip_title(r, f, panel, max(0.0, LIFT_WAIT - (time.monotonic() - t0)))
             break
         await asyncio.sleep(0.05)
-    title = None
-    if task is not None:
-        done, _ = await asyncio.wait({task}, timeout=max(0.0, LIFT_WAIT - (time.monotonic() - t0)))
-        if task in done and task.exception() is None:  # the title line only, not 「Mental」 under it
-            title = "".join(
-                e["text"] for e in task.result()["title"]
-                if e["box"][1] + e["box"][3] / 2 < top + .08 * width
-                and not trained_hand.is_title_cost_badge(e["text"], e["box"][0] + e["box"][2] / 2, left, width)
-            )
-        elif task not in done:
-            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    verdict = lift_verdict(title, meant, names)
+    if panel is not None and verdict == "unknown" and (remaining := LIFT_WAIT - (time.monotonic() - t0)) > 0.05:
+        await nap(r, min(0.15, remaining * 0.4))
+        f2 = await r.frame()
+        if (panel2 := battle_targets.tooltip(f2)) is not None:
+            title2 = await _read_lift_tooltip_title(r, f2, panel2, max(0.0, LIFT_WAIT - (time.monotonic() - t0)))
+            verdict2 = lift_verdict(title2, meant, names)
+            if verdict2 != "unknown":
+                verdict, title = verdict2, title2
+            elif title2:
+                title = title2
     if (rest := TAP_GAP - (time.monotonic() - t0)) > 0:
         await nap(r, rest)
-    return lift_verdict(title, meant, names), title
+    return verdict, title
 
 
 def probe_xs(hand: list[tuple[str, float]], bands: list[float], tried: float, lifted: str | None,
