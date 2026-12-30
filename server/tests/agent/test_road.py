@@ -6762,3 +6762,107 @@ def test_road_clear_spend_all_advances_mangled_ranking_to_retry(monkeypatch):
     assert battle_calls == 2
     assert res == "24: 1位 in 2"
     assert [t for t, _ in r.taps] == ["刁", "再挑戦", "刁", "→ 一覧に戻る"]
+
+
+def test_wave72e_lift_verdict_decorative_symbol_ocr_and_fail_closed():
+    """Wave 72E: lifted card titles match when OCR reads decorative symbols (`♡`, `♪`, `★`, ...) as `+`
+    or drops them, while staying strictly fail-closed on `+` vs non-`+`, `+++`, and distinct cards."""
+    from gk.exam import rulelang
+
+    catalogue = sorted(rulelang.load_cards())
+
+    # Positive: ♡ read as + (`++`) or dropped (`+`), plus general decorative symbols without rule aliases.
+    assert road.lift_verdict("スイートトラップ++", "スイートトラップ♡+", catalogue) == "ok"
+    assert road.lift_verdict("スイートトラップ+", "スイートトラップ♡+", catalogue) == "ok"
+    assert road.lift_verdict("スイートトラップ♡+", "スイートトラップ♡+", catalogue) == "ok"
+    assert road.lift_verdict("スイートトラップ♡++", "スイートトラップ♡+", catalogue) == "ok"
+    assert road.lift_verdict("スイートトラップ", "スイートトラップ♡", catalogue) == "ok"
+    assert road.lift_verdict("お茶会へようこそ++", "お茶会へようこそ♪+", catalogue) == "ok"
+    assert road.lift_verdict("お茶会へようこそ+", "お茶会へようこそ♪+", catalogue) == "ok"
+    assert road.lift_verdict("お茶会へようこそ", "お茶会へようこそ♪", catalogue) == "ok"
+    assert road.lift_verdict("あさり推し++", "あさり推し♡+", catalogue) == "ok"
+    assert road.lift_verdict("あさり推し★+", "あさり推し♡+", catalogue) == "ok"
+
+    # Fail-closed: upgrade mismatch (`+` vs non-`+`) must NEVER match.
+    assert road.lift_verdict("スイートトラップ++", "スイートトラップ♡", catalogue) == "unknown"
+    assert road.lift_verdict("スイートトラップ♡+", "スイートトラップ♡", catalogue) == "unknown"
+    assert road.lift_verdict("スイートトラップ+", "スイートトラップ♡", catalogue) == "unknown"
+    assert road.lift_verdict("スイートトラップ", "スイートトラップ♡+", catalogue) == "unknown"
+    assert road.lift_verdict("スイートトラップ♡", "スイートトラップ♡+", catalogue) == "unknown"
+    assert road.lift_verdict("お茶会へようこそ++", "お茶会へようこそ♪", catalogue) == "unknown"
+    assert road.lift_verdict("お茶会へようこそ+", "お茶会へようこそ♪", catalogue) == "unknown"
+    assert road.lift_verdict("お茶会へようこそ", "お茶会へようこそ♪+", catalogue) == "unknown"
+    assert road.lift_verdict("スイートトラップ+++", "スイートトラップ♡+", catalogue) == "unknown"
+
+    # Fail-closed: distinct canonical cards whose names differ only by a decorative symbol.
+    assert road.lift_verdict("微熱ノスタルジー+", "微熱ノスタルジー♡+", catalogue) == "unknown"
+    assert road.lift_verdict("微熱ノスタルジー++", "微熱ノスタルジー♡+", catalogue) == "unknown"
+    assert road.lift_verdict("微熱ノスタルジー", "微熱ノスタルジー♡", catalogue) == "unknown"
+
+    # Fail-closed: different card base name and empty/symbol-only noise.
+    assert road.lift_verdict("励まし+", "スイートトラップ♡+", catalogue) == "wrong"
+    assert road.lift_verdict("+", "スイートトラップ♡+", catalogue) == "unknown"
+    assert road.lift_verdict("++", "スイートトラップ♡+", catalogue) == "unknown"
+
+
+def test_wave72e_saved_lift_preview_replay_sweet_trap(monkeypatch):
+    """Wave 72E live replay: saved W4 Da Lesson lift preview (`スイートトラップ♡+` OCR'd as
+    `スイートトラップ++`) verifies cleanly and fails closed on unupgraded/wrong targets."""
+    import json
+    from pathlib import Path
+    import numpy as np
+    from gk.agent import battle_targets, exam_resume, pile_scan
+    from gk.agent.scene import View
+    from gk.exam import rulelang
+
+    saved_payload = {
+        "ts": 1798631259.7104445,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.8704, 0.5813, 0.1037, 0.0583], "text": "SKIP", "state": "secondary"},
+            {"kind": "button", "box": [0.4852, 0.8229, 0.2574, 0.0406], "text": "スイート ップ♡++", "state": "secondary"},
+            {"kind": "text", "box": [0.2907, 0.35, 0.4204, 0.0281], "text": "スイートトラップ++", "score": 0.949},
+            {"kind": "text", "box": [0.4574, 0.3802, 0.0852, 0.0177], "text": "Mental", "score": 0.999},
+            {"kind": "text", "box": [0.5444, 0.8646, 0.1296, 0.0208], "text": "SELECT", "score": 0.983},
+        ],
+    }
+    view = View.parse(saved_payload)
+    frame = np.zeros((960, 540, 3), np.uint8)
+    panel = (71, 330, 398, 298)
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _f: panel)
+    monkeypatch.setattr(battle_targets, "selected_card", lambda _f, _x=None: (329, 724))
+    monkeypatch.setattr(pile_scan, "inventory_button", lambda _f: (418, 900))
+
+    hand = [
+        ("励まし", 85.0),
+        ("ありがとうの言葉+", 212.0),
+        ("スイートトラップ♡+", 322.0),
+        ("仕切り直し+", 455.0),
+    ]
+    assert exam_resume.tooltip_titles(frame, view, panel) == {"スイートトラップ♡+"}
+    assert road.selected_label(frame, view, 322.0, "スイートトラップ♡+") == (329, 734)
+    assert road.selected_label(frame, view, 322.0, "スイートトラップ♡") is None
+    assert road.recovered_lift_x(frame, view, hand, "スイートトラップ♡+", "スイートトラップ++") == 329
+    assert road.recovered_lift_x(
+        frame, view, [("励まし", 85.0), ("スイートトラップ♡", 322.0)], "スイートトラップ♡", "スイートトラップ++"
+    ) is None
+
+    # Direct on-disk artifact replay when present on the live box.
+    trace_json = Path(
+        "/media/gakumas/data/road/traces/花海咲季【Agitato】-produce-lesson-1798631250.lift-1798631260275316281.json"
+    )
+    trace_jpg = trace_json.with_suffix(".jpg")
+    if trace_json.is_file() and trace_jpg.is_file():
+        import cv2
+
+        monkeypatch.undo()
+        live_frame = cv2.imread(str(trace_jpg))
+        live_data = json.loads(trace_json.read_text())
+        live_view = View.parse(live_data["scene"])
+        live_meant = live_data["meant"]
+        live_x = live_data["slot_x"]
+        catalogue = sorted(rulelang.load_cards())
+        assert road.lift_verdict("スイートトラップ++", live_meant, catalogue) == "ok"
+        assert road.selected_label(live_frame, live_view, live_x, live_meant) is not None
+        assert road.recovered_lift_x(live_frame, live_view, hand, live_meant, "スイートトラップ++") is not None
+        assert road.selected_label(live_frame, live_view, live_x, live_meant.removesuffix("+")) is None

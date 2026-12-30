@@ -499,9 +499,37 @@ def _whole_labels(names: tuple[str, ...]):
     return exact
 
 
+_DECORATIVE_TITLE_SYMBOLS_RE = re.compile(r"[♡♥♪♫☆★❤❣💕💖]")
+
+
 def _norm_card_key(text: str) -> str:
     """Resolve `card_key` while collapsing battle-OCR double-plus (`アドリブ++`) to `+`."""
-    return ocr_norm.collapse_double_plus(resolve.card_key(text))
+    folded = ocr_norm.collapse_double_plus(resolve.card_key(text))
+    return resolve.card_key(folded)
+
+
+def _card_titles_match(observed: str | None, expected: str) -> bool:
+    """Exact card-title match tolerant of `++` OCR doubling and dropped/misread decorative symbols.
+
+    Strictly fail-closed on upgrade status (`+` vs non-`+`), uncollapsed `++`/`+++`, and distinct
+    canonical cards whose names differ only by a decorative symbol.
+    """
+    obs_key = _norm_card_key(observed or "")
+    exp_key = _norm_card_key(expected)
+    if not obs_key or not exp_key:
+        return False
+    if obs_key == exp_key:
+        return True
+    if obs_key.endswith("+") != exp_key.endswith("+"):
+        return False
+    if obs_key.endswith("++") or exp_key.endswith("++"):
+        return False
+    obs_canon = resolve.rules_canonical("card", obs_key)
+    if obs_canon is not None and obs_canon != exp_key:
+        return False
+    obs_stripped = _DECORATIVE_TITLE_SYMBOLS_RE.sub("", obs_key)
+    exp_stripped = _DECORATIVE_TITLE_SYMBOLS_RE.sub("", exp_key)
+    return bool(obs_stripped.removesuffix("+")) and obs_stripped == exp_stripped
 
 
 def split_labels(text: str, names: list[str]) -> list[tuple[str, int]]:
@@ -4625,7 +4653,7 @@ def selected_label(frame, view: View, x: float, meant: str) -> tuple[int, int] |
         return None
     left, top, width, height = panel
     h, w = frame.shape[:2]
-    titles = [e for e in view.elements if _norm_card_key(e.text) == _norm_card_key(meant)
+    titles = [e for e in view.elements if _card_titles_match(e.text, meant)
               and left < e.centre[0]*w < left + width and top < e.centre[1]*h < top + .10*width]
     labels = [e for e in view.elements if re.fullmatch(r"SELE[A-Z0-9]{1,2}", norm(e.text).upper())]
     if len(titles) != 1 or len(labels) != 1:
@@ -4732,18 +4760,19 @@ def lift_verdict(title: str | None, meant: str, names: list[str]) -> str:
     deck) or "unknown" (no read, no deck name, or only a + apart: the two are taken as one, as before)."""
     if not title:
         return "unknown"
-    # OCR may drop a leading stroke in the short hand label. Only use explicit
-    # master aliases, keeping upgrade levels distinct and no fuzzy fallback here.
-    if _norm_card_key(title) == _norm_card_key(meant):
+    # OCR may drop a leading stroke in the short hand label, double `+`, or drop/misread
+    # decorative title symbols (`♡`, `♪`, ...). Keep upgrade levels and distinct cards strict.
+    if _card_titles_match(title, meant):
         return "ok"
     norm_title = ocr_norm.collapse_double_plus(name_key(title))
     norm_meant = ocr_norm.collapse_double_plus(name_key(meant))
     got, score = best_name(norm_title, names)
     if got is None:
         return "unknown"
-    if name_key(got) == norm_meant:
-        return "ok" if norm_title.endswith("+") == norm_meant.endswith("+") else "unknown"
-    if name_key(got).rstrip("+") == norm_meant.rstrip("+"):
+    if _card_titles_match(got, meant) or name_key(got) == norm_meant:
+        return ("ok" if norm_title.endswith("+") == norm_meant.endswith("+")
+                and not norm_title.endswith("++") else "unknown")
+    if name_key(got).rstrip("+") == norm_meant.rstrip("+") or _card_titles_match(got.rstrip("+"), meant.rstrip("+")):
         return "unknown"
     mine = SequenceMatcher(None, norm_title, norm_meant).ratio()
     return "wrong" if score >= 0.7 and mine < score - 0.15 else "unknown"
@@ -9197,7 +9226,7 @@ async def play_battle(
                                 await r.step(f"{meant}: unchanged hand or delayed action, ranking again")
                                 ok=None
                                 break
-                        if exact_lift and (verdict != "ok" or _norm_card_key(title or "") != _norm_card_key(meant)):
+                        if exact_lift and (verdict != "ok" or not _card_titles_match(title, meant)):
                             from gk.agent.actions import Failed
 
                             raise trained_hand.CardReadMismatch(meant,x,f"cannot verify exact repeated or trouble card title: {meant}")

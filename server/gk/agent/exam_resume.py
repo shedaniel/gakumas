@@ -105,7 +105,7 @@ def tooltip_titles(frame, view, panel):
     left, top, w, _ = panel
     h_img, w_img = frame.shape[:2]
     return {
-        ocr_norm.collapse_double_plus(resolve.card_key(e.text)) for e in view.elements
+        road._norm_card_key(e.text) for e in view.elements
         if left < e.centre[0] * w_img < left + w
         and ((top < e.centre[1] * h_img < top + .10 * w)
              or (e.box[1] * h_img < top + .10 * w
