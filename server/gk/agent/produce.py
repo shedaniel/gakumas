@@ -17767,12 +17767,17 @@ def _loadout_matches_idol(raw: Mapping[str, Any], idol: str) -> bool:
     return bool(raw_idol and _norm_idol_text(raw_idol) == _norm_idol_text(req))
 
 
+def _is_explicit_loadout_arg(arg: str) -> bool:
+    """Return True when `loadout` names an explicit file path rather than `auto` or `keep`."""
+    return bool(arg) and arg not in ("auto", "keep")
+
+
 def _loadout_path(arg: str, data_dir: Path, *, idol: str = "") -> Path | None:
     """`loadout=auto` → newest matching `$GK_DATA/produce/loadout*.json` (excluding `*.bak.json`) for `idol`,
     falling back to `$GK_DATA/produce/loadout.json`; `keep` → None (keep preset 20 as it is); else a path."""
     if arg == "keep":
         return None
-    if arg not in ("", "auto"):
+    if _is_explicit_loadout_arg(arg):
         p = Path(arg)
         return p if p.is_absolute() else (data_dir / p)
     default_path = data_dir / LOADOUT_DEFAULT
@@ -17853,6 +17858,18 @@ def _hydrate_state_from_loadout(state: ProduceState, loadout_arg: str, data_dir:
         if resolved_fallbacks:
             state.setup_rental_fallbacks = resolved_fallbacks
             changed = True
+    if (
+        state.terminal_setup is None
+        and state.campaign_origin
+        and _is_explicit_loadout_arg(loadout_arg)
+        and (
+            not state.plan
+            or not str(raw.get("plan") or "").strip()
+            or str(raw.get("plan") or "").strip() == state.plan
+        )
+    ):
+        state.terminal_setup = dict(raw)
+        changed = True
     if not state.terminal_version and not state.campaign_origin and state.campaign_sources:
         origin_id = state.campaign_sources[0]
         origin_path = runs_dir(data_dir) / f"{origin_id}.json"
@@ -20392,6 +20409,11 @@ async def produce_play(r: Run) -> str:
         not state.idol
         or (state.setup_rental_target is None and not state.setup_rental_verified)
         or (not state.terminal_version and not state.campaign_origin and state.campaign_sources)
+        or (
+            state.terminal_setup is None
+            and bool(state.campaign_origin)
+            and _is_explicit_loadout_arg(loadout_arg)
+        )
     ):
         _hydrate_state_from_loadout(state, loadout_arg, data_dir)
     if not dry_run and os.environ.get("GK_TERMINAL_ORIGIN"):

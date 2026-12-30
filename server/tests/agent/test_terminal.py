@@ -4083,3 +4083,217 @@ def test_to_state_cfg_preserves_plan_weights_and_battle_policy():
     cfg_none = st_none.to_state_cfg()
     assert "plan_weights" not in cfg_none
     assert "battle_policy" not in cfg_none
+
+
+def test_setup_for_allows_explicit_state_terminal_setup_on_keep_origin(tmp_path):
+    import pytest
+
+    idol = "花海咲季【Agitato】"
+    challenge = ["メイクアップミラー", "アイドルレポ（赤）", "初星名刺ケース（白）"]
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    origin_id = "20261230-113209-初-legend-花海咲季_Agitato_"
+
+    def write_origin(*, terminal_setup=None, has_start_produce=True):
+        history = (
+            [{
+                "recommendation": {"action": "start_produce", "challenge_empty_slots": 0},
+                "planned_tap": {"label": "プロデュース開始"},
+            }]
+            if has_start_produce
+            else []
+        )
+        payload = {
+            "run_id": origin_id,
+            "idol": idol,
+            "plan": "ロジック",
+            "dry_run": False,
+            "terminal_setup": terminal_setup,
+            "history": history,
+        }
+        (runs_dir / f"{origin_id}.json").write_text(json.dumps(payload, ensure_ascii=False))
+
+    explicit_setup = {
+        "idol": idol,
+        "plan": "ロジック",
+        "supports": [],
+        "memories": [],
+        "challenge": challenge,
+        "rental_support": None,
+    }
+    write_origin(terminal_setup=None)
+
+    # Positive: loadout=keep origin (`terminal_setup: None`) + explicit matching `state.terminal_setup` succeeds.
+    st = ProduceState(
+        "resume",
+        idol=idol,
+        plan="ロジック",
+        campaign_origin=origin_id,
+        setup_challenge_equipped=list(challenge),
+        terminal_setup=dict(explicit_setup),
+    )
+    st.run_data_dir = tmp_path
+    loaded = terminal.setup_for(st)
+    assert loaded["idol"] == idol
+    assert loaded["challenge"] == challenge
+    assert "rental_support" not in loaded
+
+    # Fail-closed: wrong idol in `state.terminal_setup` still raises.
+    st_wrong_idol = ProduceState(
+        "resume",
+        idol=idol,
+        plan="ロジック",
+        campaign_origin=origin_id,
+        setup_challenge_equipped=list(challenge),
+        terminal_setup={**explicit_setup, "idol": "藤田ことね【ガラクタロード】"},
+    )
+    st_wrong_idol.run_data_dir = tmp_path
+    with pytest.raises(ValueError, match="unrecorded campaign formation"):
+        terminal.setup_for(st_wrong_idol)
+
+    # Fail-closed: wrong plan in `state.terminal_setup` still raises.
+    st_wrong_plan = ProduceState(
+        "resume",
+        idol=idol,
+        plan="ロジック",
+        campaign_origin=origin_id,
+        setup_challenge_equipped=list(challenge),
+        terminal_setup={**explicit_setup, "plan": "センス"},
+    )
+    st_wrong_plan.run_data_dir = tmp_path
+    with pytest.raises(ValueError, match="unrecorded campaign formation"):
+        terminal.setup_for(st_wrong_plan)
+
+    # Fail-closed: missing `state.terminal_setup` still raises `unrecorded campaign formation`.
+    st_missing = ProduceState(
+        "resume",
+        idol=idol,
+        plan="ロジック",
+        campaign_origin=origin_id,
+        setup_challenge_equipped=list(challenge),
+        terminal_setup=None,
+    )
+    st_missing.run_data_dir = tmp_path
+    with pytest.raises(ValueError, match="unrecorded campaign formation"):
+        terminal.setup_for(st_missing)
+
+    # Fail-closed: challenge items mismatch still raises even with explicit `state.terminal_setup`.
+    st_bad_challenge = ProduceState(
+        "resume",
+        idol=idol,
+        plan="ロジック",
+        campaign_origin=origin_id,
+        setup_challenge_equipped=["メイクアップミラー"],
+        terminal_setup=dict(explicit_setup),
+    )
+    st_bad_challenge.run_data_dir = tmp_path
+    with pytest.raises(ValueError, match="campaign challenge items disagree"):
+        terminal.setup_for(st_bad_challenge)
+
+    # Fail-closed: missing `start_produce` evidence in origin still raises.
+    write_origin(terminal_setup=None, has_start_produce=False)
+    with pytest.raises(ValueError, match="missing campaign setup evidence"):
+        terminal.setup_for(st)
+
+    # Recorded origin `terminal_setup` always takes precedence over `state.terminal_setup`.
+    recorded_setup = {**explicit_setup, "producer_level": 66}
+    write_origin(terminal_setup=recorded_setup, has_start_produce=True)
+    st_override = ProduceState(
+        "resume",
+        idol=idol,
+        plan="ロジック",
+        campaign_origin=origin_id,
+        setup_challenge_equipped=list(challenge),
+        terminal_setup={**explicit_setup, "producer_level": 99},
+    )
+    st_override.run_data_dir = tmp_path
+    assert terminal.setup_for(st_override)["producer_level"] == 66
+
+
+def test_hydrate_state_from_loadout_populates_terminal_setup_only_for_explicit_path(tmp_path):
+    from gk.agent import produce
+
+    idol = "花海咲季【Agitato】"
+    challenge = ["メイクアップミラー", "アイドルレポ（赤）", "初星名刺ケース（白）"]
+    produce_dir = tmp_path / "produce"
+    runs_dir = produce_dir / "runs"
+    runs_dir.mkdir(parents=True)
+    origin_id = "20261230-113209-初-legend-花海咲季_Agitato_"
+    (runs_dir / f"{origin_id}.json").write_text(json.dumps({
+        "run_id": origin_id,
+        "idol": idol,
+        "plan": "ロジック",
+        "dry_run": False,
+        "terminal_setup": None,
+        "history": [{
+            "recommendation": {"action": "start_produce", "challenge_empty_slots": 0},
+            "planned_tap": {"label": "プロデュース開始"},
+        }],
+    }, ensure_ascii=False))
+
+    loadout_payload = {
+        "idol": idol,
+        "plan": "ロジック",
+        "supports": [],
+        "memories": [],
+        "challenge": challenge,
+    }
+    loadout_file = produce_dir / "loadout_saki_agitato.json"
+    loadout_file.write_text(json.dumps(loadout_payload, ensure_ascii=False))
+
+    # `loadout=auto` and `loadout=keep` must NOT silently populate `state.terminal_setup`.
+    for non_explicit in ("auto", "keep"):
+        st_auto = ProduceState(
+            "resume",
+            idol=idol,
+            plan="ロジック",
+            campaign_origin=origin_id,
+            setup_challenge_equipped=list(challenge),
+            terminal_setup=None,
+        )
+        st_auto.run_data_dir = tmp_path
+        produce._hydrate_state_from_loadout(st_auto, non_explicit, tmp_path)
+        assert st_auto.terminal_setup is None
+
+    # Explicit loadout path hydrates `state.terminal_setup` cleanly and unblocks `terminal.setup_for`.
+    st = ProduceState(
+        "resume",
+        idol=idol,
+        plan="ロジック",
+        campaign_origin=origin_id,
+        setup_challenge_equipped=list(challenge),
+        terminal_setup=None,
+    )
+    st.run_data_dir = tmp_path
+    assert produce._hydrate_state_from_loadout(st, str(loadout_file), tmp_path) is True
+    assert st.terminal_setup == loadout_payload
+    assert terminal.setup_for(st)["challenge"] == challenge
+
+    # Existing recorded `state.terminal_setup` must NOT be overwritten.
+    existing = {**loadout_payload, "producer_level": 66}
+    st_existing = ProduceState(
+        "resume",
+        idol=idol,
+        plan="ロジック",
+        campaign_origin=origin_id,
+        setup_challenge_equipped=list(challenge),
+        terminal_setup=dict(existing),
+    )
+    st_existing.run_data_dir = tmp_path
+    produce._hydrate_state_from_loadout(st_existing, str(loadout_file), tmp_path)
+    assert st_existing.terminal_setup == existing
+
+    # Explicit loadout for a different idol fails closed and leaves `state.terminal_setup` as None.
+    wrong_file = produce_dir / "loadout_wrong_idol.json"
+    wrong_file.write_text(json.dumps({**loadout_payload, "idol": "藤田ことね【ガラクタロード】"}, ensure_ascii=False))
+    st_wrong = ProduceState(
+        "resume",
+        idol=idol,
+        plan="ロジック",
+        campaign_origin=origin_id,
+        setup_challenge_equipped=list(challenge),
+        terminal_setup=None,
+    )
+    st_wrong.run_data_dir = tmp_path
+    assert produce._hydrate_state_from_loadout(st_wrong, str(wrong_file), tmp_path) is False
+    assert st_wrong.terminal_setup is None

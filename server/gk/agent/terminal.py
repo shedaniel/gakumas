@@ -170,8 +170,17 @@ def setup_for(state):
     start = json.loads(path.read_text())
     setup = start.get("terminal_setup")
     start_idol = (start.get("idol") or "").strip()
-    if not setup and not start_idol and isinstance(getattr(state, "terminal_setup", None), dict):
-        setup = state.terminal_setup
+    if not setup and isinstance(getattr(state, "terminal_setup", None), dict):
+        candidate = state.terminal_setup
+        candidate_idol = (candidate.get("idol") or "").strip()
+        candidate_plan = (candidate.get("plan") or "").strip()
+        if (
+            bool(state.idol)
+            and candidate_idol == state.idol
+            and (not start_idol or start_idol == state.idol)
+            and (not candidate_plan or not state.plan or candidate_plan == state.plan)
+        ):
+            setup = candidate
     idol_ok = (
         start_idol == state.idol
         or (
