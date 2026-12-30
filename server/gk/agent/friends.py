@@ -33,11 +33,21 @@ _PLACEHOLDER_CUES = ("IDを入力", "プロデューサーID", "8桁", "半角�
 _OWN_ID_CUES = ("あなたのID", "自分のID", "マイID", "コピー")
 _NOT_FOUND_CUES = ("見つかりません", "該当する", "該当なし")
 _LIMIT_ERROR_CUES = ("フォロー上限", "上限に達し", "これ以上フォロー")
-_FORBIDDEN_MODAL_CUES = ("フォロー解除", "解除", "ブロック", "削除")
+_FORBIDDEN_MODAL_CUES = ("フォロー解除", "解除", "ブロック", "プロック", "通報", "削除")
 
 _FOLLOW_BUTTON_LABELS = frozenset({"フォロー", "フォローする"})
 _ALREADY_FOLLOWED_LABELS = frozenset({"フォロー中", "相互フォロー"})
 _PROFILE_ALREADY_FOLLOWED_LABELS = frozenset({"フォロー中", "相互フォロー", "フォロー解除"})
+_CANONICAL_FOLLOW_LABELS = (
+    "相互フォロー",
+    "フォロー解除",
+    "フォロー中",
+    "フォローする",
+    "フォロー",
+)
+_FOLLOW_PREFIX_DENYLIST = frozenset("未非不無反逆被再")
+_HIRAGANA_KATAKANA_RE = re.compile(r"[\u3040-\u30FF]")
+_CJK_IDEOGRAPH_RE = re.compile(r"[\u4E00-\u9FFF\u3400-\u4DBF]")
 _CONFIRM_BUTTON_LABELS = frozenset({"フォローする", "フォロー", "OK", "はい"})
 _CANCEL_BUTTON_LABELS = frozenset({"キャンセル", "いいえ", "閉じる"})
 
@@ -434,6 +444,45 @@ def _norm_follow_label(text: str | None) -> str:
     return _PROLONGED_DASH_RE.sub("ー", norm(text))
 
 
+def _is_icon_noise_prefix(prefix: str) -> bool:
+    """Return True only when `prefix` is plausible 1–2 char leading icon OCR noise."""
+    if not prefix:
+        return True
+    if len(prefix) > 2:
+        return False
+    if _HIRAGANA_KATAKANA_RE.search(prefix):
+        return False
+    if any(ch in _FOLLOW_PREFIX_DENYLIST for ch in prefix):
+        return False
+    if len(prefix) == 1:
+        return True
+    if prefix[0] == prefix[1]:
+        return True
+    return _CJK_IDEOGRAPH_RE.search(prefix) is None
+
+
+def _canonical_follow_button_label(text: str | None) -> str:
+    """Canonicalize follow-button OCR text (dash lookalikes + optional leading icon noise).
+
+    Returns one of `_CANONICAL_FOLLOW_LABELS` on an exact or icon-prefixed match, or `""`
+    otherwise. Strictly rejects forbidden cues (`ブロック`/`プロック`/`通報`/`削除`).
+    """
+    s = _norm_follow_label(text)
+    if not s:
+        return ""
+    if any(bad in s for bad in ("ブロック", "プロック", "通報", "削除")):
+        return ""
+    for label in _CANONICAL_FOLLOW_LABELS:
+        if s == label:
+            return label
+    for label in _CANONICAL_FOLLOW_LABELS:
+        if s.endswith(label):
+            prefix = s[: -len(label)]
+            if _is_icon_noise_prefix(prefix):
+                return label
+    return ""
+
+
 def _is_friends_screen(v: View) -> bool:
     return _on_id_search_screen(v) or _find_id_search_tab(v) is not None
 
@@ -447,7 +496,7 @@ def _is_profile_screen(v: View) -> bool:
     for e in v.elements:
         if e.kind not in ("button", "text"):
             continue
-        t = norm(e.text)
+        t = _norm_follow_label(e.text)
         if not t:
             continue
         if e.y0 < 0.10 and "プロフィール" in t:
@@ -507,7 +556,7 @@ def _classify_search_result(v: View) -> tuple[str, El | None]:
     already = [
         e for e in v.elements
         if e.kind in ("button", "text")
-        and _norm_follow_label(e.text) in already_labels
+        and _canonical_follow_button_label(e.text) in already_labels
         and not _in_search_header(e, id_tab, search_btn)
     ]
     if already:
@@ -517,7 +566,7 @@ def _classify_search_result(v: View) -> tuple[str, El | None]:
         e for e in v.elements
         if e.kind in ("button", "text")
         and e.state != "dim"
-        and _norm_follow_label(e.text) in _FOLLOW_BUTTON_LABELS
+        and _canonical_follow_button_label(e.text) in _FOLLOW_BUTTON_LABELS
         and not _in_search_header(e, id_tab, search_btn)
     ]
     follow_btns = [e for e in follow_cands if e.kind == "button"]
@@ -531,7 +580,12 @@ def _classify_search_result(v: View) -> tuple[str, El | None]:
 
 
 def _is_follow_confirm_modal(v: View) -> bool:
-    joined = " ".join(_norm_follow_label(e.text) for e in v.elements if e.text)
+    modal_els = (
+        [e for e in v.elements if e is v.dialog or e.y0 >= v.dialog.y0]
+        if v.dialog is not None
+        else v.elements
+    )
+    joined = " ".join(_norm_follow_label(e.text) for e in modal_els if e.text)
     if any(bad in joined for bad in _FORBIDDEN_MODAL_CUES):
         return False
     if v.dialog is not None:
@@ -550,10 +604,12 @@ def _find_follow_confirm_button(v: View) -> El | None:
     for b in buttons:
         if b.state == "dim":
             continue
-        lbl = _norm_follow_label(b.text).lstrip(_CONFIRM_PREFIXES)
-        if any(bad in lbl for bad in (*_CANCEL_BUTTON_LABELS, *_FORBIDDEN_MODAL_CUES)):
+        raw = _norm_follow_label(b.text)
+        lbl = raw.lstrip(_CONFIRM_PREFIXES)
+        if any(bad in raw for bad in (*_CANCEL_BUTTON_LABELS, *_FORBIDDEN_MODAL_CUES)):
             continue
-        if lbl in _CONFIRM_BUTTON_LABELS or lbl.upper() == "OK":
+        canon = _canonical_follow_button_label(b.text)
+        if canon in _CONFIRM_BUTTON_LABELS or lbl in _CONFIRM_BUTTON_LABELS or lbl.upper() == "OK":
             cands.append(b)
     if len(cands) == 1:
         return cands[0]
@@ -569,7 +625,11 @@ def _is_follow_done(v: View) -> bool:
     )
     for e in v.elements:
         t = _norm_follow_label(e.text)
-        if t in already_labels or "フォロー完了" in t or "フォローしました" in t:
+        if (
+            _canonical_follow_button_label(e.text) in already_labels
+            or "フォロー完了" in t
+            or "フォローしました" in t
+        ):
             return True
     return False
 

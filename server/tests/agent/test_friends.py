@@ -1157,3 +1157,193 @@ def test_follow_friends_fast_entry_on_matching_and_other_profile():
         asyncio.run(friends.follow_friends(run_danger))  # type: ignore[arg-type]
     assert run_danger.home_calls == 0
     assert run_danger.events == []
+
+
+# ---------------------------------------------------------------------------
+# Wave 72B: Leading icon noise (`只 フォロ-`) + parked Profile replay
+# ---------------------------------------------------------------------------
+
+def _paused2_profile_view(
+    *,
+    header_text: str = "8プロフィール",
+    follow_text: str = "只 フォロ-",
+    follow_state: str = "primary",
+) -> View:
+    """Reproduces `/tmp/follow_friends_paused2_scene.json` (Profile without visible PID)."""
+    return _view(
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), header_text, "secondary"),
+        El("button", (0.7796, 0.0365, 0.1833, 0.0385), "名刺プロック", "secondary"),
+        El("button", (0.4333, 0.4083, 0.2556, 0.0458), "只名刺をもらう", "primary"),
+        El("button", (0.7074, 0.4083, 0.2556, 0.0458), follow_text, follow_state),
+        El("button", (0.0389, 0.8208, 0.4611, 0.0583), "基本情報", "secondary"),
+        El("button", (0.5, 0.8208, 0.463, 0.0583), "活動履歷", "secondary"),
+        El("text", (0.0815, 0.4854, 0.1481, 0.0323), "テストP"),
+        El("text", (0.0815, 0.5281, 0.137, 0.0292), "PLV 82"),
+        El("text", (0.0833, 0.5615, 0.1796, 0.025), "合計ファン数"),
+        El("text", (0.0778, 0.5833, 0.1944, 0.0302), "2095万人"),
+        El("icon", (0.3741, 0.925, 0.0815, 0.0458), "back"),
+        El("icon", (0.0815, 0.925, 0.0778, 0.0458), "home"),
+        El("icon", (0.8704, 0.9292, 0.0704, 0.0396), "menu"),
+    )
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("只 フォロ-", "フォロー"),
+        ("只 フォロー", "フォロー"),
+        ("只 フォロ一", "フォロー"),
+        ("8 フォロ-", "フォロー"),
+        ("88 フォロ-", "フォロー"),
+        ("只只 フォロ-", "フォロー"),
+        ("只 フォローする", "フォローする"),
+        ("✓ フォロ-する", "フォローする"),
+        ("只 フォロー中", "フォロー中"),
+        ("只 フォロ-中", "フォロー中"),
+        ("只 フォロー解除", "フォロー解除"),
+        ("只 フォロ-解除", "フォロー解除"),
+        ("只 相互フォロ-", "相互フォロー"),
+        ("相互フォロ一", "相互フォロー"),
+    ],
+)
+def test_canonical_follow_button_label_accepts_icon_noise_and_dashes(raw: str, expected: str):
+    assert friends._canonical_follow_button_label(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "",
+        "名刺プロック",
+        "名刺ブロック",
+        "ブロック",
+        "通報",
+        "只 通報",
+        "通報 フォロー",
+        "削除 フォロー",
+        "未フォロー",
+        "非フォロー",
+        "被フォロー",
+        "名刺フォロー",
+        "をフォロー",
+        "フォロー数",
+        "フォロワー",
+        "フォロ",
+        "只名刺をもらう",
+        "8プロフィール",
+        "ユーザーをフォロー",
+    ],
+)
+def test_canonical_follow_button_label_rejects_forbidden_and_unrelated(bad: str):
+    assert friends._canonical_follow_button_label(bad) == ""
+
+
+def test_wave72b_paused2_scene_replay_and_fail_closed_negatives():
+    # Replay saved live scene JSON when present on disk, plus embedded fixture.
+    saved = Path("/tmp/follow_friends_paused2_scene.json")
+    views = [_paused2_profile_view()]
+    if saved.exists():
+        raw_scene = json.loads(saved.read_text(encoding="utf-8"))
+        views.append(View.parse(raw_scene["payload"]))
+
+    for v in views:
+        assert friends._is_profile_screen(v) is True
+        friends._guard_scene(v)
+        outcome, target = friends._classify_search_result(v)
+        assert outcome == "followable"
+        assert target is not None
+        assert target.text == "只 フォロ-"
+        assert target.state == "primary"
+        assert target.box == (0.7074, 0.4083, 0.2556, 0.0458)
+
+    # Profile header with dash lookalikes (`プロフィ-ル` / `プロフィ一ル`) still recognized.
+    assert friends._is_profile_screen(_paused2_profile_view(header_text="8プロフィ-ル")) is True
+    assert friends._is_profile_screen(_paused2_profile_view(header_text="8プロフィ一ル")) is True
+
+    # Fail-closed negatives: フォロー解除 / フォロー中 / 相互フォロー are NEVER followable.
+    for already_lbl in ("只 フォロー解除", "只 フォロ-解除", "只 フォロー中", "只 フォロ-中", "只 相互フォロ-"):
+        v_already = _paused2_profile_view(follow_text=already_lbl, follow_state="secondary")
+        outcome, target = friends._classify_search_result(v_already)
+        assert outcome == "already_followed"
+        assert target is not None and target.text == already_lbl
+        assert friends._is_follow_done(v_already) is True
+
+    # Forbidden buttons (ブロック / 通報) or unrelated screens stay pending, never followable.
+    for bad_lbl in ("ブロック", "名刺プロック", "通報", "只名刺をもらう"):
+        v_bad = _paused2_profile_view(follow_text=bad_lbl, follow_state="primary")
+        assert friends._classify_search_result(v_bad) == ("pending", None)
+        assert friends._is_follow_done(v_bad) is False
+
+    unrelated = _view(
+        El("button", (0.0, 0.02, 0.35, 0.04), "ホーム", "secondary"),
+        El("button", (0.70, 0.40, 0.25, 0.05), "通報", "primary"),
+        El("button", (0.40, 0.40, 0.25, 0.05), "ブロック", "secondary"),
+    )
+    assert friends._is_profile_screen(unrelated) is False
+    assert friends._classify_search_result(unrelated) == ("pending", None)
+
+    # Forbidden modals (`通報` / `ブロック` / `フォロー解除`) are never confirmed.
+    for bad_title in ("フォロー解除確認", "ブロック確認", "通報確認"):
+        bad_modal = _view(
+            El("dialog", (0.08, 0.30, 0.84, 0.35), bad_title),
+            El("button", (0.15, 0.56, 0.30, 0.06), "キャンセル", "secondary"),
+            El("button", (0.55, 0.56, 0.30, 0.06), "OK", "primary"),
+        )
+        assert friends._is_follow_confirm_modal(bad_modal) is False
+
+
+def test_wave72b_follow_friends_starts_from_parked_profile_and_follows_three_ids():
+    id1, id2, id3 = "AP7ZZNLC", "LSU36XWQ", "N6UVFTEA"
+    parked_profile = _paused2_profile_view()
+    scenes = [
+        # Parked on Profile without PID -> back to フレンド -> QID検索 -> search id1
+        _live_friend_list_view(),
+        _live_id_search_modal_view(),
+        _live_id_search_modal_view(input_text=f"{id1} 0"),
+        _paused2_profile_view(follow_text="只 フォロ-"),
+        _paused2_profile_view(follow_text="只 フォロー解除", follow_state="secondary"),
+        # Back -> フレンド -> QID検索 -> search id2 (already followed as `只 フォロ-中`)
+        _live_friend_list_view(),
+        _live_id_search_modal_view(),
+        _live_id_search_modal_view(input_text=f"{id2} 0"),
+        _paused2_profile_view(follow_text="只 フォロ-中", follow_state="secondary"),
+        # Back -> フレンド -> QID検索 -> search id3 -> follow `只 フォロ一`
+        _live_friend_list_view(),
+        _live_id_search_modal_view(),
+        _live_id_search_modal_view(input_text=f"{id3} 0"),
+        _paused2_profile_view(follow_text="只 フォロ一"),
+        _paused2_profile_view(follow_text="只 フォロ-解除", follow_state="secondary"),
+    ]
+    run = ScriptedRun(
+        {"ids": f"{id1},{id2},{id3}"},
+        scenes,
+        initial_view=parked_profile,
+    )
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+
+    assert summary == f"followed=['{id1}', '{id3}'], already=['{id2}'], not_found=[]"
+    assert run.home_calls == 1
+    assert run.events == [
+        ("tap", "back"),
+        ("tap", "QID検索"),
+        ("tap", "0"),
+        ("text", id1),
+        ("tap", "決定"),
+        ("tap", "只 フォロ-"),
+        ("tap", "back"),
+        ("tap", "QID検索"),
+        ("tap", "0"),
+        ("text", id2),
+        ("tap", "決定"),
+        ("tap", "back"),
+        ("tap", "QID検索"),
+        ("tap", "0"),
+        ("text", id3),
+        ("tap", "決定"),
+        ("tap", "只 フォロ一"),
+    ]
+    assert ("tap", "只 フォロー解除") not in run.events
+    assert ("tap", "只 フォロ-中") not in run.events
+    assert ("tap", "只 フォロ-解除") not in run.events
+    assert ("tap", "名刺プロック") not in run.events
+    assert ("tap", "只名刺をもらう") not in run.events
