@@ -41,7 +41,7 @@ import numpy as np
 
 from gk.agent import battle_targets, doom, exam_observation, ocr_norm, pile_scan, supply
 from gk.agent.ahead import Ahead, search_key
-from gk.agent.lesson_hud import lesson_boxes, lesson_meter, lesson_turn
+from gk.agent.lesson_hud import lesson_boxes, lesson_hp, lesson_meter, lesson_turn
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.timing import clock, nap
 from gk.exam import deals, resolve, search, sim, traces
@@ -1668,7 +1668,7 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
         current = int(target - left)
         if target != spec.get("perfect_score") or current >= (spec.get("clear_score") or 0):
             hud["score"] = current
-    hp_val = None if selected else scalar("hp")
+    hp_val = None if selected else lesson_hp(f, regions, scalar("hp"))
     if (not selected and hp_val is None and reader is not None and "hp" in regions
             and not _has_alnum(got.get("hp", ())) and _nonuniform_crop(f, regions["hp"])):
         hp_els = await _ocr_single_region(r, f, regions["hp"], min_rgb=False, pad=24)

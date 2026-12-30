@@ -176,23 +176,23 @@ def lesson_turn(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None
     return base
 
 
-def lesson_meter(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None:
-    """Recover a dark lesson countdown digit from `meter` when OCR only reads dial-arc noise or nothing."""
-    from gk.agent.cards import DIGITS, GLYPH
-
-    if ocr is not None:
-        return ocr
-    if not DIGITS or "meter" not in regions:
+def _region_crop(frame: np.ndarray, regions: dict, key: str) -> np.ndarray | None:
+    """Slice one validated `regions[key]` box from `frame`, or `None` if absent/out-of-bounds."""
+    if key not in regions:
         return None
-    x, y, w, h = regions["meter"][:4]
-    if x < 0 or y < 0 or w <= 0 or h <= 0:
+    x, y, w, h = regions[key][:4]
+    if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > frame.shape[1] or y + h > frame.shape[0]:
         return None
     crop = frame[y:y + h, x:x + w]
-    if crop.size == 0:
-        return None
-    fg = ((np.min(crop, axis=2) < 175) | (cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1] > 70)).astype(np.uint8)
-    n, _, stats, _ = cv2.connectedComponentsWithStats(fg)
-    ch_crop, cw_crop = crop.shape[:2]
+    return crop if crop.size > 0 else None
+
+
+def _match_mask_digits(mask: np.ndarray, *, max_digits: int) -> int | None:
+    """Read 1..`max_digits` interior connected-component digits from a binary mask using `DIGITS`."""
+    from gk.agent.cards import GLYPH
+
+    ch_crop, cw_crop = mask.shape[:2]
+    _, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
     min_h = max(8, round(0.45 * ch_crop))
     boxes = sorted(
         (
@@ -203,16 +203,41 @@ def lesson_meter(frame: np.ndarray, regions: dict, ocr: int | None) -> int | Non
         ),
         key=lambda b: b[0],
     )
-    if not (1 <= len(boxes) <= 3):
+    if not (1 <= len(boxes) <= max_digits):
         return None
     out = []
     for cx0, cy0, cw, ch in boxes:
-        glyph = cv2.resize(fg[cy0:cy0 + ch, cx0:cx0 + cw] * 255, GLYPH, interpolation=cv2.INTER_AREA)
+        glyph = cv2.resize(mask[cy0:cy0 + ch, cx0:cx0 + cw] * 255, GLYPH, interpolation=cv2.INTER_AREA)
         matched = _match_digit(glyph)
         if matched is None:
             return None
         out.append(matched)
     return int("".join(out))
+
+
+def lesson_meter(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None:
+    """Recover a dark lesson countdown digit from `meter` when OCR only reads dial-arc noise or nothing."""
+    from gk.agent.cards import DIGITS
+
+    if ocr is not None:
+        return ocr
+    if not DIGITS or (crop := _region_crop(frame, regions, "meter")) is None:
+        return None
+    fg = ((np.min(crop, axis=2) < 175) | (cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)[:, :, 1] > 70)).astype(np.uint8)
+    return _match_mask_digits(fg, max_digits=3)
+
+
+def lesson_hp(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None:
+    """Recover white-outlined stamina digits from `hp` when OCR drops them or appends background noise."""
+    from gk.agent.cards import DIGITS
+
+    if ocr is not None:
+        return ocr
+    if not DIGITS or (crop := _region_crop(frame, regions, "hp")) is None:
+        return None
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    white = ((hsv[:, :, 2] > 225) & (hsv[:, :, 1] < 45)).astype(np.uint8)
+    return _match_mask_digits(white, max_digits=2)
 
 
 def _sp_medallion(frame: np.ndarray, x: int, y: int, size: int) -> tuple[float, ...] | None:

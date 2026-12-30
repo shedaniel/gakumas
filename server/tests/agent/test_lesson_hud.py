@@ -1027,3 +1027,216 @@ def test_wave73j_saved_short_stamina_lesson_lift_replay(tmp_path):
     assert road.corroborated_hud(hud, hud) is True
     retry_x = road.unchanged_unselected_hand(hud, hud, "アイコンタクトの基本+")
     assert retry_x is not None and abs(retry_x - 108.0) < 3.0
+
+
+def _stamp_white_hp(frame: np.ndarray, hp_box: tuple[int, ...], digits: str, *, colour=(255, 255, 255)) -> None:
+    """Stamp 1-2 dark-outlined `DIGITS` glyphs inside `hp_box` over a patterned background."""
+    from gk.agent.cards import DIGITS
+
+    hx, hy, hw, hh = hp_box[:4]
+    # Textured beige wallpaper + dark diagonal piano edge mimicking the live Vo lesson HUD.
+    frame[hy:hy + hh, hx:hx + hw] = (175, 200, 222)
+    frame[hy + hh - 5:hy + hh, hx:hx + hw] = (24, 26, 30)
+    frame[hy + 2:hy + hh - 6:4, hx + 18:hx + hw - 2:4] = (150, 170, 190)
+    gw, gh = 11, 17
+    for idx, ch in enumerate(digits):
+        glyph = cv2.resize(((DIGITS[ch] > 128) * 255).astype(np.uint8), (gw, gh), interpolation=cv2.INTER_NEAREST)
+        gx = hx + 4 + idx * (gw + 2)
+        gy = hy + 5
+        outline = cv2.dilate(glyph, np.ones((3, 3), np.uint8), iterations=1)
+        frame[gy:gy + gh, gx:gx + gw][outline > 0] = (35, 35, 35)
+        frame[gy:gy + gh, gx:gx + gw][glyph > 0] = colour
+
+
+def test_wave73k_lesson_hp_recovers_white_digits_and_fails_closed():
+    """Wave 73K: `lesson_hp` recovers 1-2 white-outlined stamina digits when OCR returns `None`,
+    preserves valid OCR values, and fails closed on empty/noisy/colored/3-digit/out-of-bounds crops."""
+    from gk.agent.lesson_hud import lesson_hp
+
+    frame = _synthetic_lesson_frame("4")
+    regs = lesson_boxes(frame)
+    assert regs and "hp" in regs
+
+    # 1. Valid OCR is returned untouched.
+    assert lesson_hp(frame, regs, 17) == 17
+
+    # 2. Single-digit and two-digit white glyphs recover cleanly over textured backgrounds.
+    for text, expected in (("8", 8), ("0", 0), ("25", 25)):
+        f = frame.copy()
+        _stamp_white_hp(f, regs["hp"], text)
+        assert lesson_hp(f, regs, None) == expected
+
+    # 3. Negative fail-closed cases.
+    hx, hy, hw, hh = regs["hp"][:4]
+    # Blank dark region.
+    blank = frame.copy()
+    blank[hy:hy + hh, hx:hx + hw] = (30, 30, 30)
+    assert lesson_hp(blank, regs, None) is None
+    # Missing key / out-of-bounds box.
+    assert lesson_hp(blank, {}, None) is None
+    assert lesson_hp(blank, {"hp": (-1, hy, hw, hh)}, None) is None
+    assert lesson_hp(blank, {"hp": (frame.shape[1] - 5, hy, hw, hh)}, None) is None
+    # Tiny white specks below min_h.
+    specks = blank.copy()
+    specks[hy + 8:hy + 12, hx + 6:hx + 10] = (255, 255, 255)
+    assert lesson_hp(specks, regs, None) is None
+    # Solid white non-digit block failing `_match_digit`.
+    block = blank.copy()
+    block[hy + 4:hy + 22, hx + 4:hx + 18] = (255, 255, 255)
+    assert lesson_hp(block, regs, None) is None
+    # Border-touching white background bleed ignored -> None.
+    bleed = blank.copy()
+    bleed[hy:hy + 20, hx:hx + 14] = (255, 255, 255)
+    assert lesson_hp(bleed, regs, None) is None
+    # 3 white components (> max_digits=2) -> None.
+    three = blank.copy()
+    for i in range(3):
+        three[hy + 4:hy + 21, hx + 2 + i * 11:hx + 9 + i * 11] = (255, 255, 255)
+    assert lesson_hp(three, regs, None) is None
+    # High-saturation colored preview digit (not white) -> None.
+    colored = frame.copy()
+    _stamp_white_hp(colored, regs["hp"], "8", colour=(60, 60, 255))
+    assert lesson_hp(colored, regs, None) is None
+
+
+def test_wave73k_read_hud_recovers_hp_when_ocr_appends_background_noise(monkeypatch):
+    """Wave 73K: when `ocr_regions` appends hallucinated Kanji noise (`'8器'`) to a single-digit HP,
+    `read_hud` recovers `hp=8` via `lesson_hp` without calling `reader`, while preserving `selected`
+    and non-digit fail-closed guards."""
+    frame = _synthetic_lesson_frame("4")
+    regs = lesson_boxes(frame)
+    assert regs and "hp" in regs
+    _stamp_white_hp(frame, regs["hp"], "8")
+    _, top, _, height = regs["hand"][:4]
+    title_y = top + 0.55 * height
+    cards = ["仕切り直し+", "あのときの約束", "眠気"]
+
+    async def fake_ocr_regions(r, f, r_map):
+        return {
+            "turn": [{"text": "4", "box": r_map["turn"][:4]}],
+            "hp": [{"text": "8器", "box": r_map["hp"][:4]}],
+            "genki": [{"text": "23", "box": r_map["genki"][:4]}],
+            "meter": [{"text": "310", "box": r_map["meter"][:4]}],
+            "goal": [{"text": "CLEARまで", "box": r_map["goal"][:4]}],
+            "icon": [],
+            "before": [],
+            "cleared": [],
+            "skip": [{"text": "SKIP", "box": r_map["skip"][:4]}],
+            "hand": [
+                {"text": cards[0], "box": (45.0, title_y - 10, 124.0, 22.0)},
+                {"text": cards[1], "box": (219.0, title_y - 10, 101.0, 22.0)},
+                {"text": cards[2], "box": (385.0, title_y - 10, 90.0, 22.0)},
+            ],
+        }
+
+    def fail_reader(*args, **kwargs):
+        raise AssertionError("reader must not be called when lesson_hp recovers hp or on malformed text")
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(road, "card_bands", lambda *a: [107.0, 269.5, 432.0])
+    monkeypatch.setattr(road.battle_targets, "selected_card", lambda *a: None)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 395, "perfect_score": 720},
+        service=SimpleNamespace(reader=fail_reader),
+    )
+    hud = asyncio.run(road.read_hud(r, cards))
+    assert hud["hp"] == 8
+    assert hud["turns_left"] == 4
+    assert hud["genki"] == 23
+    assert hud["score"] == 85
+
+    # Selected card must keep `hp=None` (never leak into unselected stamina).
+    async def fake_ocr_selected(r, f, r_map):
+        res = await fake_ocr_regions(r, f, r_map)
+        res["hand"] = [{"text": "SELECT", "box": (235.0, top + 0.1 * height, 70.0, 14.0)}] + res["hand"]
+        res["before"] = [{"text": "310", "box": r_map["before"][:4]}]
+        return res
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_selected)
+    hud_sel = asyncio.run(road.read_hud(r, cards))
+    assert hud_sel["select"] is True and hud_sel["hp"] is None
+
+    # Fail-closed: occluded/dark `hp` box + malformed OCR (`"CLEAR"`) stays `hp=None` without calling `reader`.
+    hx, hy, hw, hh = regs["hp"][:4]
+    dark_hp = frame.copy()
+    dark_hp[hy:hy + hh, hx:hx + hw] = (30, 30, 30)
+
+    async def fake_ocr_bad_hp(r, f, r_map):
+        res = await fake_ocr_regions(r, f, r_map)
+        res["hp"] = [{"text": "CLEAR", "box": r_map["hp"][:4]}]
+        return res
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_bad_hp)
+    r_bad = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=dark_hp),
+        road_lesson={"turns": 8, "clear_score": 395, "perfect_score": 720},
+        service=SimpleNamespace(reader=fail_reader),
+    )
+    hud_bad = asyncio.run(road.read_hud(r_bad, cards))
+    assert hud_bad["hp"] is None
+
+
+def test_wave73k_saved_w16_lesson_hp_noise_replay(tmp_path, monkeypatch):
+    """Wave 73K `tmp_path`-isolated saved-frame replay: archived W16 `Vo.レッスン` Turn 5 evidence
+    frame (`hud-149.jpg`) recovers `hp=8` via `lesson_hp` even when OCR appends `'8器'`."""
+    from gk.agent.lesson_hud import lesson_hp
+
+    src_jpg = (
+        CONFIG.data
+        / "produce/evidence/20261230-204803-初-legend-十王星南_赤裸々_/hud-149.jpg"
+    )
+    if not src_jpg.is_file():
+        pytest.skip("archived Wave 73K W16 Vo.レッスン evidence frame unavailable")
+
+    iso_jpg = tmp_path / src_jpg.name
+    iso_jpg.write_bytes(src_jpg.read_bytes())
+    frame = cv2.imread(str(iso_jpg))
+    assert frame is not None
+
+    regs = lesson_boxes(frame)
+    assert regs and "hp" in regs
+    assert lesson_hp(frame, regs, None) == 8
+
+    _, top, _, height = regs["hand"][:4]
+    title_y = top + 0.55 * height
+    cards = ["仕切り直し+", "あのときの約束", "眠気", "距離感の基本"]
+
+    async def fake_ocr_with_hp_noise(r, f, r_map):
+        return {
+            "turn": [],
+            "hp": [{"text": "8器", "box": r_map["hp"][:4]}],
+            "genki": [{"text": "23", "box": r_map["genki"][:4]}],
+            "meter": [{"text": "310", "box": r_map["meter"][:4]}],
+            "goal": [{"text": "CLEARまで", "box": r_map["goal"][:4]}],
+            "icon": [],
+            "before": [],
+            "cleared": [],
+            "skip": [{"text": "SKIP", "box": r_map["skip"][:4]}],
+            "hand": [
+                {"text": cards[0], "box": (36.0, title_y - 10, 100.0, 22.0)},
+                {"text": cards[1], "box": (152.0, title_y - 10, 110.0, 22.0)},
+                {"text": cards[2], "box": (312.0, title_y - 10, 40.0, 22.0)},
+                {"text": cards[3], "box": (406.0, title_y - 10, 98.0, 22.0)},
+            ],
+        }
+
+    def fail_reader(*args, **kwargs):
+        raise AssertionError("reader should not be called when lesson_hp resolves hp=8")
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_with_hp_noise)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 395, "perfect_score": 720},
+        service=SimpleNamespace(reader=fail_reader),
+    )
+    hud = asyncio.run(road.read_hud(r, cards))
+    assert hud["turns_left"] == 4
+    assert hud["hp"] == 8
+    assert hud["genki"] == 23
+    assert hud["score"] == 85
+    assert hud["exact_slots"] is True
+    assert hud["select"] is False and hud["skip"] is True
+    assert [n for n, _ in hud["hand"]] == cards
+    assert road.same_battle_decision(hud, hud) is True
+    assert road.corroborated_hud(hud, hud) is True
