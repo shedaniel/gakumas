@@ -231,14 +231,26 @@ def _control(view, modal):
     return buttons[0] if len(buttons) == 1 and buttons[0].state in ("primary", "secondary") else None
 
 
+def is_failed_exit_modal(view: View) -> bool:
+    """Return True when `view` is the failed-exit `再挑戦確認` modal
+    (`再挑戦が可能ですが本当に終了しますか?` over a non-passing exam)."""
+    if view.dialog:
+        return False
+    labels = _texts(view)
+    return (
+        "再挑戦確認" in labels
+        and any("再挑戦が可能ですが本当に終了しますか" in t for t in labels)
+        and "合格" not in labels
+    )
+
+
 def failed_exit_free_modal(view: View):
     """Verify the failed-exit `再挑戦確認` modal when a FREE daily retry (`本日あと1回無料`)
     is unambiguously shown with zero blocked/jewel/ticket words. Returns the unique footer
     `再挑戦` button element, or None."""
-    labels = _texts(view)
-    if ("再挑戦確認" not in labels
-            or not any("再挑戦が可能ですが本当に終了しますか" in t for t in labels)):
+    if not is_failed_exit_modal(view):
         return None
+    labels = _texts(view)
     if _has_blocked_text(labels):
         return None
     payment = _payment(view)

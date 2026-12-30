@@ -724,6 +724,38 @@ async def recover_failed_exit(run, root, state, source, first, guard):
     return later
 
 
+async def recover_failed_exit_dismiss(run, root, state, source, first, guard):
+    """Resume a produce parked on the failed-exit `再挑戦確認` modal when no free retry
+    is available/allowed, so the controller can safely dismiss via `プロデュース終了`."""
+    from gk.agent import campaign_state
+
+    if not source or state.campaign_parent != source or not state.campaign_origin or Path(source).name != source:
+        raise ValueError("unlinked failed-exit modal")
+    saved = json.loads((runs_dir(root) / (source + ".json")).read_text())
+    if (saved.get("campaign_origin") != state.campaign_origin
+            or saved.get("idol") != state.idol
+            or not campaign_state._pending_failed_exit_modal(saved)):
+        raise ValueError("unverified failed-exit campaign segment")
+    if retry.failed_exit_free_modal(first) is not None and retry.retries_used(root, state) == 0:
+        raise ValueError("free retry available on failed-exit modal")
+    labels_first = retry._texts(first)
+    if (guard.classify(first).dangerous
+            or not retry.is_failed_exit_modal(first)
+            or "不合格" not in labels_first
+            or not any("失敗となります" in t for t in labels_first)):
+        raise ValueError("failed-exit modal not verified")
+    later = await run.scene(lambda v: v.ts > first.ts, "verify failed-exit modal", timeout=18)
+    labels_later = retry._texts(later)
+    if (guard.classify(later).dangerous
+            or not retry.is_failed_exit_modal(later)
+            or "不合格" not in labels_later
+            or not any("失敗となります" in t for t in labels_later)):
+        raise ValueError("failed-exit modal changed")
+    state.post_produce = True
+    state.retry_context = None
+    return later
+
+
 _ALLOWED_RESUME_CURRENCIES = frozenset(("free", "item-produce_continue-1", "retry_allowance"))
 
 

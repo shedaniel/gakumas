@@ -14145,6 +14145,13 @@ def scout_scene(
                 ),
                 None,
             )
+        retry_produce_tokens = (
+            "プロデュース",
+            "プロデュス",
+            "プロデース",
+            "プロデユス",
+            "プロデュ-ス",
+        )
         if confirm_btn is None:
             if is_follow_confirm_modal:
                 confirm_btn = next(
@@ -14163,13 +14170,6 @@ def scout_scene(
                     "プロデース終了",
                     "プロデユス終了",
                     "プロデュ-ス終了",
-                )
-                retry_produce_tokens = (
-                    "プロデュース",
-                    "プロデュス",
-                    "プロデース",
-                    "プロデユス",
-                    "プロデュ-ス",
                 )
                 confirm_btn = _find_exact_or_contains(v, retry_end_labels, ("button",))
                 if confirm_btn is not None and (
@@ -14198,9 +14198,10 @@ def scout_scene(
                             if e.kind in ("button", "text")
                             and e.state != "dim"
                             and e.centre[0] < 0.50
-                            and e.centre[1] >= 0.75
+                            and e.centre[1] >= 0.84
                             and "再挑戦" not in _clean(e.text)
                             and "無料" not in _clean(e.text)
+                            and not any(w in _clean(e.text) for w in ("選択", "失敗", "場合"))
                             and any(tok in _clean(e.text) for tok in retry_end_labels)
                         ),
                         None,
@@ -14209,11 +14210,20 @@ def scout_scene(
                     produce_el = next(
                         (
                             e
+                            for e in active_bottom_btns
+                            if e.centre[0] < 0.50
+                            and any(tok in _clean(e.text) for tok in retry_produce_tokens)
+                        ),
+                        None,
+                    ) or next(
+                        (
+                            e
                             for e in v.elements
                             if e.kind in ("button", "text")
                             and e.state != "dim"
                             and e.centre[0] < 0.50
-                            and e.centre[1] >= 0.75
+                            and e.centre[1] >= 0.84
+                            and not any(w in _clean(e.text) for w in ("選択", "失敗", "場合"))
                             and any(tok in _clean(e.text) for tok in retry_produce_tokens)
                         ),
                         None,
@@ -14226,7 +14236,7 @@ def scout_scene(
                                 if e.kind in ("button", "text")
                                 and e.state != "dim"
                                 and e.centre[0] < 0.50
-                                and e.centre[1] >= 0.75
+                                and e.centre[1] >= 0.84
                                 and _clean(e.text) == "終了"
                             ),
                             produce_el,
@@ -14272,7 +14282,13 @@ def scout_scene(
                 return result
         if confirm_btn is not None:
             tap_label = (
-                "プロデュース終了"
+                confirm_btn.text
+                if (
+                    is_retry_confirm_modal
+                    and confirm_btn.kind == "button"
+                    and _clean(confirm_btn.text) in retry_produce_tokens
+                )
+                else "プロデュース終了"
                 if is_retry_confirm_modal and _clean(confirm_btn.text) != "プロデュース終了"
                 else confirm_btn.text
             )
@@ -20034,6 +20050,8 @@ async def produce_play(r: Run) -> str:
                 campaign_state.restore(data_dir,state,expected_id=campaign_id)
                 if final_retry.failed_exit_free_modal(first_view) is not None and final_retry.retries_used(data_dir, state) == 0:
                     first_view = await review_resume.recover_failed_exit(r, data_dir, state, campaign_id, first_view, guard)
+                elif final_retry.is_failed_exit_modal(first_view):
+                    first_view = await review_resume.recover_failed_exit_dismiss(r, data_dir, state, campaign_id, first_view, guard)
                 else:
                     first_view=await review_resume.confirm_free(r,data_dir,state,campaign_id,first_view,guard)
                 opening="recovered_shop"

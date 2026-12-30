@@ -97,9 +97,9 @@ def _confirmed_return(row):
 
 
 def _pending_failed_exit_modal(row):
-    """A failed final exam that tapped 次へ (keep_final) and parked on the 再挑戦確認 exit-warning modal."""
+    """A failed final exam that tapped 次へ (keep_final or advance_exam_ranking failed) and parked on the 再挑戦確認 exit-warning modal."""
     if (row.get("status") != "stopped" or not row.get("post_produce")
-            or int(row.get("final_retries_used") or 0) != 0
+            or int(row.get("final_retries_used") or 0) not in (0, 1)
             or any(row.get(k) for k in ("memory_generated", "final_rank", "final_score"))):
         return False
     spec = row.get("last_battle_spec") or {}
@@ -123,6 +123,7 @@ def _pending_failed_exit_modal(row):
         if isinstance(rank, int) and rank <= 3:
             return False
         if (rec.get("action") == "keep_final"
+                or (rec.get("action") == "advance_exam_ranking" and rec.get("failed") is True)
                 or (isinstance(rank, int) and rank >= 4)
                 or obs.get("result") == "不合格"
                 or rec.get("result") == "不合格"):

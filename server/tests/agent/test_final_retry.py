@@ -1706,3 +1706,189 @@ def test_wave72q_ticket_confirm_modal_blurred_bg_and_resume(monkeypatch, tmp_pat
                 audit = authorize(st_live, tmp_path, report, fresh, guard=guard)
                 assert audit["phase"] == "confirm"
                 assert claim_copy.with_suffix(".confirmation.json").exists()
+
+
+def test_wave72r_failed_exit_modal_button_and_resume(tmp_path):
+    """Wave 72R: Post-retry failed-exit `再挑戦確認` modal (`あと2回`, `button("プロデュース")`
+    with OCR dropping 2nd line `終了`) must plan the anchored left-footer `プロデュース`
+    button (NEVER the warning body text at y=0.7787 and NEVER `再挑戦`), resume cleanly
+    via `campaign_state.restore` + `review_resume.recover_failed_exit_dismiss`, and fail
+    closed on passing exams, danger/jewel overlays, missing footer button, or unspent free retries."""
+    from pathlib import Path
+    from gk.agent import campaign_state, review_resume
+    from gk.agent.scene import El, View
+    from gk.config import CONFIG
+
+    guard = ProduceGuard()
+
+    def make_paused16_view(ts, *extra, include_btn=True, include_failed=True, free_badge=False):
+        els = [
+            El("button", (0.037, 0.65, 0.7667, 0.049), "再挑戦確認", "dim"),
+            El("text", (0.613, 0.9333, 0.1593, 0.025), "あと2回"),
+            El("text", (0.6593, 0.8885, 0.1352, 0.0333), "再挑戦"),
+            El("text", (0.0648, 0.2427, 0.1333, 0.0521), "1st"),
+            El("text", (0.0778, 0.7385, 0.637, 0.024), "再挑戦が可能ですが本当に終了しますか?"),
+            El("text", (0.0815, 0.7667, 0.7667, 0.024), "プロデュース終了を選択した場合は失敗となります"),
+        ]
+        if include_failed:
+            els.append(El("text", (0.0481, 0.1104, 0.2074, 0.049), "不合格"))
+        if include_btn:
+            els.append(El("button", (0.1259, 0.875, 0.3556, 0.0625), "プロデュース", "secondary"))
+        if free_badge:
+            els.append(El("button", (0.563, 0.8302, 0.2815, 0.0448), retry.FREE, "primary"))
+            els.append(El("button", (0.5185, 0.875, 0.3556, 0.0625), "再挑戦", "secondary"))
+        els.extend(extra)
+        return View(els, ts)
+
+    class DummyRun:
+        service = None
+        data_dir = tmp_path
+
+        def __init__(self, next_view=None):
+            self._next = next_view
+
+        async def scene(self, pred, what="", timeout=18):
+            assert self._next is not None and pred(self._next)
+            return self._next
+
+    # 1. Left-footer `button("プロデュース")` is planned (NOT warning body text at y=0.7787).
+    v1 = make_paused16_view(1000.0)
+    assert retry.is_failed_exit_modal(v1) is True
+    assert retry.failed_exit_free_modal(v1) is None
+    st = setup()
+    st.week = 18
+    st.post_produce = True
+    st.final_retries_used = 1
+    rep = asyncio.run(produce._scout_live_scene(DummyRun(), v1, st, 8, guard))
+    assert rep["screen"] == "setup_modal"
+    assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == "プロデュース"
+    assert tap["point"][0] == pytest.approx(0.1259 + 0.3556 / 2, abs=1e-4)
+    assert tap["point"][1] == pytest.approx(0.875 + 0.0625 / 2, abs=1e-4)
+    assert guard.check_tap(v1, tap["label"], tap["reason"])["decision"] == "allow"
+
+    # 2. Missing footer button: warning body text alone MUST NOT be tapped.
+    v_no_btn = make_paused16_view(1001.0, include_btn=False)
+    rep_no_btn = asyncio.run(produce._scout_live_scene(DummyRun(), v_no_btn, st, 8, guard))
+    assert rep_no_btn["planned_tap"] is None
+
+    # 3. Fail-closed negatives for `is_failed_exit_modal` and danger/jewel screen.
+    v_pass = make_paused16_view(1002.0, El("text", (0.0481, 0.1104, 0.2074, 0.049), "合格"), include_failed=False)
+    assert retry.is_failed_exit_modal(v_pass) is False
+    v_dlg = make_paused16_view(1003.0, El("dialog", (0.1, 0.4, 0.8, 0.2), "確認"))
+    assert retry.is_failed_exit_modal(v_dlg) is False
+    v_jewel = make_paused16_view(1004.0, El("text", (0.56, 0.83, 0.25, 0.04), "ジュエル50消費"))
+    rep_jewel = asyncio.run(produce._scout_live_scene(DummyRun(), v_jewel, st, 8, guard))
+    assert rep_jewel["planned_tap"] is None
+    with pytest.raises(GuardBlocked):
+        guard.check_tap(v_jewel, "再挑戦", "retry")
+
+    # 4. `campaign_state._pending_failed_exit_modal` + `review_resume.recover_failed_exit_dismiss`.
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    seg_id = "20261230-160907-初-legend-test"
+    saved_row = {
+        "run_id": seg_id,
+        "status": "stopped",
+        "dry_run": False,
+        "scenario": "初",
+        "difficulty": "legend",
+        "idol": st.idol,
+        "week": 18,
+        "total_weeks": 18,
+        "post_produce": True,
+        "final_retries_used": 1,
+        "campaign_origin": st.campaign_origin,
+        "campaign_parent": None,
+        "campaign_sources": [],
+        "started_at": 900.0,
+        "updated_at": 999.0,
+        "last_battle_spec": {"kind": "final", "week": 18},
+        "history": [
+            {"screen": "exam_ranking", "recommendation": {"action": "advance_exam_ranking", "failed": True},
+             "planned_tap": {"label": "次", "point": [0.5, 0.88]}},
+            {"screen": "exam_ranking", "recommendation": {"action": "wait_exam_transition"}, "planned_tap": None},
+            {"screen": "setup_modal", "recommendation": {"action": "dismiss_setup_modal", "modal": "再挑戦確認"},
+             "planned_tap": None},
+        ],
+    }
+    assert campaign_state._pending_failed_exit_modal(saved_row) is True
+    assert campaign_state._pending_failed_exit_modal(dict(saved_row, final_retries_used=2)) is False
+    bad_pass_row = dict(
+        saved_row,
+        history=[
+            {"screen": "exam_ranking", "final_retry": {"observed": {"rank": 2}},
+             "recommendation": {"action": "advance_exam_ranking", "failed": False}},
+            {"screen": "setup_modal", "recommendation": {"action": "dismiss_setup_modal", "modal": "再挑戦確認"},
+             "planned_tap": None},
+        ],
+    )
+    assert campaign_state._pending_failed_exit_modal(bad_pass_row) is False
+
+    (runs_dir / f"{seg_id}.json").write_text(json.dumps(saved_row, ensure_ascii=False))
+    st_res = produce.ProduceState(run_id="wave72r-resume", scenario="初", difficulty="legend", dry_run=False)
+    st_res.idol = st.idol
+    st_res.campaign_origin = st.campaign_origin
+    st_res.campaign_parent = seg_id
+    st_res.final_retries_used = 1
+    v2 = make_paused16_view(1005.0)
+    later = asyncio.run(review_resume.recover_failed_exit_dismiss(DummyRun(v2), tmp_path, st_res, seg_id, v1, guard))
+    assert later is v2 and st_res.post_produce is True and st_res.retry_context is None
+
+    # Must fail closed on passing exam, jewel overlay, changed second frame, or unspent free retry.
+    with pytest.raises(ValueError, match="failed-exit modal not verified"):
+        asyncio.run(review_resume.recover_failed_exit_dismiss(DummyRun(v2), tmp_path, st_res, seg_id, v_pass, guard))
+    with pytest.raises(ValueError, match="failed-exit modal not verified"):
+        asyncio.run(review_resume.recover_failed_exit_dismiss(DummyRun(v2), tmp_path, st_res, seg_id, v_jewel, guard))
+    with pytest.raises(ValueError, match="failed-exit modal changed"):
+        asyncio.run(review_resume.recover_failed_exit_dismiss(DummyRun(v_pass), tmp_path, st_res, seg_id, v1, guard))
+    st_free0 = produce.ProduceState(run_id="wave72r-free0", scenario="初", difficulty="legend", dry_run=False)
+    st_free0.idol = st.idol
+    st_free0.campaign_origin = st.campaign_origin
+    st_free0.campaign_parent = seg_id
+    st_free0.final_retries_used = 0
+    v_free = make_paused16_view(1006.0, free_badge=True)
+    with pytest.raises(ValueError, match="free retry available"):
+        asyncio.run(review_resume.recover_failed_exit_dismiss(DummyRun(v_free), tmp_path, st_free0, seg_id, v_free, guard))
+
+    # 5. Saved-frame `/tmp/speedrun_paused16_scene.json` + read-only live China run replay
+    # (copied into `tmp_path` so later live runs in `CONFIG.data` never break `restore`).
+    saved_scene = Path("/tmp/speedrun_paused16_scene.json")
+    if saved_scene.exists():
+        raw = json.loads(saved_scene.read_text())
+        payload = raw["payload"]
+        v_disk1 = View.parse(payload)
+        v_disk2 = View.parse(dict(payload, ts=payload["ts"] + 1.0))
+        root = CONFIG.data
+        cid = "20261230-160907-初-legend-倉本千奈_Wonder_Scale_"
+        run_file = root / "produce/runs" / f"{cid}.json"
+        if run_file.exists():
+            iso_root = tmp_path / "wave72r_live"
+            iso_runs = iso_root / "produce" / "runs"
+            iso_runs.mkdir(parents=True, exist_ok=True)
+            saved_live = json.loads(run_file.read_text())
+            (iso_runs / f"{cid}.json").write_text(run_file.read_text())
+            for src_id in saved_live.get("campaign_sources") or ():
+                src_file = root / "produce/runs" / f"{src_id}.json"
+                if src_file.exists():
+                    (iso_runs / f"{src_id}.json").write_text(src_file.read_text())
+            claim_src = retry._claim_path(root, saved_live["campaign_origin"])
+            if claim_src.exists():
+                claim_dst = retry._claim_path(iso_root, saved_live["campaign_origin"])
+                claim_dst.parent.mkdir(parents=True, exist_ok=True)
+                claim_dst.write_text(claim_src.read_text())
+            st_live = produce.ProduceState(run_id="wave72r-live-replay", scenario="初", difficulty="legend", dry_run=False)
+            campaign_state.restore(iso_root, st_live, expected_id=cid)
+            assert st_live.campaign_parent == cid
+            later_live = asyncio.run(
+                review_resume.recover_failed_exit_dismiss(DummyRun(v_disk2), iso_root, st_live, cid, v_disk1, guard)
+            )
+            rep_live = asyncio.run(produce._scout_live_scene(DummyRun(), later_live, st_live, 8, guard))
+            assert rep_live["screen"] == "setup_modal"
+            assert rep_live["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}
+            assert rep_live["planned_tap"]["label"] == "プロデュース"
+            assert rep_live["planned_tap"]["point"][0] == pytest.approx(0.3037, abs=0.002)
+            assert rep_live["planned_tap"]["point"][1] == pytest.approx(0.90625, abs=0.002)
+            assert guard.check_tap(later_live, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
