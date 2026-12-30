@@ -68,7 +68,7 @@ def lesson_sp_visible(frame: np.ndarray) -> bool:
     return float((saturation[:, round(.59*w):round(.84*w)] > 70).mean()) > .10
 
 
-def _match_digit(glyph: np.ndarray) -> str | None:
+def _match_digit(glyph: np.ndarray, *, min_score: float = .74, min_margin: float = .25) -> str | None:
     """Match one 12x16 digit mask against `cards.DIGITS` using the strict score+margin gate."""
     from gk.agent.cards import DIGITS
 
@@ -81,7 +81,7 @@ def _match_digit(glyph: np.ndarray) -> str | None:
     )
     score, digit = scores[0]
     margin = score - scores[1][0]
-    if (score >= .80 and margin >= .15) or (score >= .74 and margin >= .25):
+    if (score >= .80 and margin >= .15) or (score >= min_score and margin >= min_margin):
         return digit
     return None
 
@@ -134,11 +134,12 @@ def _lesson_extra_turns(frame: np.ndarray, regions: dict) -> int:
     if not _is_plus_glyph(orange[py:py + ph, px:px + pw]):
         return 0
     digits: list[str] = []
+    orange_val = np.where(orange > 0, hsv[:, :, 2], 0).astype(np.uint8)
     for bx, by, bw, bh in comps[1:]:
         if bx < px + pw - 2 or abs((by + bh / 2) - (py + ph / 2)) > max(ph, bh) * 0.6:
             return 0
-        glyph = cv2.resize(orange[by:by + bh, bx:bx + bw] * 255, GLYPH, interpolation=cv2.INTER_AREA)
-        matched = _match_digit(glyph)
+        glyph = cv2.resize(orange_val[by:by + bh, bx:bx + bw], GLYPH, interpolation=cv2.INTER_LINEAR)
+        matched = _match_digit(glyph, min_score=.65, min_margin=.20)
         if matched is None:
             return 0
         digits.append(matched)

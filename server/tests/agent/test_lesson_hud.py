@@ -598,6 +598,70 @@ def test_lesson_turn_extra_turn_orange_plus_suffix():
     assert lesson_turn(frame_0, regions_0, 0) == 0
 
 
+def test_lesson_turn_extra_turn_bold_antialiased_plus_two_and_fail_closed():
+    """Run #30 W4 SP Da Lesson Step 152 regression: bold anti-aliased `0 +2` reads extra=2 -> turns_left=1."""
+    from gk.agent.cards import DIGITS
+    from gk.agent.lesson_hud import _lesson_extra_turns, lesson_turn
+
+    def render_bold_pill(base_digit: str, extra_mask: np.ndarray | None) -> tuple[np.ndarray, dict]:
+        frame = np.full((120, 180, 3), 130, dtype=np.uint8)
+        tx, ty, tw, th = 52, 49, 53, 36
+        g_base = cv2.resize(DIGITS[base_digit], (18, 24), interpolation=cv2.INTER_LINEAR) > 127
+        frame[ty + 5:ty + 29, tx + 16:tx + 34][g_base] = (255, 255, 255)
+        if extra_mask is not None:
+            orange_core = np.array([75, 175, 245], dtype=np.uint8)
+            # Orange '+' cross at x_rel=[38..48], y_rel=[12..23]
+            frame[ty + 16:ty + 19, tx + 38:tx + 48] = orange_core
+            frame[ty + 12:ty + 23, tx + 42:tx + 45] = orange_core
+            eh, ew = extra_mask.shape
+            frame[ty + 11:ty + 11 + eh, tx + 51:tx + 51 + ew][extra_mask] = orange_core
+        regions = {"turn": (tx, ty, tw, th, 3, 1), "meter": (0, 0, 10, 10)}
+        return frame, regions
+
+    # Live 10x14 bold orange '2' glyph silhouette from Run #30 W4 SP Da Lesson (`残りターン数 0 +2`).
+    bold_two = np.array([
+        [0, 0, 1, 1, 1, 1, 1, 1, 0, 0],
+        [0, 1, 1, 1, 1, 1, 1, 1, 1, 0],
+        [1, 1, 1, 1, 0, 0, 1, 1, 1, 1],
+        [1, 1, 1, 0, 0, 0, 1, 1, 1, 1],
+        [1, 1, 1, 0, 0, 0, 0, 1, 1, 1],
+        [0, 0, 0, 0, 0, 0, 1, 1, 1, 0],
+        [0, 0, 0, 0, 0, 1, 1, 1, 1, 0],
+        [0, 0, 0, 0, 1, 1, 1, 1, 0, 0],
+        [0, 0, 0, 1, 1, 1, 1, 0, 0, 0],
+        [0, 0, 0, 1, 1, 1, 1, 0, 0, 0],
+        [0, 0, 1, 1, 1, 1, 0, 0, 0, 0],
+        [0, 1, 1, 1, 1, 1, 1, 1, 1, 0],
+        [1, 1, 1, 1, 1, 1, 1, 1, 1, 0],
+        [1, 1, 1, 1, 1, 1, 1, 1, 1, 0],
+    ], dtype=bool)
+    frame_0p2, regions = render_bold_pill("0", bold_two)
+    assert _lesson_extra_turns(frame_0p2, regions) == 2
+    assert lesson_turn(frame_0p2, regions, 0) == 1
+    assert lesson_turn(frame_0p2, regions, None) == 1
+    assert road.lesson_position(lesson_turn(frame_0p2, regions, 0), total=8, previous=1) == 8
+    assert road.held_dial_is_added_turn(1, lesson_turn(frame_0p2, regions, 0)) is True
+
+    # Scheduled turn `1 +2` preserves scheduled countdown `1`.
+    frame_1p2, regions_1 = render_bold_pill("1", bold_two)
+    assert _lesson_extra_turns(frame_1p2, regions_1) == 2
+    assert lesson_turn(frame_1p2, regions_1, 1) == 1
+    assert lesson_turn(frame_1p2, regions_1, None) == 1
+
+    # Fail-closed: orange `+` followed by a non-digit blob (solid block or another `+`) must return 0.
+    solid_block = np.ones((14, 10), dtype=bool)
+    frame_noise, regions_noise = render_bold_pill("0", solid_block)
+    assert _lesson_extra_turns(frame_noise, regions_noise) == 0
+    assert lesson_turn(frame_noise, regions_noise, 0) == 0
+
+    second_plus = np.zeros((11, 10), dtype=bool)
+    second_plus[4:7, :] = True
+    second_plus[:, 4:7] = True
+    frame_pp, regions_pp = render_bold_pill("0", second_plus)
+    assert _lesson_extra_turns(frame_pp, regions_pp) == 0
+    assert lesson_turn(frame_pp, regions_pp, 0) == 0
+
+
 def test_lesson_genki_box_covers_two_digit_shield():
     """W7 SP Vi Lesson regression: `genki` crop must cover both digits of a two-digit shield (`15`)."""
     frame = np.zeros((960, 540, 3), np.uint8)
