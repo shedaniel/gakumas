@@ -1780,3 +1780,255 @@ def test_wave70b_rental_picker_overlapping_stride_and_extended_refresh_cap(tmp_p
         assert rep_r4["recommendation"]["refresh"] == 4
         assert rep_r4["planned_tap"]["label"] == "リスト更新"
         assert guard.check_tap(v_run28, rep_r4["planned_tap"]["label"], rep_r4["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_wave71g_noop_inspect_preserves_selected_row_and_skips_equipped_row(tmp_path: Path):
+    """Wave 71G (Run #30 Steps 28-79):
+    1. A no-op `inspecting=True` tap (header unchanged) must NEVER evict the previously selected
+       friend row from the confirm-on-re-tap guard.
+    2. A friend row carrying `編成中` (currently equipped & pre-selected on open) must NEVER be
+       probed with `inspecting=True` when `header_matches_target` is False, while still confirming
+       normally via `決定` if `header_matches_target` is True.
+    3. Reopening `rental_picker` from `step2_support` preserves the last pending-tap row as a
+       defense-in-depth guard even if OCR drops `編成中` on the reopened frame."""
+    _write_master_supports(tmp_path)
+    guard = ProduceGuard()
+
+    def _r_row_view(
+        *,
+        header_name: str,
+        top_row: tuple[str, str, str],
+        bot_row: tuple[str, str, str],
+        bot_equipped: bool = False,
+        header_reward: str = "",
+        ts: float = 1.0,
+    ) -> View:
+        els = [
+            _el("text", "ボーカル", 0.1981, 0.0219, 0.1278, 0.024),
+            _el("text", "ダンス", 0.4056, 0.0208, 0.0981, 0.025),
+            _el("text", "ビジュアル", 0.5778, 0.024, 0.1444, 0.0208),
+            _el("text", "体力", 0.8407, 0.0229, 0.0667, 0.0229),
+            _el("text", header_name, 0.0333, 0.1219, 0.3093, 0.026),
+            _el("text", "1/2", 0.4463, 0.4, 0.1074, 0.0302),
+            # Row 0
+            _el("text", top_row[0], 0.0537, 0.5031, 0.16, 0.03),
+            _el("text", top_row[1], 0.5074, 0.5354, 0.1185, 0.026),
+            # Row 1
+            _el("text", bot_row[0], 0.0519, 0.6625, 0.1667, 0.0292),
+            _el("text", bot_row[1], 0.5074, 0.6885, 0.1167, 0.025),
+            # Toolbar & footer
+            _el("text", "√プラン適正", 0.7426, 0.7802, 0.2093, 0.0281),
+            _el("button", "国 編成詳細", 0.0389, 0.8083, 0.2556, 0.0458, state="secondary"),
+            _el("button", "Lv", 0.6333, 0.8229, 0.1926, 0.0292, state="dim"),
+            _el("button", "キャンセル", 0.1296, 0.875, 0.35, 0.0604, state="secondary"),
+            _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        ]
+        if top_row[2]:
+            els.append(_el("tile", top_row[2], 0.363, 0.5635, 0.1167, 0.0656, tile_class="item"))
+        if bot_row[2]:
+            els.append(_el("tile", bot_row[2], 0.363, 0.715, 0.1167, 0.0656, tile_class="item"))
+        if bot_equipped:
+            els.append(_el("button", "編成中 13388", 0.0574, 0.6687, 0.3019, 0.1167, state="dim"))
+        if header_reward:
+            els.append(_el("text", "獲得", 0.0407, 0.1573, 0.0759, 0.024))
+            els.append(_el("tile", header_reward, 0.1259, 0.1646, 0.1778, 0.1, tile_class="item"))
+        return View(els, ts)
+
+    # 1. No-op inspect tap (`friend_b`) after refresh must NOT clobber selected `friend_a`.
+    st = _make_state(tmp_path)
+    v_probe_a = _r_row_view(
+        header_name="もうすぐ本番ですね",
+        header_reward="素敵なお仕事",
+        top_row=("friend_top", "PLV 51", "素敵なお仕事"),
+        bot_row=("friend_a", "PLV 50", ""),
+        ts=1.0,
+    )
+    rep1 = produce.scout_scene(v_probe_a, state=st, guard=guard)
+    assert rep1["recommendation"]["action"] == "select_rental_card"
+    assert rep1["planned_tap"]["label"] == "friend_a"
+
+    # Header switches to R card -> `friend_a` is now selected.
+    v_a_selected = _r_row_view(
+        header_name="わたしのペースで",
+        top_row=("friend_top", "PLV 51", "素敵なお仕事"),
+        bot_row=("friend_a", "PLV 50", ""),
+        ts=2.0,
+    )
+    rep2 = produce.scout_scene(v_a_selected, state=st, guard=guard)
+    assert rep2["recommendation"]["action"] == "scroll_rental_picker"
+    assert st.setup_rental_selected_row is not None
+
+    # Refresh clears pass state but keeps `friend_a` protected.
+    rep_ref = produce.scout_scene(v_a_selected, state=st, guard=guard)
+    assert rep_ref["recommendation"]["action"] == "refresh_rental_picker"
+
+    # Post-refresh: probes `friend_b`, then tap misses (header STILL `わたしのペースで`).
+    v_probe_b = _r_row_view(
+        header_name="わたしのペースで",
+        top_row=("friend_top2", "PLV 77", "素敵なお仕事"),
+        bot_row=("friend_b", "PLV 50", ""),
+        ts=3.0,
+    )
+    rep_b = produce.scout_scene(v_probe_b, state=st, guard=guard)
+    assert rep_b["recommendation"]["action"] == "select_rental_card"
+    assert rep_b["planned_tap"]["label"] == "friend_b"
+
+    # Next frame still shows `わたしのペースで` with `friend_b` and `friend_a` both visible:
+    # MUST NOT re-tap `friend_a` (confirm-on-re-tap hazard)!
+    v_both = _r_row_view(
+        header_name="わたしのペースで",
+        top_row=("friend_b", "PLV 50", ""),
+        bot_row=("friend_a", "PLV 50", ""),
+        ts=4.0,
+    )
+    rep_after_noop = produce.scout_scene(v_both, state=st, guard=guard)
+    assert rep_after_noop["recommendation"]["action"] == "scroll_rental_picker"
+    assert st.setup_rental_verified is False
+
+    # When a later tap genuinely changes header to a different non-target card, old entries prune cleanly.
+    v_other_probe = _r_row_view(
+        header_name="わたしのペースで",
+        top_row=("friend_top3", "PLV 70", "素敵なお仕事"),
+        bot_row=("friend_c", "PLV 60", ""),
+        ts=5.0,
+    )
+    assert produce.scout_scene(v_other_probe, state=st, guard=guard)["planned_tap"]["label"] == "friend_c"
+    v_other_hdr = _r_row_view(
+        header_name="念入りにストレッチ",
+        top_row=("friend_top3", "PLV 70", "素敵なお仕事"),
+        bot_row=("friend_c", "PLV 60", ""),
+        ts=6.0,
+    )
+    assert produce.scout_scene(v_other_hdr, state=st, guard=guard)["recommendation"]["action"] == "scroll_rental_picker"
+    assert len(st.setup_rental_selected_rows) == 1
+    assert st.setup_rental_selected_rows[0][2] == "friend_c"
+
+    # 2. Fresh state on `編成中` non-target row -> never probes it, stays fail-closed.
+    st_eq = _make_state(tmp_path)
+    v_equipped_wrong = _r_row_view(
+        header_name="わたしのペースで",
+        top_row=("friend_top", "PLV 52", "素敵なお仕事"),
+        bot_row=("friend_a", "PLV 50", ""),
+        bot_equipped=True,
+        ts=7.0,
+    )
+    rep_eq = produce.scout_scene(v_equipped_wrong, state=st_eq, guard=guard)
+    assert rep_eq["recommendation"]["action"] == "scroll_rental_picker"
+    assert st_eq.setup_rental_verified is False
+    # Even if `編成中` OCR drops on the next frame, `friend_a` stays guarded for this header.
+    v_equipped_ocr_drop = _r_row_view(
+        header_name="わたしのペースで",
+        top_row=("friend_top", "PLV 52", "素敵なお仕事"),
+        bot_row=("friend_a", "PLV 50", ""),
+        bot_equipped=False,
+        ts=8.0,
+    )
+    rep_eq2 = produce.scout_scene(v_equipped_ocr_drop, state=st_eq, guard=guard)
+    assert rep_eq2["recommendation"]["action"] == "refresh_rental_picker"
+    assert st_eq.setup_rental_verified is False
+
+    # Positive check: if the `編成中` card IS our target (`header_matches_target=True`), confirms `決定`!
+    st_eq_ok = _make_state(tmp_path)
+    v_equipped_target = _r_row_view(
+        header_name="長旅おつかれさま！",
+        header_reward="夢を叶えるために",
+        top_row=("friend_top", "PLV 52", "素敵なお仕事"),
+        bot_row=("friend_target", "PLV 80", "夢を叶えるために"),
+        bot_equipped=True,
+        ts=9.0,
+    )
+    rep_ok = produce.scout_scene(v_equipped_target, state=st_eq_ok, guard=guard)
+    assert rep_ok["recommendation"]["action"] == "confirm_rental"
+    assert rep_ok["planned_tap"]["label"] == "決定"
+    assert st_eq_ok.setup_rental_verified is True
+
+    # 3. `step2_support` reopen preserves pending-tap identity as defense-in-depth when OCR misses `編成中`.
+    st_reopen = _make_state(tmp_path)
+    st_reopen.slot20_done["step2_support"] = True
+    st_reopen.setup_rental_pending_tap = (("friend_a|plv50", "plv50", "friend_a"), "わたしのペースで|", True)
+    v_step2 = View(
+        [
+            _el("button", "2.サポート選択", 0.0556, 0.0208, 0.2667, 0.0333, state="dim"),
+            _el("button", "三 20/20", 0.0333, 0.5083, 0.1759, 0.0292, state="dim"),
+            _el("button", "次へ", 0.3222, 0.8094, 0.4093, 0.074, state="primary"),
+            _el("icon", "レンタル", 0.8352, 0.5802, 0.1296, 0.1021),
+            _el("button", "リセット", 0.5519, 0.7604, 0.163, 0.0312, state="secondary"),
+            _el("button", "おまかせ", 0.7444, 0.7604, 0.2148, 0.0312, state="secondary"),
+        ],
+        10.0,
+    )
+    rep_reopen = produce.scout_scene(v_step2, state=st_reopen, guard=guard)
+    assert rep_reopen["recommendation"]["action"] == "open_rental_picker"
+    assert rep_reopen["recommendation"]["reopen"] == 1
+    rep_after_reopen = produce.scout_scene(v_equipped_ocr_drop, state=st_reopen, guard=guard)
+    assert rep_after_reopen["recommendation"]["action"] == "scroll_rental_picker"
+    assert st_reopen.setup_rental_verified is False
+
+
+def test_wave71g_run30_saved_rental_picker_replay():
+    """Wave 71G: Replay Run #30's saved `rental_picker` scenes (steps 28-29, 51-53, 67, 78)
+    when present on host and verify zero confirm-on-re-tap on `mengyu` and zero guard violations."""
+    evidence_path = Path(
+        "/media/gakumas/data/produce/evidence/20261230-030836-初-legend-藤田ことね_ガラクタロード_/events.jsonl"
+    )
+    if not evidence_path.is_file():
+        pytest.skip("Run #30 evidence trace not present on this host")
+
+    target_steps = {28, 29, 51, 52, 53, 67, 78}
+    scenes: dict[int, View] = {}
+    with evidence_path.open(encoding="utf-8") as fh:
+        for line in fh:
+            ev = json.loads(line)
+            if ev.get("event") == "scene" and ev.get("step") in target_steps:
+                scenes[ev["step"]] = View.parse(ev["scene"])
+            if len(scenes) == len(target_steps):
+                break
+    assert target_steps.issubset(scenes)
+
+    target_spec = {
+        "id": "s_card-3-0105",
+        "name": "私を楽しませろ",
+        "rarity": "SSR",
+        "type": "da",
+        "plan": "ロジック",
+        "level": 60,
+        "limit_break": 4,
+    }
+    guard = ProduceGuard()
+
+    # Sequence A: Step 28 -> 29 -> refresh 3 -> Step 51 (たける) -> Step 52 (no-op) -> Step 53 (must NOT re-tap mengyu).
+    st = produce.ProduceState(
+        run_id="t-run30-replay",
+        idol="藤田ことね【ガラクタロード】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    st.setup_rental_target = dict(target_spec)
+    rep28 = produce.scout_scene(scenes[28], state=st, guard=guard)
+    assert rep28["recommendation"]["action"] == "select_rental_card"
+    rep29 = produce.scout_scene(scenes[29], state=st, guard=guard)
+    assert rep29["recommendation"]["action"] == "scroll_rental_picker"
+    produce._clear_rental_pass_state(st)
+    st.setup_rental_refreshes = 3
+    rep51 = produce.scout_scene(scenes[51], state=st, guard=guard)
+    assert rep51["recommendation"]["action"] == "select_rental_card"
+    rep52 = produce.scout_scene(scenes[52], state=st, guard=guard)
+    assert rep52["recommendation"]["action"] == "scroll_rental_picker"
+    rep53 = produce.scout_scene(scenes[53], state=st, guard=guard)
+    assert rep53["recommendation"]["action"] != "select_rental_card"
+    assert rep53["recommendation"]["action"] == "scroll_rental_picker"
+    assert st.setup_rental_verified is False
+
+    # Sequence B: Fresh state on Steps 67 & 78 (`編成中` badge visible) -> must NOT probe `mengyu`.
+    for step_num in (67, 78):
+        st_fresh = produce.ProduceState(
+            run_id=f"t-run30-fresh-{step_num}",
+            idol="藤田ことね【ガラクタロード】",
+            plan="ロジック",
+            dry_run=False,
+        )
+        st_fresh.setup_rental_target = dict(target_spec)
+        rep = produce.scout_scene(scenes[step_num], state=st_fresh, guard=guard)
+        assert rep["recommendation"]["action"] == "scroll_rental_picker"
+        assert st_fresh.setup_rental_verified is False
+        assert guard.check_tap(scenes[step_num], rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"

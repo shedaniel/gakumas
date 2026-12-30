@@ -1028,6 +1028,7 @@ class _RentalRow:
     has_plv: bool = False
     plv_norm: str = ""
     friend_name: str = ""
+    is_equipped: bool = False
 
 
 def _rental_header_sig(header_name: str | None, header_reward: str | None) -> str:
@@ -1095,14 +1096,54 @@ def _record_rental_match_attempt(st: ProduceState, row: _RentalRow) -> int:
     return 1
 
 
+def _record_rental_selected_row(
+    st: ProduceState,
+    ident: tuple[str, str, str],
+    header_sig: str,
+    *,
+    replace: bool,
+) -> None:
+    """Track friend row(s) currently or plausibly selected on `rental_picker` for `header_sig`."""
+    entry = (*ident, header_sig)
+    if replace:
+        st.setup_rental_selected_row = entry
+        st.setup_rental_selected_rows = [entry]
+        return
+    if st.setup_rental_selected_row is None:
+        st.setup_rental_selected_row = entry
+    if entry not in st.setup_rental_selected_rows:
+        st.setup_rental_selected_rows.append(entry)
+
+
+def _prune_rental_selected_rows(st: ProduceState, header_sig: str) -> None:
+    """Drop tracked selected rows whose recorded header no longer matches the live `header_sig`."""
+    if not header_sig:
+        return
+    if st.setup_rental_selected_rows:
+        st.setup_rental_selected_rows = [
+            e for e in st.setup_rental_selected_rows if not e[3] or e[3] == header_sig
+        ]
+    if (
+        st.setup_rental_selected_row is not None
+        and st.setup_rental_selected_row[3]
+        and st.setup_rental_selected_row[3] != header_sig
+    ):
+        st.setup_rental_selected_row = (
+            st.setup_rental_selected_rows[0] if st.setup_rental_selected_rows else None
+        )
+
+
 def _is_selected_rental_row(row: _RentalRow, st: ProduceState, header_sig: str) -> bool:
     """True when `row` is the currently selected friend row (re-tapping it would confirm & exit)."""
-    sel = st.setup_rental_selected_row
-    if sel is None:
-        return False
-    if header_sig and sel[3] and header_sig != sel[3]:
-        return False
-    return _rental_rows_same_identity(row, sel[:3])
+    entries = list(st.setup_rental_selected_rows)
+    if st.setup_rental_selected_row is not None and st.setup_rental_selected_row not in entries:
+        entries.append(st.setup_rental_selected_row)
+    for sel in entries:
+        if header_sig and sel[3] and header_sig != sel[3]:
+            continue
+        if _rental_rows_same_identity(row, sel[:3]):
+            return True
+    return False
 
 
 def _step2_rental_slot_point(v: View) -> tuple[str, tuple[float, float]] | None:
@@ -1602,7 +1643,7 @@ def _extract_rental_rows(
         for e in card_candidates:
             grouped.setdefault(_row_idx(e.centre[1]), []).append(e)
 
-        prelim: list[tuple[El, El | None, list[El], tuple[str, ...], str, int, int]] = []
+        prelim: list[tuple[El, El | None, list[El], tuple[str, ...], str, int, int, bool]] = []
         for idx in sorted(grouped):
             cands = sorted(grouped[idx], key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)))
             left_cands = [e for e in cands if e.box[0] < 0.15]
@@ -1619,6 +1660,13 @@ def _extract_rental_rows(
                 and y_min <= e.centre[1] <= 0.79
                 and _row_idx(e.centre[1]) == idx
             ]
+            is_equipped = any(
+                "編成中" in _clean(e.text)
+                for e in v.elements
+                if e.kind in ("button", "text", "icon")
+                and y_min <= e.centre[1] <= 0.79
+                and _row_idx(e.centre[1]) == idx
+            )
             plv_el = next(
                 (
                     e for e in v.elements
@@ -1636,7 +1684,7 @@ def _extract_rental_rows(
                 else next((tok for t in texts if (tok := _normalize_plv_token(t))), "")
             )
             level, lb = _parse_rental_level_lb(texts)
-            prelim.append((tap_el, plv_el, row_els, texts, plv_norm, level, lb))
+            prelim.append((tap_el, plv_el, row_els, texts, plv_norm, level, lb, is_equipped))
 
         # Associate reward tiles (including 3rd-row tiles near y≈0.805 above the bottom bar)
         # with rows cleanly by vertical proximity to each row's `PLv`/name anchor.
@@ -1662,7 +1710,7 @@ def _extract_rental_rows(
             best_i = -1
             best_d = 0.065
             t_cy = tile.centre[1]
-            for i, (tap_el, plv_el, _row_els, _texts, _plv_norm, _lv, _lb) in enumerate(prelim):
+            for i, (tap_el, plv_el, _row_els, _texts, _plv_norm, _lv, _lb, _eq) in enumerate(prelim):
                 d = _tile_row_dist(t_cy, plv_el, tap_el)
                 if d <= best_d:
                     best_d = d
@@ -1671,7 +1719,7 @@ def _extract_rental_rows(
                 row_tiles[best_i].append(fix_ocr(tile.text).strip())
 
         rows: list[_RentalRow] = []
-        for i, (tap_el, _plv_el, row_els, texts, plv_norm, level, lb) in enumerate(prelim):
+        for i, (tap_el, _plv_el, row_els, texts, plv_norm, level, lb, is_equipped) in enumerate(prelim):
             row_id = f"{_clean(tap_el.text)}|{plv_norm}" if plv_norm else _clean(tap_el.text)
             friend_name = (
                 _clean(tap_el.text)
@@ -1695,6 +1743,7 @@ def _extract_rental_rows(
                     has_plv=bool(plv_norm),
                     plv_norm=plv_norm,
                     friend_name=friend_name,
+                    is_equipped=is_equipped,
                 )
             )
         return rows
@@ -1727,6 +1776,7 @@ def _extract_rental_rows(
                 has_plv=bool(plv_norm),
                 plv_norm=plv_norm,
                 friend_name=friend_name,
+                is_equipped="編成中" in _clean(e.text),
             )
         )
     return rows
@@ -1750,6 +1800,7 @@ def _reset_rental_search_state(st: ProduceState) -> None:
     st.setup_rental_filter_toggled = False
     st.setup_rental_refreshes = 0
     st.setup_rental_selected_row = None
+    st.setup_rental_selected_rows.clear()
     st.setup_rental_pending_tap = None
     _clear_rental_pass_state(st)
 
@@ -1918,19 +1969,24 @@ def _plan_rental_picker(
         if pending_tap is not None:
             tapped_ident, pre_header_sig, was_inspecting = pending_tap
             header_changed = bool(header_sig != pre_header_sig and (header_sig or pre_header_sig))
-            if header_changed or was_inspecting:
-                st.setup_rental_selected_row = (*tapped_ident, header_sig)
-        if (
-            st.setup_rental_selected_row is not None
-            and header_sig
-            and st.setup_rental_selected_row[3]
-            and header_sig != st.setup_rental_selected_row[3]
-        ):
-            st.setup_rental_selected_row = None
+            if header_changed:
+                _record_rental_selected_row(st, tapped_ident, header_sig, replace=True)
+            elif was_inspecting:
+                # Header unchanged: tap either missed (prior selected row stays selected) or hit
+                # another friend offering the same card. Preserve existing selected row(s) and
+                # also guard the tapped row for this header signature.
+                _record_rental_selected_row(st, tapped_ident, header_sig, replace=False)
+        _prune_rental_selected_rows(st, header_sig)
         header_rec = _resolve_support_record(
             header_name, reward_name=header_reward, data_dir=st.run_data_dir
         )
         header_matches_target = _rental_header_matches(active_info, header_rec, header_name, header_reward)
+        if not header_matches_target and st.setup_rental_selected_row is None and not st.setup_rental_selected_rows:
+            for eq_row in rental_rows:
+                if eq_row.is_equipped:
+                    _record_rental_selected_row(
+                        st, _rental_row_identity(eq_row), header_sig, replace=False
+                    )
         result["parsed"]["target_rental_id"] = active_info.id or None
         result["parsed"]["target_rental_name"] = active_info.name or None
         result["parsed"]["header_rental_name"] = header_name
@@ -2097,7 +2153,8 @@ def _plan_rental_picker(
             if not is_fallback:
                 uninspected = [
                     r for r in rental_rows
-                    if not _is_rental_row_inspected(r, st)
+                    if not r.is_equipped
+                    and not _is_rental_row_inspected(r, st)
                     and not _is_selected_rental_row(r, st, header_sig)
                     and not _rental_row_contradicts(info, r)
                     and not (has_friend_list_layout and not r.has_plv and r.y_min < 0.45)
@@ -5052,6 +5109,7 @@ class ProduceState:
     setup_rental_inspected_meta: list[tuple[str, str, str]] = field(default_factory=list, repr=False)
     setup_rental_match_attempts: dict[tuple[str, str, str], int] = field(default_factory=dict, repr=False)
     setup_rental_selected_row: tuple[str, str, str, str] | None = field(default=None, repr=False)
+    setup_rental_selected_rows: list[tuple[str, str, str, str]] = field(default_factory=list, repr=False)
     setup_rental_pending_tap: tuple[tuple[str, str, str], str, bool] | None = field(default=None, repr=False)
     setup_rental_reopen_attempts: int = 0
     setup_rental_last_viewport: tuple[str, ...] = field(default=(), repr=False)
@@ -14061,7 +14119,14 @@ def scout_scene(
             st.growth_reading = None  # revisiting support or memory setup invalidates prior totals
             st._step4_challenge_panel_waits = 0
         if step_tag != "rental_picker":
+            prev_pending = (
+                st.setup_rental_pending_tap
+                if step_tag == "step2_support" and not st.setup_rental_verified
+                else None
+            )
             _reset_rental_search_state(st)
+            if prev_pending is not None:
+                _record_rental_selected_row(st, prev_pending[0], prev_pending[1], replace=False)
         joined_wizard = " ".join(_all_texts(v))
         result["parsed"] = {"step": step_tag, "label": info.cues[0] if info.cues else ""}
         if st.setup_next_pending is not None:
@@ -14470,7 +14535,6 @@ def scout_scene(
                 result["parsed"]["rental_unverified"] = True
                 if reopen_target is not None:
                     st.setup_rental_reopen_attempts += 1
-                    _reset_rental_search_state(st)
                     result["recommendation"] = {
                         "action": "open_rental_picker",
                         "step": step_tag,
