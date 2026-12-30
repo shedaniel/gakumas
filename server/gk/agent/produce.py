@@ -2799,6 +2799,16 @@ _TAP_TO_NEXT_SUBSTRINGS: tuple[str, ...] = (
     "タップして次",
     "TAPTONEXT",
 )
+_TAP_TO_NEXT_FUZZY_RE = re.compile(r"TAP.{0,2}次", re.IGNORECASE)
+
+
+def _is_tap_to_next_text(text: str) -> bool:
+    """Return True for `TAPで次へ` / `タップで次へ` / `TAP TO NEXT` prompts, tolerating 0–2 corrupted chars between `TAP` and `次`."""
+    ct = _clean(text).upper()
+    if not ct:
+        return False
+    compact = re.sub(r"\s+", "", ct)
+    return any(sub in compact for sub in _TAP_TO_NEXT_SUBSTRINGS) or bool(_TAP_TO_NEXT_FUZZY_RE.search(compact))
 
 _POST_PRODUCE_BANNER_MARKERS: tuple[str, ...] = (
     "親愛度",
@@ -2907,8 +2917,7 @@ def _find_tap_to_next_el(v: View) -> El | None:
     for e in v.elements:
         if e.kind not in ("button", "text"):
             continue
-        ct = _clean(e.text).upper()
-        if any(sub in ct for sub in _TAP_TO_NEXT_SUBSTRINGS):
+        if _is_tap_to_next_text(e.text):
             return e
     return None
 
@@ -2958,10 +2967,34 @@ def _memory_generate_tap_points(el: El) -> tuple[tuple[float, float], tuple[floa
     return (cx_r, cy_r), (cx_r, retry_y)
 
 
+_RESULT_TERMINAL_LABELS: frozenset[str] = frozenset(
+    re.sub(r"\s+", "", _clean(w)).upper()
+    for w in (
+        "完了",
+        "終了",
+        "プロデュース終了",
+        "ホームへ",
+        "プロデュースへ",
+    )
+)
+
+
 def _is_result_advance_label(label: str) -> bool:
     """Return True when a `result` screen button advances to a follow-up screen rather than terminating."""
     ct = _clean(label).upper()
-    return ct in _RESULT_ADVANCE_LABELS or any(sub in ct for sub in _TAP_TO_NEXT_SUBSTRINGS)
+    return ct in _RESULT_ADVANCE_LABELS or _is_tap_to_next_text(label)
+
+
+def _is_result_terminal_label(label: str) -> bool:
+    """Return True only for verified terminal exit buttons on a `result` screen."""
+    compact = re.sub(r"\s+", "", _clean(label)).upper()
+    return bool(compact) and compact in _RESULT_TERMINAL_LABELS
+
+
+def _is_final_eval_screen(v: View) -> bool:
+    """Return True when the scene shows the intermediate `最終プロデュース評価` / `評価値` summary."""
+    joined = _clean(" ".join(_all_texts(v)))
+    return "最終プロデュース評価" in joined or "評価値" in joined
 
 
 def _is_acquire_confirm_text(text: str) -> bool:
@@ -4772,6 +4805,8 @@ def parse_result_screen(scene: Any) -> dict[str, Any]:
 
         if memory_finish.is_memory_generate_screen(v):
             done_el = memory_finish._find_generate_control(v)
+    if done_el is None:
+        done_el = _find_tap_to_next_el(v)
     return {
         "rank": raw.get("rank"),
         "score": int(raw["score"]) if raw.get("score") is not None else None,
@@ -5320,12 +5355,17 @@ class ProduceState:
         cleaned = (name or "").strip()
         if not cleaned:
             return
+        plan = self.resolve_plan()
+        if not resolve.is_produce_legal_item(cleaned, plan=plan):
+            log.warning("filtered non-produce P-item in ProduceState.add_item: %s", cleaned)
+            return
         self.battle_items_verified = False
         if resolve.resolver() is None:
             if cleaned not in self.items:
                 self.items.append(cleaned)
             return
-        self.items = resolve.canonical_list("item", [*self.items, cleaned], plan=self.resolve_plan(), unique=True)
+        merged = resolve.canonical_list("item", [*self.items, cleaned], plan=plan, unique=True)
+        self.items = [it for it in merged if resolve.is_produce_legal_item(it, plan=plan)]
 
     def _deck_index(self, name: str) -> int | None:
         """Index of the deck card that is `name` (compared by canonical spelling: `POW!` is `POW！`)."""
@@ -13287,7 +13327,7 @@ def scout_scene(
         is_post_produce_or_judgement = (
             "判定" in info.cues
             or any(c in _POST_PRODUCE_BANNER_MARKERS for c in info.cues)
-            or any(sub in _clean(c).upper() for c in info.cues for sub in _TAP_TO_NEXT_SUBSTRINGS)
+            or any(_is_tap_to_next_text(c) for c in info.cues)
         )
         def _earned_upgrade_name(raw: str) -> str | None:
             raw = (raw or "").strip("「」")
@@ -14600,27 +14640,36 @@ def scout_scene(
             elif _is_result_advance_label(done_label):
                 action = "advance_result"
                 reason = "advance produce result"
-            else:
+            elif _is_result_terminal_label(done_label) and not (
+                _is_final_eval_screen(v) and _find_tap_to_next_el(v) is not None
+            ):
                 action = "finish"
                 reason = "complete produce result"
+            else:
+                action = "wait_result"
+                reason = "await verified result advance or terminal control"
             result["recommendation"] = {
                 "action": action,
                 "rank": res["rank"],
                 "score": res["score"],
                 "memory_generated": res["memory_generated"],
             }
-            planned_tap: dict[str, Any] = {
-                "label": done_label,
-                "point": list(done_el.centre),
-                "reason": reason,
-            }
-            if action == "generate_memory":
-                primary_pt, retry_pt = _memory_generate_tap_points(done_el)
-                planned_tap["point"] = list(primary_pt)
-                if retry_pt != primary_pt:
-                    planned_tap["retry_point"] = list(retry_pt)
-                planned_tap["hold"] = MEMORY_GENERATE_TAP_HOLD_S
-            result["planned_tap"] = planned_tap
+            if action == "wait_result":
+                result["recommendation"]["reason"] = reason
+                result["parsed"]["needs_next"] = True
+            else:
+                planned_tap: dict[str, Any] = {
+                    "label": done_label,
+                    "point": list(done_el.centre),
+                    "reason": reason,
+                }
+                if action == "generate_memory":
+                    primary_pt, retry_pt = _memory_generate_tap_points(done_el)
+                    planned_tap["point"] = list(primary_pt)
+                    if retry_pt != primary_pt:
+                        planned_tap["retry_point"] = list(retry_pt)
+                    planned_tap["hold"] = MEMORY_GENERATE_TAP_HOLD_S
+                result["planned_tap"] = planned_tap
         elif (res.get("is_produce_complete") or info.is_memory_photo_select
               or any("メモリーにするフォト" in c for c in info.cues)
               or any(tok in _clean(" ".join(_all_texts(v))) for tok in _MEMORY_DETAIL_MARKERS)):
@@ -14629,7 +14678,7 @@ def scout_scene(
                 "action": "wait_result", "reason": "await verified result advance control",
                 "rank": res["rank"], "score": res["score"], "memory_generated": res["memory_generated"],
             }
-        elif res.get("is_terminal_text"):
+        elif res.get("is_terminal_text") and not _is_final_eval_screen(v):
             result["recommendation"] = {
                 "action": "finish",
                 "rank": res["rank"],
@@ -14995,16 +15044,25 @@ def _merge_battle_items(
     *,
     sig_item: str = "",
     plan: str | None = None,
+    rejected_out: list[str] | None = None,
 ) -> list[str]:
     """Merge battle-read P-items while union-preserving the idol's signature P-item (preferring `+`), then snap
-    the list to masterdata names (`gk.exam.resolve`; one entry per item, description fragments dropped)."""
+    the list to masterdata names (`gk.exam.resolve`; one entry per item, description fragments and non-produce
+    Idol Road / Contest stage P-items dropped)."""
     cleaned_incoming = [str(it).strip() for it in (incoming or ()) if str(it).strip()]
     cleaned_existing = [str(it).strip() for it in existing if str(it).strip()]
-    base_items = cleaned_incoming if cleaned_incoming else cleaned_existing
-    if cleaned_incoming:
+    rejected: list[str] = []
+    legal_incoming: list[str] = []
+    for it in cleaned_incoming:
+        if resolve.is_produce_legal_item(it, plan=plan):
+            legal_incoming.append(it)
+        else:
+            rejected.append(it)
+    base_items = legal_incoming if legal_incoming else cleaned_existing
+    if legal_incoming:
         # A clipped P-item list must not erase known gear between weekly decisions.
-        base_items = [n for n in cleaned_incoming if n not in slot20.CHALLENGE_ITEMS]
-        base_items.extend(_known_challenge_items(cleaned_existing, cleaned_incoming))
+        base_items = [n for n in legal_incoming if n not in slot20.CHALLENGE_ITEMS]
+        base_items.extend(_known_challenge_items(cleaned_existing, legal_incoming))
     out: list[str] = []
     by_base: dict[str, int] = {}
     for it in base_items:
@@ -15020,7 +15078,7 @@ def _merge_battle_items(
     if sig_clean:
         sig_base = _base_card_name(sig_clean)
         candidates = [sig_clean]
-        for src in (cleaned_existing, cleaned_incoming):
+        for src in (cleaned_existing, legal_incoming):
             for it in src:
                 if _base_card_name(it) == sig_base:
                     candidates.append(it)
@@ -15029,7 +15087,19 @@ def _merge_battle_items(
             out[by_base[sig_base]] = preferred_sig
         else:
             out.insert(0, preferred_sig)
-    return resolve.canonical_list("item", out, plan=plan, unique=True)
+    canonical = resolve.canonical_list("item", out, plan=plan, unique=True)
+    filtered: list[str] = []
+    for it in canonical:
+        if resolve.is_produce_legal_item(it, plan=plan):
+            filtered.append(it)
+        else:
+            rejected.append(it)
+    if rejected:
+        deduped_rejected = list(dict.fromkeys(rejected))
+        log.warning("filtered non-produce P-item(s) from battle item merge: %s", ", ".join(deduped_rejected))
+        if rejected_out is not None:
+            rejected_out.extend(deduped_rejected)
+    return filtered
 
 
 def _pre_lesson_transition(event: Mapping[str, Any], week: int) -> bool:
@@ -15907,6 +15977,7 @@ async def _run_battle_handoff(
                 before_deck = list(state.deck)
                 state.deck = read_deck
                 state._sync_custom_receipts_after_reconcile(before_deck)
+        rejected_battle_items: list[str] = []
         if battle_res.get("items") is not None:
             incoming = list(battle_res["items"])
             # A clipped battle tab can omit permanent map and support effects
@@ -15917,14 +15988,18 @@ async def _run_battle_handoff(
                 incoming,
                 sig_item=state._applied_sig_item,
                 plan=state.resolve_plan(),
+                rejected_out=rejected_battle_items,
             )
+            if rejected_battle_items:
+                await r.step(f"rejected non-produce battle P-item(s): {', '.join(rejected_battle_items)}")
         is_midterm_exam = (
             not eff_lesson
             and isinstance(battle_spec, Mapping)
             and battle_spec.get("kind") == "midterm"
         )
-        if is_midterm_exam:
+        if is_midterm_exam or rejected_battle_items:
             # Clearing Midterm can upgrade the idol's signature P-item without changing Pアイテム(N).
+            # Filtering non-produce items indicates a battle-tab scan misread and must not lock verified.
             state.battle_items_verified = False
         elif (
             battle_res.get("items_scanned") is True
@@ -17288,7 +17363,7 @@ def _is_benign_advance_repeat_label(
     if not ct:
         return False
     up = ct.upper()
-    if _is_skip_control_text(ct) or any(sub in up for sub in _TAP_TO_NEXT_SUBSTRINGS):
+    if _is_skip_control_text(ct) or _is_tap_to_next_text(ct):
         return True
     return up == "TAP" and screen == "result" and rec_action == "advance_result"
 

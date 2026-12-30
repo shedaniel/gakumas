@@ -63,3 +63,114 @@ def test_split_map_items_leaves_battle_items():
 def test_battle_plan_only_from_spec():
     assert road.battle_plan({"plan": "センス"}) == "センス"
     assert road.battle_plan(None) is None
+
+
+def test_merge_battle_items_rejects_idol_road_tower_items():
+    """Wave 71C: Idol Road tower and Contest stage P-items must be rejected via masterdata IDs,
+    while valid Produce P-items (including N-rarity Produce map items) are preserved."""
+    catalog = [
+        {"id": "pitem_01-3-030-1", "name": "最高にハッピーの源+", "plan": "センス", "rarity": "Ssr"},
+        {"id": "pitem_00-0-013-0", "name": "きらめきリボン", "plan": "フリー", "rarity": "N"},
+        {"id": "pitem_01-0-001-0-000", "name": "初星オブジェ（銀）", "plan": "センス", "rarity": "N"},
+        {"id": "pitem_tower_001-exam_lesson_buff-1-stage_021-2", "name": "初星オブジェ（金）", "plan": "センス", "rarity": "N"},
+        {"id": "pitem_00-0-004-0-000", "name": "初星バッチ（赤）", "plan": "フリー", "rarity": "N"},
+    ]
+    resolve.use_resolver(resolve.build_resolver({"item": catalog}))
+    try:
+        assert resolve.is_produce_legal_item("最高にハッピーの源+", plan="センス") is True
+        assert resolve.is_produce_legal_item("きらめきリボン", plan="センス") is True
+        assert resolve.is_produce_legal_item("初星オブジェ（銀）", plan="センス") is False
+        assert resolve.is_produce_legal_item("初星オブジェ（金）", plan="センス") is False
+        assert resolve.is_produce_legal_item("初星バッチ（赤）", plan="センス") is False
+
+        rejected: list[str] = []
+        out = produce._merge_battle_items(
+            ["最高にハッピーの源+"],
+            ["最高にハッピーの源+", "きらめきリボン", "初星オブジェ（銀）", "初星オブジェ（金）"],
+            sig_item="最高にハッピーの源+",
+            plan="センス",
+            rejected_out=rejected,
+        )
+        assert out == ["最高にハッピーの源+", "きらめきリボン"]
+        assert rejected == ["初星オブジェ（銀）", "初星オブジェ（金）"]
+
+        # Fail-closed: an all-illegal incoming scan must not wipe valid existing items.
+        rejected_all: list[str] = []
+        kept = produce._merge_battle_items(
+            ["最高にハッピーの源+", "きらめきリボン"],
+            ["初星オブジェ（銀）"],
+            sig_item="最高にハッピーの源+",
+            plan="センス",
+            rejected_out=rejected_all,
+        )
+        assert kept == ["最高にハッピーの源+", "きらめきリボン"]
+        assert rejected_all == ["初星オブジェ（銀）"]
+
+        # ProduceState.add_item also rejects non-produce stage items without poisoning state.
+        st = produce.ProduceState(run_id="t-tower-guard", plan="センス")
+        st.items = ["最高にハッピーの源+"]
+        st.battle_items_verified = True
+        st.add_item("初星オブジェ（銀）")
+        assert st.items == ["最高にハッピーの源+"]
+        assert st.battle_items_verified is True
+    finally:
+        resolve.use_resolver(None)
+
+
+def test_run_battle_does_not_lock_battle_items_verified_when_tower_item_rejected(monkeypatch):
+    """Wave 71C: `_run_battle_handoff` must keep `battle_items_verified = False` when a phantom tower item
+    is filtered out of `battle_res['items']`, and lock `True` only on a clean legal scan."""
+    import asyncio
+
+    catalog = [
+        {"id": "pitem_01-3-030-1", "name": "最高にハッピーの源+", "plan": "センス", "rarity": "Ssr"},
+        {"id": "pitem_01-0-001-0-000", "name": "初星オブジェ（銀）", "plan": "センス", "rarity": "N"},
+    ]
+    resolve.use_resolver(resolve.build_resolver({"item": catalog}))
+    try:
+        steps: list[str] = []
+
+        class StubRun:
+            args: dict[str, str] = {}
+            service = None
+
+            async def step(self, msg: str, kind: str = "info") -> None:
+                steps.append(msg)
+
+        async def _battle_with_tower(_r, _think=1.0, **_kw):
+            _r.battle_result = {
+                "items": ["最高にハッピーの源+", "初星オブジェ（銀）"],
+                "items_scanned": True,
+                "items_skipped": False,
+                "stamina": 20,
+                "max_stamina": 35,
+            }
+            return "lesson done"
+
+        async def _battle_clean(_r, _think=1.0, **_kw):
+            _r.battle_result = {
+                "items": ["最高にハッピーの源+"],
+                "items_scanned": True,
+                "items_skipped": False,
+                "stamina": 20,
+                "max_stamina": 35,
+            }
+            return "lesson done"
+
+        st = produce.ProduceState(run_id="t-verify-guard", plan="センス", week=12)
+        st.items = ["最高にハッピーの源+"]
+        st._applied_sig_item = "最高にハッピーの源+"
+        st.battle_items_verified = True
+
+        monkeypatch.setattr(road, "play_battle", _battle_with_tower)
+        asyncio.run(produce._run_battle_handoff(StubRun(), st, is_lesson=True))
+        assert st.items == ["最高にハッピーの源+"]
+        assert st.battle_items_verified is False
+        assert any("rejected non-produce battle P-item(s): 初星オブジェ（銀）" in s for s in steps)
+
+        monkeypatch.setattr(road, "play_battle", _battle_clean)
+        asyncio.run(produce._run_battle_handoff(StubRun(), st, is_lesson=True))
+        assert st.items == ["最高にハッピーの源+"]
+        assert st.battle_items_verified is True
+    finally:
+        resolve.use_resolver(None)

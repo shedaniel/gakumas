@@ -25986,3 +25986,91 @@ def test_wave70r_run29_w14_saved_frame_replay(tmp_path):
     assert all(abs(a - b) <= 0.005 for a, b in zip(tap["point"], vi_el.centre))
     verdict = guard.check_tap(out_v, vi_el, reason=tap["reason"])
     assert verdict["decision"] == "allow"
+
+
+def test_result_advance_label_tolerates_tap_to_next_ocr_jitter_and_fails_closed():
+    """Wave 71C (Run #29 step 226 regression): `TAPで次へ` corrupted to `TAP莓次へ` (or `TAP莓次`)
+    must advance cleanly (`advance_result`) instead of prematurely returning `action='finish'`,
+    while unrelated/unverified labels on `result` fail closed to `wait_result`."""
+    # Positive matches for `_is_result_advance_label`
+    for ok_lbl in ("TAPで次へ", "TAP莓次へ", "tap で 次 へ", "TAP莓次", "TAP次へ", "次へ", "TAP"):
+        assert produce._is_result_advance_label(ok_lbl) is True, ok_lbl
+
+    # Negative fail-closed matches
+    for bad_lbl in ("完了", "終了", "プロデュース終了", "ホームへ", "メモリー変換", "TAPで戻る", "次のイベント", ""):
+        assert produce._is_result_advance_label(bad_lbl) is False, bad_lbl
+
+    guard = ProduceGuard()
+
+    # Exact Run #29 step 226 scene: `最終プロデュース評価` + `TAP莓次へ`
+    jitter_scene = {
+        "ts": 1200.0,
+        "elements": [
+            {"kind": "text", "box": [0.22, 0.14, 0.56, 0.045], "text": "最終プロデュース評価"},
+            {"kind": "text", "box": [0.36, 0.36, 0.28, 0.06], "text": "18423"},
+            {"kind": "text", "box": [0.43, 0.25, 0.14, 0.08], "text": "SSS"},
+            {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAP莓次へ"},
+        ],
+    }
+    rep = produce.scout_scene(jitter_scene, guard=guard)
+    assert rep["screen"] == "result"
+    assert rep["recommendation"]["action"] == "advance_result"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "TAP莓次へ"
+
+    # Even if `へ` is also dropped (`TAP莓次`), `parse_result_screen` falls back to `_find_tap_to_next_el`.
+    truncated_jitter_scene = {
+        "ts": 1201.0,
+        "elements": [
+            {"kind": "text", "box": [0.22, 0.14, 0.56, 0.045], "text": "最終プロデュース評価"},
+            {"kind": "text", "box": [0.36, 0.36, 0.28, 0.06], "text": "18423"},
+            {"kind": "text", "box": [0.43, 0.25, 0.14, 0.08], "text": "SSS"},
+            {"kind": "text", "box": [0.3741, 0.876, 0.2537, 0.0385], "text": "TAP莓次"},
+        ],
+    }
+    rep_trunc = produce.scout_scene(truncated_jitter_scene, guard=guard)
+    assert rep_trunc["screen"] == "result"
+    assert rep_trunc["recommendation"]["action"] == "advance_result"
+    assert rep_trunc["planned_tap"] is not None
+    assert rep_trunc["planned_tap"]["label"] == "TAP莓次"
+
+    # Negative fail-closed: an unrecognized `done_el` label on `result` must NOT fall through to `finish`.
+    garbled_el = _el("text", "T4P莓??", 0.3741, 0.876, 0.2537, 0.0385)
+    garbled_view = _view(
+        _el("text", "最終プロデュース評価", 0.22, 0.14, 0.56, 0.045),
+        _el("text", "評価値 18423", 0.36, 0.36, 0.28, 0.06),
+        garbled_el,
+        ts=1202.0,
+    )
+    from unittest.mock import patch
+
+    with patch.object(
+        produce,
+        "parse_result_screen",
+        return_value={
+            "rank": "SSS",
+            "score": 18423,
+            "memory_generated": False,
+            "memory_receipt": False,
+            "is_produce_complete": False,
+            "is_terminal_text": False,
+            "done_el": garbled_el,
+        },
+    ):
+        rep_garbled = produce.scout_scene(garbled_view, guard=guard)
+    assert rep_garbled["screen"] == "result"
+    assert rep_garbled["recommendation"]["action"] == "wait_result"
+    assert rep_garbled["planned_tap"] is None
+
+    # Negative fail-closed: `最終プロデュース評価` / `評価値` with `is_terminal_text=True` and no
+    # verified terminal button must wait instead of finishing prematurely.
+    eval_no_btn_view = _view(
+        _el("text", "最終プロデュース評価", 0.22, 0.14, 0.56, 0.045),
+        _el("text", "評価値 18423", 0.36, 0.36, 0.28, 0.06),
+        _el("text", "プロデュース終了", 0.30, 0.45, 0.40, 0.04),
+        ts=1203.0,
+    )
+    rep_eval_term = produce.scout_scene(eval_no_btn_view, guard=guard)
+    assert rep_eval_term["screen"] == "result"
+    assert rep_eval_term["recommendation"]["action"] == "wait_result"
+    assert rep_eval_term["planned_tap"] is None

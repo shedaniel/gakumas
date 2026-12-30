@@ -275,3 +275,70 @@ def is_map_only(text: str) -> bool:
         return False
     rules, _, _ = compile_text(text)
     return not any(rule.get("do") != "unknown" for rule in rules)
+
+
+# Idol Road tower (`pitem_tower_*`) and Contest / Idol Road stage-gimmick (`pitem_XX-0-YYY-0-NNN`)
+# P-item IDs in `$GK_DATA/master/items.json`. These stage-only items can never appear in Produce.
+_NON_PRODUCE_ITEM_ID_RE = re.compile(r"^(?:pitem_tower_|pitem_\d+-0-\d+-\d+-\d+$)")
+_NON_PRODUCE_ITEMS_CACHE: tuple[tuple[str, float | None], frozenset[str] | None] | None = None
+
+
+def _non_produce_item_names(master_dir: str | Path | None = None) -> frozenset[str] | None:
+    """Return folded names of items whose every `items.json` entry is a non-produce stage/tower ID."""
+    global _NON_PRODUCE_ITEMS_CACHE
+    p = (Path(master_dir) if master_dir is not None else master.master_dir()) / "items.json"
+    mtime = p.stat().st_mtime if p.is_file() else None
+    key = (str(p), mtime)
+    with _LOCK:
+        if _NON_PRODUCE_ITEMS_CACHE is not None and _NON_PRODUCE_ITEMS_CACHE[0] == key:
+            return _NON_PRODUCE_ITEMS_CACHE[1]
+    if mtime is None:
+        out = None
+    else:
+        raw = json.loads(p.read_text())
+        stage_only: set[str] = set()
+        produce_legal: set[str] = set()
+        for entry in raw if isinstance(raw, list) else ():
+            if not isinstance(entry, Mapping):
+                continue
+            nm = _fold(str(entry.get("name") or ""))
+            iid = str(entry.get("id") or "")
+            if not nm:
+                continue
+            if _NON_PRODUCE_ITEM_ID_RE.match(iid):
+                stage_only.add(nm)
+            else:
+                produce_legal.add(nm)
+        out = frozenset(stage_only - produce_legal)
+    with _LOCK:
+        _NON_PRODUCE_ITEMS_CACHE = (key, out)
+    return out
+
+
+def is_produce_legal_item(name: str, *, plan: str | Iterable[str] | None = None) -> bool:
+    """Return False when masterdata classifies `name` as an Idol Road tower or Contest stage-only P-item."""
+    cleaned = (name or "").strip()
+    if not cleaned:
+        return False
+    hit = resolve("item", cleaned, plan=plan)
+    if hit is not None and hit.get("id"):
+        return not bool(_NON_PRODUCE_ITEM_ID_RE.match(str(hit["id"])))
+    non_produce = _non_produce_item_names()
+    if non_produce is not None:
+        folded = _fold(cleaned)
+        if folded in non_produce:
+            return False
+        canon = rules_canonical("item", cleaned)
+        if canon and _fold(canon) in non_produce:
+            return False
+        return True
+    # Offline fallback when neither PyMasterResolver nor `$GK_DATA/master/items.json` is present:
+    # in `rules/items.json`, N-rarity battle items (`domain != "map"`) are exclusively stage/tower P-items.
+    db = rulelang.item_db()
+    canon = rules_canonical("item", cleaned) or cleaned
+    entry = db.get(canon) or db.get(cleaned)
+    if isinstance(entry, Mapping) and str(entry.get("rarity") or "").upper() == "N":
+        spec = entry.get("item_spec")
+        if not (isinstance(spec, Mapping) and spec.get("domain") == "map"):
+            return False
+    return True
