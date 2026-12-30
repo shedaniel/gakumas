@@ -464,7 +464,18 @@ def receipt_lines(view):
     ]
     if len(tile_stamina) == 1:
         badge = tile_stamina[0]
-        edits[id(badge)] = [replace(badge, text=norm(badge.text).lstrip("-−"))]
+        raw_badge = norm(badge.text)
+        digits = raw_badge.lstrip("-−")
+        bx, by, bw, bh = badge.box
+        tw = tile.box[2]
+        if len(raw_badge) > len(digits) > 0 and tw > 0:
+            # Stripping the leading `-` leaves the right-aligned digit(s) narrower than
+            # the combined `-N` OCR box (which can exceed 0.25*tw on small tiles).
+            nw = max(bw * (len(digits) / len(raw_badge)), min(bw, 0.05 * tw))
+            badge_box = (bx + (bw - nw), by, nw, bh)
+        else:
+            badge_box = badge.box
+        edits[id(badge)] = [replace(badge, text=digits, box=badge_box)]
     effects = {norm(line) for variant in entry["variants"] for line in variant["lines"]}
 
     def _match_effect(candidate: str) -> str | None:

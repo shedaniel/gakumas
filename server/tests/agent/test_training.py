@@ -6142,3 +6142,281 @@ def test_wave72j_saki_w9_confirm_modal_icon_prefixed_header_replay(tmp_path, mon
             rsn = f"confirm verified training at {step_live['cost']}P {st_live.tokubetsu_target_card} {step_live['option_label']} {lv}"
             st_live.training_execution = (v_live2.ts, ex_live.centre, rsn)
             assert ProduceGuard().check_training(v_live2, ex_live.text, rsn, ex_live.centre, st_live, tmp_path)["decision"] == "allow"
+
+
+def test_wave72m_wide_in_tile_stamina_badge_debit_verify_and_resume(monkeypatch, tmp_path):
+    """Wave 72M: Speedrun Idol #1 (`花海咲季【Agitato】`) W17 `特別指導` (`気まぐれハート+`
+    `元気追加` `70P`, `205→135P`) paused with `fresh training receipt required` because PP-OCR
+    boxed the bottom-right in-tile stamina cost heart `-1` at `w/tw = 0.278` (exceeding `0.25`).
+    Verify widening `is_tile_stamina_cost_badge` to `<= 0.32` + trimming the stripped leading `-`
+    width in `receipt_lines()` passes `verify()`, `plan()`, `_restore_training_menu()`, and Rust
+    `ProduceGuard.check_training()`, while all mismatch/tamper cases fail closed."""
+    import asyncio
+    import os
+    from dataclasses import replace
+    from pathlib import Path
+    from types import SimpleNamespace
+    from gk.agent import produce_guard, training_debit
+    from gk.agent.produce_guard import ProduceGuard
+
+    # 1. Unit checks on `is_tile_stamina_cost_badge` width bounds & fail-closed guards.
+    tile = El("tile", (0.0778, 0.4031, 0.2, 0.1125), "気まぐれハート", tile_class="card", ref={"kind": "card", "id": 182})
+    wide_badge = El("text", (0.2148, 0.4875, 0.0556, 0.0208), "-1")  # w/tw = 0.278
+    wide_unicode = El("text", (0.2148, 0.4875, 0.0556, 0.0208), "−1")
+    two_digit = El("text", (0.212, 0.4875, 0.060, 0.0208), "-10")  # w/tw = 0.300
+    narrow_badge = El("text", (0.250, 0.4875, 0.012, 0.0208), "-1")  # w/tw = 0.060
+    assert training.is_tile_stamina_cost_badge(wide_badge, tile, {1})
+    assert training.is_tile_stamina_cost_badge(wide_unicode, tile, {1})
+    assert training.is_tile_stamina_cost_badge(two_digit, tile, {10})
+    assert training.is_tile_stamina_cost_badge(narrow_badge, tile, {1})
+    for bad_el in (
+        El("text", (0.210, 0.4875, 0.066, 0.0208), "-1"),               # w/tw = 0.33 > 0.32
+        El("text", (0.2148, 0.4875, 0.0556, 0.0208), "-2"),             # wrong stamina cost
+        El("text", (0.2148, 0.4875, 0.0556, 0.0208), "-1P"),            # P-point debit suffix
+        El("text", (0.2148, 0.4875, 0.0556, 0.0208), "-0"),             # zero
+        El("text", (0.2148, 0.4875, 0.0556, 0.0208), "-01"),            # leading zero
+        El("button", (0.2148, 0.4875, 0.0556, 0.0208), "-1", "secondary"),
+        El("text", (0.2148, 0.4875, 0.0556, 0.0208), "-1", "dim"),
+        El("text", (0.200, 0.4875, 0.0556, 0.0208), "-1"),              # x <= tx + 0.65*tw
+        El("text", (0.2148, 0.460, 0.0556, 0.0208), "-1"),              # y <= ty + 0.65*th
+        El("text", (0.230, 0.4875, 0.0556, 0.0208), "-1"),              # x + w > tx + tw
+    ):
+        assert not training.is_tile_stamina_cost_badge(bad_el, tile, {1})
+
+    # 2. Isolated `tmp_path` campaign & masterdata setup matching Saki W17 `特別指導`.
+    data_root = Path(os.environ.get("GK_DATA", "/media/gakumas/data"))
+    if not (data_root / "master" / "customs.json").exists():
+        pytest.skip("master customs.json not present")
+    (tmp_path / "master").symlink_to(data_root / "master")
+
+    def _make_w17_confirm_view(
+        ts: float,
+        *,
+        stamina_el: El | None = None,
+        extra_elements: list[El] = (),
+    ) -> View:
+        els = [
+            El("button", (0.0556, 0.025, 0.3963, 0.099), "-70", "secondary"),
+            El("button", (0.037, 0.1417, 0.7667, 0.049), "カスタマイズ実行確認", "secondary"),
+            El("text", (0.4093, 0.3198, 0.0315, 0.0177), "P"),
+            El("text", (0.4241, 0.2781, 0.1519, 0.0281), "元気追加"),
+            El("text", (0.4889, 0.3167, 0.0593, 0.025), "70"),
+            El("button", (0.0741, 0.6604, 0.4852, 0.075), "205", "secondary"),
+            El("button", (0.5593, 0.6604, 0.3667, 0.075), "135", "secondary"),
+            El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "実行する", "primary"),
+            El("text", (0.4648, 0.0531, 0.1278, 0.026), "43/43"),
+            El("text", (0.5074, 0.0844, 0.0963, 0.0312), "205"),
+            El("text", (0.0852, 0.2188, 0.8222, 0.0208), "Pポイントを消費して以下のカスタマイズを実行します"),
+            El("text", (0.0759, 0.3573, 0.1204, 0.0302), "実行後"),
+            El("text", (0.2204, 0.4115, 0.037, 0.0187), "3", badge=True),
+            El("text", (0.2907, 0.4, 0.3074, 0.0302), "気まぐれハート+"),
+            El("text", (0.4093, 0.4281, 0.1222, 0.026), "元気+3"),
+            El("text", (0.4093, 0.4531, 0.1556, 0.0281), "やる気+6"),
+            El("text", (0.3611, 0.4813, 0.4481, 0.024), "スキルカード使用数追加+1"),
+            El("text", (0.3185, 0.5073, 0.3222, 0.024), "スキルカードを引く"),
+            El("text", (0.3167, 0.5323, 0.6093, 0.0271), "眠気を山札のランダムな位置に生成"),
+            El("text", (0.3574, 0.5573, 0.1759, 0.0281), "元気+4"),
+            El("text", (0.2926, 0.5865, 0.3481, 0.024), "重複不可レッスン中1回"),
+            El("text", (0.3593, 0.7729, 0.3111, 0.0208), "次回以降表示しない"),
+            El("text", (0.1852, 0.8094, 0.6296, 0.025), "「メ二ュ>設定」からいつでも変更できます。"),
+            El("badge", (0.237, 0.45, 0.0204, 0.0115), ""),
+            tile,
+            El("tile", (0.0519, 0.9073, 0.0852, 0.0531), "センブリソーダ", tile_class="drink", ref={"kind": "drink", "id": 13}),
+        ]
+        if stamina_el is not None:
+            els.append(stamina_el)
+        els.extend(extra_elements)
+        return View(els, ts, (540, 960))
+
+    run_id = "20261230-140344-初-legend-花海咲季_Agitato_"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    seed_st = produce.ProduceState(
+        run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="花海咲季【Agitato】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    seed_st.week = 17
+    seed_st.total_weeks = 18
+    seed_st.midterm_week = 10
+    seed_st.p_points = 205
+    seed_st.stamina = 43
+    seed_st.max_stamina = 43
+    seed_st.stats = {"vo": 713, "da": 1179, "vi": 2218}
+    seed_st.deck = ["気まぐれハート+"]
+    seed_st.campaign_origin = run_id
+    seed_st.final_visit_confirmed = True
+    step_master = next(
+        s for s in produce._training_steps("気まぐれハート+", seed_st)
+        if s["option_label"] == "元気追加"
+    )
+    variant = step_master["record"]
+    cost = step_master["cost"]
+    assert cost == 70
+    seed_st.history = [
+        {
+            "screen": "week_schedule",
+            "week": 17,
+            "p_points": 205,
+            "planned_tap": {"label": "特别指導", "point": [0.6121, 0.8427], "reason": "go"},
+            "recommendation": {"kind": "special_guidance"},
+        },
+        {
+            "screen": "week_schedule",
+            "week": 17,
+            "p_points": 205,
+            "planned_tap": {"label": "特别指導", "point": [0.6111, 0.8333], "reason": "confirm"},
+            "recommendation": {"kind": "confirm_selected"},
+        },
+        {
+            "screen": "consult",
+            "week": 17,
+            "p_points": 205,
+            "planned_tap": {"label": "気まぐれハート", "point": [0.8333, 0.5532], "reason": "pick"},
+            "recommendation": {
+                "best": {
+                    "kind": "select_custom_card",
+                    "target": "気まぐれハート+",
+                    "option": "元気追加",
+                    "step_label": "元気追加",
+                    "cost": cost,
+                    "slot": [8, 6],
+                }
+            },
+        },
+        {
+            "screen": "consult",
+            "week": 17,
+            "p_points": 205,
+            "planned_tap": {"label": "カスタマイズ", "point": [0.5009, 0.8479], "reason": "open"},
+            "recommendation": {
+                "best": {
+                    "kind": "tap_customize",
+                    "target": "気まぐれハート+",
+                    "slot": [8, 6],
+                    "option": "元気追加",
+                    "step_label": "元気追加",
+                    "cost": cost,
+                }
+            },
+        },
+        {
+            "screen": "consult",
+            "week": 17,
+            "p_points": 205,
+            "planned_tap": {"label": "元気追加", "point": [0.5001, 0.6635], "reason": "preview"},
+            "recommendation": {
+                "best": {
+                    "kind": "select_custom_option",
+                    "target": "気まぐれハート+",
+                    "option": "元気追加",
+                    "step_label": "元気追加",
+                    "cost": cost,
+                    "variant": variant,
+                }
+            },
+        },
+        {
+            "screen": "consult",
+            "week": 17,
+            "p_points": 205,
+            "planned_tap": {"label": "実行する", "point": [0.6899, 0.8469], "reason": "review"},
+            "recommendation": {
+                "best": {
+                    "kind": "tap_customize_confirm",
+                    "target": "気まぐれハート+",
+                    "option": "元気追加",
+                    "step_label": "元気追加",
+                    "cost": cost,
+                    "variant": variant,
+                }
+            },
+        },
+    ]
+    saved = seed_st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+
+    # 3. Positive: wide `-1` (`w/tw = 0.278`) and narrow `-1` (`w/tw = 0.060`) both trim into
+    # Rust's `[0.04, 0.25)*tw` band, pass `verify()`, `plan()`, and `ProduceGuard.check_training()`.
+    for badge in (wide_badge, narrow_badge):
+        v1 = _make_w17_confirm_view(1798639900.0, stamina_el=badge)
+        v2 = _make_w17_confirm_view(1798639901.0, stamina_el=badge)
+        rv = training_debit.receipt_lines(v2)
+        stripped = [e for e in rv.elements if e.kind == "text" and e.text == "1"]
+        assert len(stripped) == 1
+        assert 0.04 <= stripped[0].box[2] / tile.box[2] < 0.25
+        assert stripped[0].box[0] + stripped[0].box[2] == pytest.approx(badge.box[0] + badge.box[2])
+        st = produce.ProduceState("replay-72m", scenario="初", difficulty="legend", idol="花海咲季【Agitato】", plan="ロジック", dry_run=False)
+        produce._restore_training_menu(tmp_path, st, run_id, (v1, v2), frames=(frame, frame))
+        step = training_debit.quoted_step(st)
+        ex = training_debit.verify(v2, st, step, frame)
+        assert ex is not None and ex.text == "実行する"
+        st.training_authorization = (v2.ts, ex.centre)
+        rep = asyncio.run(training_debit.plan(SimpleNamespace(frame=lambda: _async_val(frame)), v2, st, {"parsed": {}}))
+        tap = rep["planned_tap"]
+        assert tap is not None and tap["label"] == "実行する"
+        assert ProduceGuard().check_training(v2, tap["label"], tap["reason"], tuple(tap["point"]), st, tmp_path)["decision"] == "allow"
+
+    # 4. Negative fail-closed: wrong stamina cost, oversized badge, duplicate badge, or stray `-1`
+    # outside the tile corner must all be rejected by BOTH `verify()` and `ProduceGuard.check_training()`.
+    st_neg = produce.ProduceState("replay-72m-neg", scenario="初", difficulty="legend", idol="花海咲季【Agitato】", plan="ロジック", dry_run=False)
+    v_ok1 = _make_w17_confirm_view(1798639900.0, stamina_el=wide_badge)
+    v_ok2 = _make_w17_confirm_view(1798639901.0, stamina_el=wide_badge)
+    produce._restore_training_menu(tmp_path, st_neg, run_id, (v_ok1, v_ok2), frames=(frame, frame))
+    step_neg = training_debit.quoted_step(st_neg)
+    lv_neg = ",".join(map(str, step_neg["record"]["pick_counts"]))
+    reason_neg = f"confirm verified training at {step_neg['cost']}P {st_neg.tokubetsu_target_card} {step_neg['option_label']} {lv_neg}"
+    for bad_view in (
+        _make_w17_confirm_view(1798639902.0, stamina_el=El("text", (0.2148, 0.4875, 0.0556, 0.0208), "-2")),
+        _make_w17_confirm_view(1798639902.0, stamina_el=El("text", (0.210, 0.4875, 0.066, 0.0208), "-1")),
+        _make_w17_confirm_view(
+            1798639902.0,
+            stamina_el=wide_badge,
+            extra_elements=[El("text", (0.220, 0.485, 0.045, 0.020), "-1")],
+        ),
+        _make_w17_confirm_view(
+            1798639902.0,
+            stamina_el=wide_badge,
+            extra_elements=[El("text", (0.40, 0.08, 0.05, 0.025), "-1")],
+        ),
+    ):
+        assert training_debit.verify(bad_view, st_neg, step_neg, frame) is None
+        exec_el = next(e for e in bad_view.all("button") if e.text == "実行する")
+        st_neg.training_execution = (bad_view.ts, exec_el.centre, reason_neg)
+        with pytest.raises(produce_guard.GuardBlocked):
+            ProduceGuard().check_training(bad_view, exec_el.text, reason_neg, exec_el.centre, st_neg, tmp_path)
+
+    # 5. Optional on-box saved-frame replay when `/tmp/speedrun_paused10_*` exists (real `tile_evidence`).
+    saved_scene = Path("/tmp/speedrun_paused10_scene.json")
+    saved_frame = Path("/tmp/speedrun_paused10.jpg")
+    if saved_scene.exists() and saved_frame.exists():
+        import cv2
+
+        monkeypatch.undo()
+        raw_saved = json.loads(saved_scene.read_text(encoding="utf-8"))
+        v_disk = View.parse(raw_saved["payload"])
+        v_disk = View(v_disk.elements, raw_saved["ts"], v_disk.size)
+        v_disk2 = replace(v_disk, ts=v_disk.ts + 0.5)
+        frame_disk = cv2.imread(str(saved_frame))
+        st_live = produce.ProduceState("replay-72m-disk", scenario="初", difficulty="legend", idol="花海咲季【Agitato】", plan="ロジック", dry_run=False)
+        produce._restore_training_menu(tmp_path, st_live, run_id, (v_disk, v_disk2), frames=(frame_disk, frame_disk))
+        step_live = training_debit.quoted_step(st_live)
+        ex_live = training_debit.verify(v_disk2, st_live, step_live, frame_disk)
+        assert ex_live is not None and ex_live.text == "実行する"
+        st_live.training_authorization = (v_disk2.ts, ex_live.centre)
+        rep_live = asyncio.run(training_debit.plan(SimpleNamespace(frame=lambda: _async_val(frame_disk)), v_disk2, st_live, {"parsed": {}}))
+        tap_live = rep_live["planned_tap"]
+        assert tap_live is not None and tap_live["label"] == "実行する"
+        assert ProduceGuard().check_training(v_disk2, tap_live["label"], tap_live["reason"], tuple(tap_live["point"]), st_live, tmp_path)["decision"] == "allow"
+
+
+async def _async_val(val):
+    return val

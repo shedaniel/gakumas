@@ -409,7 +409,7 @@ def is_tile_stamina_cost_badge(el: El, tile: El, allowed_costs: set[int]) -> boo
         and y > ty + 0.65 * th
         and x + w <= tx + tw
         and y + h <= ty + th
-        and 0.04 <= w / tw <= 0.25
+        and 0.04 <= w / tw <= 0.32
         and 0.06 <= h / th <= 0.28
     )
 
