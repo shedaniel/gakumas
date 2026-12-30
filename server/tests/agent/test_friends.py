@@ -1347,3 +1347,137 @@ def test_wave72b_follow_friends_starts_from_parked_profile_and_follows_three_ids
     assert ("tap", "只 フォロ-解除") not in run.events
     assert ("tap", "名刺プロック") not in run.events
     assert ("tap", "只名刺をもらう") not in run.events
+
+
+# ---------------------------------------------------------------------------
+# Wave 72C: Truncated `"フォロ"` on verified `state="primary"` Profile button
+# ---------------------------------------------------------------------------
+
+def _paused3_profile_view(
+    *,
+    pid: str = "N6UVFTEA",
+    follow_text: str = "フォロ",
+    follow_kind: str = "button",
+    follow_state: str = "primary",
+    extra: tuple[El, ...] = (),
+) -> View:
+    """Reproduces `/tmp/follow_friends_paused3_scene.json` (truncated `"フォロ"` primary button)."""
+    return _view(
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "プロフィール", "secondary"),
+        El("button", (0.7852, 0.0396, 0.1722, 0.0312), "名刺プロック", "secondary"),
+        El("button", (0.4333, 0.4083, 0.2556, 0.0458), "只名刺をもらう", "primary"),
+        El(follow_kind, (0.7074, 0.4083, 0.2556, 0.0458), follow_text, follow_state),
+        El("button", (0.0389, 0.8208, 0.4611, 0.0583), "基本情報", "secondary"),
+        El("button", (0.5, 0.8208, 0.463, 0.0583), "活動履歴", "secondary"),
+        El("text", (0.2944, 0.3375, 0.2204, 0.0208), f"PID {pid}"),
+        El("text", (0.0833, 0.5302, 0.1315, 0.026), "PLv 85"),
+        El("icon", (0.3741, 0.925, 0.0815, 0.0458), "back"),
+        El("icon", (0.0815, 0.925, 0.0778, 0.0458), "home"),
+        El("icon", (0.8704, 0.9292, 0.0704, 0.0396), "menu"),
+        *extra,
+    )
+
+
+def test_wave72c_paused3_scene_replay_and_direct_follow():
+    saved = Path("/tmp/follow_friends_paused3_scene.json")
+    views = [_paused3_profile_view()]
+    if saved.exists():
+        raw_scene = json.loads(saved.read_text(encoding="utf-8"))
+        views.append(View.parse(raw_scene["payload"]))
+
+    for v in views:
+        assert friends._is_profile_screen(v) is True
+        assert friends._ocr_has_friend_id(v, "N6UVFTEA") is True
+        friends._guard_scene(v)
+        outcome, target = friends._classify_search_result(v)
+        assert outcome == "followable"
+        assert target is not None
+        assert target.kind == "button"
+        assert target.state == "primary"
+        assert target.text == "フォロ"
+        assert target.box == (0.7074, 0.4083, 0.2556, 0.0458)
+
+    # Icon-prefixed truncated `"只 フォロ"` on a primary Profile button is also accepted.
+    v_icon = _paused3_profile_view(follow_text="只 フォロ", follow_state="primary")
+    outcome, target = friends._classify_search_result(v_icon)
+    assert outcome == "followable"
+    assert target is not None and target.text == "只 フォロ"
+
+    # End-to-end replay starting directly on the parked paused3 Profile screen.
+    run = ScriptedRun(
+        {"ids": "N6UVFTEA"},
+        [_paused3_profile_view(follow_text="フォロー解除", follow_state="secondary")],
+        initial_view=views[-1],
+    )
+    summary = asyncio.run(friends.follow_friends(run))  # type: ignore[arg-type]
+    assert summary == "followed=['N6UVFTEA'], already=[], not_found=[]"
+    assert run.home_calls == 1
+    assert run.events == [("tap", "フォロ")]
+    assert ("tap", "名刺プロック") not in run.events
+    assert ("tap", "只名刺をもらう") not in run.events
+
+
+@pytest.mark.parametrize(
+    "follow_kind,follow_state,follow_text",
+    [
+        ("button", "secondary", "フォロ"),
+        ("button", "dim", "フォロ"),
+        ("button", "", "フォロ"),
+        ("button", "secondary", "只 フォロ"),
+        ("button", "dim", "只 フォロ"),
+        ("text", "primary", "フォロ"),
+        ("text", "", "フォロ"),
+        ("button", "primary", "未フォロ"),
+        ("button", "primary", "非フォロ"),
+        ("button", "primary", "をフォロ"),
+        ("button", "primary", "名刺フォロ"),
+        ("button", "primary", "相互フォロ"),
+        ("button", "primary", "フォロワー"),
+        ("button", "primary", "ブロック フォロ"),
+        ("button", "primary", "通報 フォロ"),
+    ],
+)
+def test_wave72c_truncated_follow_fail_closed_negatives(
+    follow_kind: str,
+    follow_state: str,
+    follow_text: str,
+):
+    v = _paused3_profile_view(
+        follow_kind=follow_kind,
+        follow_state=follow_state,
+        follow_text=follow_text,
+    )
+    assert friends._classify_search_result(v) == ("pending", None)
+    assert friends._is_follow_done(v) is False
+
+
+def test_wave72c_truncated_follow_rejected_off_profile_and_in_modals():
+    # Non-profile screen (even with a primary "フォロ" button) must stay pending.
+    non_profile = _view(
+        El("text", (0.10, 0.45, 0.40, 0.04), "テストP"),
+        El("button", (0.65, 0.45, 0.25, 0.06), "フォロ", "primary"),
+    )
+    assert friends._is_profile_screen(non_profile) is False
+    assert friends._classify_search_result(non_profile) == ("pending", None)
+
+    # Friends list bottom secondary `"フォロ"` tab must stay pending.
+    assert friends._classify_search_result(_live_friend_list_view()) == ("pending", None)
+
+    # Profile screen with an open dialog must NOT accept truncated `"フォロ"`.
+    with_dialog = _paused3_profile_view(
+        extra=(El("dialog", (0.08, 0.30, 0.84, 0.35), "確認"),),
+    )
+    assert friends._is_profile_screen(with_dialog) is False
+    assert friends._classify_search_result(with_dialog) == ("pending", None)
+
+    # Confirm modal button reading only `"フォロ"` must NOT be accepted.
+    confirm_modal = _view(
+        El("dialog", (0.08, 0.30, 0.84, 0.35), "フォロー確認"),
+        El("button", (0.15, 0.56, 0.30, 0.06), "キャンセル", "secondary"),
+        El("button", (0.55, 0.56, 0.30, 0.06), "フォロ", "primary"),
+    )
+    assert friends._find_follow_confirm_button(confirm_modal) is None
+
+    # Default _canonical_follow_button_label("フォロ") stays rejected.
+    assert friends._canonical_follow_button_label("フォロ") == ""
+    assert friends._canonical_follow_button_label("只 フォロ") == ""

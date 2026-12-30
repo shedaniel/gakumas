@@ -461,11 +461,17 @@ def _is_icon_noise_prefix(prefix: str) -> bool:
     return _CJK_IDEOGRAPH_RE.search(prefix) is None
 
 
-def _canonical_follow_button_label(text: str | None) -> str:
+def _canonical_follow_button_label(
+    text: str | None,
+    *,
+    allow_truncated: bool = False,
+) -> str:
     """Canonicalize follow-button OCR text (dash lookalikes + optional leading icon noise).
 
     Returns one of `_CANONICAL_FOLLOW_LABELS` on an exact or icon-prefixed match, or `""`
     otherwise. Strictly rejects forbidden cues (`ブロック`/`プロック`/`通報`/`削除`).
+    When `allow_truncated=True`, also accepts `"フォロ"` (dropped trailing `ー`, with
+    optional leading icon noise) as `"フォロー"` for `state == "primary"` Profile buttons.
     """
     s = _norm_follow_label(text)
     if not s:
@@ -480,6 +486,10 @@ def _canonical_follow_button_label(text: str | None) -> str:
             prefix = s[: -len(label)]
             if _is_icon_noise_prefix(prefix):
                 return label
+    if allow_truncated and s.endswith("フォロ"):
+        prefix = s[: -len("フォロ")]
+        if _is_icon_noise_prefix(prefix):
+            return "フォロー"
     return ""
 
 
@@ -547,9 +557,10 @@ def _classify_search_result(v: View) -> tuple[str, El | None]:
 
     id_tab = _find_id_search_tab(v)
     search_btn = _find_search_button(v, allow_dim=True)
+    on_profile = _is_profile_screen(v)
     already_labels = (
         _PROFILE_ALREADY_FOLLOWED_LABELS
-        if _is_profile_screen(v)
+        if on_profile
         else _ALREADY_FOLLOWED_LABELS
     )
 
@@ -566,7 +577,10 @@ def _classify_search_result(v: View) -> tuple[str, El | None]:
         e for e in v.elements
         if e.kind in ("button", "text")
         and e.state != "dim"
-        and _canonical_follow_button_label(e.text) in _FOLLOW_BUTTON_LABELS
+        and _canonical_follow_button_label(
+            e.text,
+            allow_truncated=(on_profile and e.kind == "button" and e.state == "primary"),
+        ) in _FOLLOW_BUTTON_LABELS
         and not _in_search_header(e, id_tab, search_btn)
     ]
     follow_btns = [e for e in follow_cands if e.kind == "button"]
