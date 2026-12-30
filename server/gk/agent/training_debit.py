@@ -26,8 +26,31 @@ _CONFIRM_BADGE_LABELS = frozenset((
 ))
 
 
+_HEADER_PREFIX_FORBIDDEN_RE = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff¥￥$+\-−*×Pp]")
+
+
+def _is_header_el(el: El) -> bool:
+    """True for the `カスタマイズ実行確認` modal header, allowing at most one leading
+    non-Japanese, non-currency icon-glyph misread (e.g. `9 カスタマイズ実行確認`)."""
+    if el.kind not in ("button", "text") or el.state == "primary":
+        return False
+    t = norm(el.text)
+    if t == HEADER:
+        return True
+    return (
+        len(t) == len(HEADER) + 1
+        and t.endswith(HEADER)
+        and not _HEADER_PREFIX_FORBIDDEN_RE.search(t[0])
+    )
+
+
+def _header_el(view: View) -> El | None:
+    hits = [e for e in view.elements if _is_header_el(e)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def present(view):
-    return any(norm(e.text) == HEADER for e in view.elements)
+    return any(_is_header_el(e) for e in view.elements)
 
 
 def _only(view, text):
@@ -364,8 +387,10 @@ def receipt_lines(view):
         if (e.kind == "text" and not e.state and norm(e.text) != SETTINGS_NOTE
                 and ocr_norm.match_canonical(e.text, (SETTINGS_NOTE,)) == SETTINGS_NOTE):
             edits[id(e)] = [replace(e, text=SETTINGS_NOTE)]
-    header_el = _only(view, HEADER)
+    header_el = _header_el(view)
     if header_el is not None:
+        if norm(header_el.text) != HEADER:
+            edits[id(header_el)] = [replace(header_el, text=HEADER)]
         hx, hy, _, hh = header_el.box
         for e in view.elements:
             if _is_above_header_bg_chrome(e, header_el, view.ts):
@@ -961,7 +986,7 @@ def transition_wait(state, view):
 
 def _incomplete_debit(view, state=None):
     """Missing fixed layout labels or blurred HUD balance require fresh/2x OCR."""
-    header_el = _only(view, HEADER)
+    header_el = _header_el(view)
     labels = {norm(e.text) for e in view.elements}
     if view.dialog or header_el is None:
         return False
@@ -1050,7 +1075,7 @@ async def enrich_view(run, view, frame, state=None):
     if reader is None:
         return view
     H, W = frame.shape[:2]
-    header_el = _only(view, HEADER)
+    header_el = _header_el(view)
     if header_el is not None:
         cands = _above_header_balance_cands(view, header_el)
         if (len(cands) == 1 and cands[0].kind == "text" and not norm(cands[0].text).isdigit()

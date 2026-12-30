@@ -5854,3 +5854,291 @@ def test_w9_post_receipt_settled_debit_toast_returns_to_list_and_fails_closed(tm
         assert rep_saved["planned_tap"] is not None
         assert rep_saved["planned_tap"]["label"] == "一覧に戻る"
         assert guard.check_tap(v_saved, rep_saved["planned_tap"]["label"], rep_saved["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_wave72j_training_confirm_icon_prefixed_header_unit():
+    """Wave 72J: `training_debit._is_header_el` / `_header_el` / `present` accept at most one
+    leading non-Japanese, non-currency icon-glyph misread (e.g. `9 カスタマイズ実行確認`) on
+    non-primary `button`/`text` headers, while failing closed on primary buttons, dialogs,
+    multi-char/Japanese/currency/sign prefixes, trailing text, and duplicate headers."""
+    from gk.agent import training_debit
+
+    box = (0.037, 0.1417, 0.7667, 0.049)
+
+    for el in (
+        El("button", box, "カスタマイズ実行確認", "secondary"),
+        El("text", box, "カスタマイズ実行確認"),
+        El("button", box, "9 カスタマイズ実行確認", "secondary"),
+        El("button", box, "9カスタマイズ実行確認", "secondary"),
+        El("button", box, "● カスタマイズ実行確認", "secondary"),
+        El("text", box, "Q カスタマイズ実行確認"),
+    ):
+        v = View([el], 100.0)
+        assert training_debit._is_header_el(el) is True
+        assert training_debit.present(v) is True
+        assert training_debit._header_el(v) is el
+
+    for bad in (
+        El("button", box, "カスタマイズ実行確認", "primary"),
+        El("button", box, "9 カスタマイズ実行確認", "primary"),
+        El("dialog", box, "カスタマイズ実行確認"),
+        El("tile", box, "カスタマイズ実行確認", tile_class="card"),
+        El("button", box, "10 カスタマイズ実行確認", "secondary"),
+        El("button", box, "あカスタマイズ実行確認", "secondary"),
+        El("button", box, "ジュエル カスタマイズ実行確認", "secondary"),
+        El("button", box, "¥ カスタマイズ実行確認", "secondary"),
+        El("button", box, "￥カスタマイズ実行確認", "secondary"),
+        El("button", box, "$カスタマイズ実行確認", "secondary"),
+        El("button", box, "P カスタマイズ実行確認", "secondary"),
+        El("button", box, "pカスタマイズ実行確認", "secondary"),
+        El("button", box, "- カスタマイズ実行確認", "secondary"),
+        El("button", box, "+カスタマイズ実行確認", "secondary"),
+        El("button", box, "×カスタマイズ実行確認", "secondary"),
+        El("button", box, "カスタマイズ実行確認テスト", "secondary"),
+        El("button", box, "購入確認", "secondary"),
+    ):
+        v = View([bad], 100.0)
+        assert training_debit._is_header_el(bad) is False, f"unexpected match for {bad}"
+        assert training_debit.present(v) is False, f"unexpected present for {bad}"
+        assert training_debit._header_el(v) is None
+
+    # Duplicate headers: `present()` stays True so it never falls through to generic
+    # `confirm_dialog`, while `_header_el()` fails closed (`None`).
+    v_dup = View(
+        [
+            El("button", box, "カスタマイズ実行確認", "secondary"),
+            El("button", (0.037, 0.20, 0.7667, 0.049), "9 カスタマイズ実行確認", "secondary"),
+        ],
+        100.0,
+    )
+    assert training_debit.present(v_dup) is True
+    assert training_debit._header_el(v_dup) is None
+
+
+def test_wave72j_saki_w9_confirm_modal_icon_prefixed_header_replay(tmp_path, monkeypatch):
+    """Wave 72J: Replay Speedrun Idol #1 (`花海咲季【Agitato】`) W9 `特別指導`
+    `カスタマイズ実行確認` modal (`えいえいおー+` `やる気分パラメータ追加` `70P`, `130→60`):
+    when 1x OCR merges the left icon as `9 カスタマイズ実行確認`, `training_debit.present()`,
+    `_restore_training_menu()`, `verify()`, `receipt_lines()`, and Rust `guard_check_training`
+    must all recognize and verify the modal cleanly instead of falling through to generic
+    `confirm_dialog` (`blind_confirm`), while still failing closed on forbidden prefixes or danger."""
+    from dataclasses import replace
+    from pathlib import Path
+    from gk.agent import produce_guard, training_debit
+
+    data_root = Path("/media/gakumas/data")
+    if not (data_root / "master" / "customs.json").exists():
+        pytest.skip("master customs.json not present")
+    (tmp_path / "master").symlink_to(data_root / "master")
+
+    def _make_saki_confirm_view(
+        ts: float,
+        *,
+        header_text: str = "9 カスタマイズ実行確認",
+        extra_elements: list[El] = (),
+    ) -> View:
+        els = [
+            El("button", (0.0556, 0.025, 0.3963, 0.099), "-70", "secondary"),
+            El("button", (0.037, 0.1417, 0.7667, 0.049), header_text, "secondary"),
+            El("text", (0.3833, 0.2708, 0.2315, 0.025), "やる気分パラメー"),
+            El("text", (0.4481, 0.2875, 0.1019, 0.025), "夕追加"),
+            El("text", (0.4889, 0.3167, 0.0593, 0.025), "70"),
+            El("button", (0.0741, 0.6604, 0.4185, 0.075), "130", "secondary"),
+            El("button", (0.4926, 0.6604, 0.1463, 0.075), "→", "secondary"),
+            El("button", (0.6389, 0.6604, 0.287, 0.075), "60", "secondary"),
+            El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "実行する", "primary"),
+            El("text", (0.4519, 0.051, 0.1426, 0.0292), "39/43"),
+            El("text", (0.5074, 0.0844, 0.1, 0.0312), "150"),
+            El("text", (0.0833, 0.2167, 0.8241, 0.024), "Pポイントを消費して以下のカスタマイズを実行します"),
+            El("text", (0.0759, 0.3573, 0.1204, 0.0302), "実行後"),
+            El("text", (0.2944, 0.4021, 0.2667, 0.0281), "えいえいお一+"),
+            El("text", (0.2278, 0.4125, 0.0278, 0.0115), "2"),
+            El("text", (0.3667, 0.424, 0.1852, 0.0344), "元気+2"),
+            El("text", (0.413, 0.4552, 0.1685, 0.0281), "やる気+4"),
+            El("text", (0.4185, 0.4854, 0.4722, 0.024), "やる気の110％分パラメータ上"),
+            El("text", (0.2944, 0.5146, 0.0407, 0.0229), "昇"),
+            El("text", (0.3574, 0.7708, 0.3148, 0.024), "次回以降表示しない"),
+            El("text", (0.187, 0.8094, 0.6278, 0.025), "「メニュ>設定」からいつでも変更できます。"),
+            El("badge", (0.237, 0.45, 0.0204, 0.0115), ""),
+            El("tile", (0.0778, 0.4031, 0.2, 0.1125), "えいえいおー", tile_class="card", ref={"kind": "card", "id": 78}),
+            *extra_elements,
+        ]
+        return View(els, ts, (540, 960))
+
+    run_id = "20261230-130514-wave72j-saki"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    seed_st = produce.ProduceState(
+        run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="花海咲季【Agitato】",
+        plan="ロジック",
+        dry_run=False,
+    )
+    seed_st.campaign_origin = run_id
+    seed_st.week = 9
+    seed_st.total_weeks = 18
+    seed_st.midterm_week = 10
+    seed_st.p_points = 130
+    seed_st.deck = ["えいえいおー+", "ワクワクが止まらない+"]
+    step_master = next(
+        s for s in produce._training_steps("えいえいおー+", seed_st)
+        if s["option_label"] == "やる気分パラメータ追加"
+    )
+    variant = step_master["record"]
+    cost = step_master["cost"]
+    assert cost == 70
+    seed_st.history = [
+        {
+            "screen": "week_schedule",
+            "week": 9,
+            "p_points": 200,
+            "planned_tap": {"label": "特別指導", "point": [0.614, 0.782], "reason": "select special guidance"},
+            "recommendation": {"kind": "special_guidance"},
+        },
+        {
+            "screen": "consult",
+            "week": 9,
+            "p_points": 130,
+            "planned_tap": {"label": "えいえいおー+", "point": [0.5, 0.677], "reason": "select"},
+            "recommendation": {
+                "best": {
+                    "kind": "select_custom_card",
+                    "target": "えいえいおー+",
+                    "option": "やる気分パラメータ追加",
+                    "step_label": "やる気分パラメータ追加",
+                    "cost": cost,
+                    "slot": [5, 7],
+                }
+            },
+        },
+        {
+            "screen": "consult",
+            "week": 9,
+            "p_points": 130,
+            "planned_tap": {"label": "カスタマイズ", "point": [0.5009, 0.84785], "reason": "open"},
+            "recommendation": {
+                "best": {
+                    "kind": "tap_customize",
+                    "target": "えいえいおー+",
+                    "slot": [5, 7],
+                    "option": "やる気分パラメータ追加",
+                    "step_label": "やる気分パラメータ追加",
+                    "cost": cost,
+                }
+            },
+        },
+        {
+            "screen": "consult",
+            "week": 9,
+            "p_points": 130,
+            "planned_tap": {"label": "やる気分パラメー", "point": [0.5, 0.6635], "reason": "preview"},
+            "recommendation": {
+                "best": {
+                    "kind": "select_custom_option",
+                    "target": "えいえいおー+",
+                    "option": "やる気分パラメータ追加",
+                    "step_label": "やる気分パラメータ追加",
+                    "cost": cost,
+                    "variant": variant,
+                }
+            },
+        },
+        {
+            "screen": "consult",
+            "week": 9,
+            "p_points": 130,
+            "planned_tap": {"label": "実行する", "point": [0.6898, 0.8469], "reason": "review"},
+            "recommendation": {
+                "best": {
+                    "kind": "tap_customize_confirm",
+                    "target": "えいえいおー+",
+                    "option": "やる気分パラメータ追加",
+                    "step_label": "やる気分パラメータ追加",
+                    "cost": cost,
+                    "variant": variant,
+                }
+            },
+        },
+    ]
+    saved = seed_st.to_dict()
+    saved["status"] = "stopped"
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved, ensure_ascii=False))
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    monkeypatch.setattr(training, "tile_evidence", lambda _f, _t: (True, False))
+
+    # Positive: both `9 カスタマイズ実行確認` and clean `カスタマイズ実行確認` restore, verify,
+    # normalize for Rust `guard_check_training`, and allow the verified `実行する` tap.
+    for hdr in ("9 カスタマイズ実行確認", "カスタマイズ実行確認"):
+        v1 = _make_saki_confirm_view(1798636478.0, header_text=hdr)
+        v2 = _make_saki_confirm_view(1798636479.0, header_text=hdr)
+        assert training_debit.present(v1) is True
+        assert training_debit._incomplete_debit(v1) is False
+        st = produce.ProduceState("replay-72j", scenario="初", difficulty="legend", idol="花海咲季【Agitato】", plan="ロジック")
+        produce._restore_training_menu(tmp_path, st, run_id, (v1, v2), frames=(frame, frame))
+        step = training_debit.quoted_step(st)
+        ex = training_debit.verify(v2, st, step, frame)
+        assert ex is not None
+        assert ex.text == "実行する"
+        levels = ",".join(map(str, step["record"]["pick_counts"]))
+        reason = f"confirm verified training at {step['cost']}P {st.tokubetsu_target_card} {step['option_label']} {levels}"
+        guard = ProduceGuard()
+        st.training_execution = (v2.ts, ex.centre, reason)
+        audit = guard.check_training(v2, ex.text, reason, ex.centre, st, tmp_path)
+        assert audit["decision"] == "allow"
+
+    # Negative: forbidden header prefix (`P カスタマイズ実行確認`, `10 カスタマイズ実行確認`)
+    # or any danger cue (`ジュエル`) must fail closed in `verify()` and `check_training()`.
+    st_neg = produce.ProduceState("replay-72j-neg", scenario="初", difficulty="legend", idol="花海咲季【Agitato】", plan="ロジック")
+    v_ok1 = _make_saki_confirm_view(1798636478.0)
+    v_ok2 = _make_saki_confirm_view(1798636479.0)
+    produce._restore_training_menu(tmp_path, st_neg, run_id, (v_ok1, v_ok2), frames=(frame, frame))
+    step_neg = training_debit.quoted_step(st_neg)
+    levels_neg = ",".join(map(str, step_neg["record"]["pick_counts"]))
+    reason_neg = f"confirm verified training at {step_neg['cost']}P {st_neg.tokubetsu_target_card} {step_neg['option_label']} {levels_neg}"
+    for bad_view in (
+        _make_saki_confirm_view(1798636480.0, header_text="P カスタマイズ実行確認"),
+        _make_saki_confirm_view(1798636480.0, header_text="10 カスタマイズ実行確認"),
+        _make_saki_confirm_view(
+            1798636480.0,
+            header_text="9 カスタマイズ実行確認",
+            extra_elements=[El("text", (0.20, 0.24, 0.30, 0.025), "ジュエル消費")],
+        ),
+    ):
+        assert training_debit.verify(bad_view, st_neg, step_neg, frame) is None
+        guard_neg = ProduceGuard()
+        exec_el = next(e for e in bad_view.all("button") if e.text == "実行する")
+        st_neg.training_execution = (bad_view.ts, exec_el.centre, reason_neg)
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard_neg.check_training(bad_view, exec_el.text, reason_neg, exec_el.centre, st_neg, tmp_path)
+
+    # Optional on-box saved-frame replay when `/tmp/speedrun_paused7_*` exists (real `tile_evidence`).
+    saved_scene = Path("/tmp/speedrun_paused7_scene.json")
+    saved_frame = Path("/tmp/speedrun_paused7.jpg")
+    if saved_scene.exists() and saved_frame.exists():
+        import cv2
+
+        monkeypatch.undo()
+        raw_saved = json.loads(saved_scene.read_text(encoding="utf-8"))
+        v_disk = View.parse(raw_saved["payload"])
+        v_disk = View(v_disk.elements, raw_saved["ts"], v_disk.size)
+        v_disk_prefixed = View(
+            [replace(e, text="9 カスタマイズ実行確認") if e.text == "カスタマイズ実行確認" else e for e in v_disk.elements],
+            v_disk.ts,
+            v_disk.size,
+        )
+        frame_disk = cv2.imread(str(saved_frame))
+        for v_live in (v_disk, v_disk_prefixed):
+            v_live2 = View(v_live.elements, v_live.ts + 1.0, v_live.size)
+            st_live = produce.ProduceState("replay-72j-disk", scenario="初", difficulty="legend", idol="花海咲季【Agitato】", plan="ロジック")
+            produce._restore_training_menu(tmp_path, st_live, run_id, (v_live, v_live2), frames=(frame_disk, frame_disk))
+            step_live = training_debit.quoted_step(st_live)
+            ex_live = training_debit.verify(v_live2, st_live, step_live, frame_disk)
+            assert ex_live is not None
+            lv = ",".join(map(str, step_live["record"]["pick_counts"]))
+            rsn = f"confirm verified training at {step_live['cost']}P {st_live.tokubetsu_target_card} {step_live['option_label']} {lv}"
+            st_live.training_execution = (v_live2.ts, ex_live.centre, rsn)
+            assert ProduceGuard().check_training(v_live2, ex_live.text, rsn, ex_live.centre, st_live, tmp_path)["decision"] == "allow"
