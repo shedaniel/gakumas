@@ -51,12 +51,28 @@ def _has_blocked_text(labels: list[str]) -> bool:
     return any(word in joined for word in BLOCK) or any(_JPY_PRICE_RE.search(t) for t in labels)
 
 
+def modal_payment_matches(prev_pay: dict | None, payment: dict | None) -> bool:
+    """True when a verified non-free confirmation modal payment matches the reserved request."""
+    if not prev_pay or not payment:
+        return False
+    prev_cur = prev_pay.get("currency")
+    cur = payment.get("currency")
+    cur_ok = (
+        cur == prev_cur
+        or (prev_cur == "retry_allowance" and cur == "item-produce_continue-1")
+    )
+    return (
+        cur_ok
+        and prev_pay.get("amount") == 1
+        and payment.get("amount") == 1
+        and (prev_pay.get("balance") is None or payment.get("balance") == prev_pay.get("balance"))
+    )
+
+
 def _ticket_confirm_dialog(view: View):
     """Verify a non-free `再挑戦確認` confirmation modal (ticket or remaining-retry count)
-    with zero jewel/blocked words. Returns `(confirm_button, payment_dict)` or `None`."""
+    with zero jewel/blocked words inside the modal. Returns `(confirm_button, payment_dict)` or `None`."""
     all_labels = _texts(view)
-    if _has_blocked_text(all_labels):
-        return None
     headers = [e for e in view.elements if norm(e.text) == "再挑戦確認"]
     if len(headers) != 1:
         return None
@@ -76,6 +92,8 @@ def _ticket_confirm_dialog(view: View):
         return None
     modal_els = [e for e in view.elements if e.text and e.centre[1] >= header.box[1] - 0.01]
     modal_labels = [norm(e.text) for e in modal_els]
+    if _has_blocked_text(modal_labels):
+        return None
     if any(_ZERO_REMAINING_RATIO.fullmatch(t) for t in modal_labels):
         return None
     if any("無料" in t for t in modal_labels):
@@ -103,6 +121,8 @@ def _ticket_confirm_dialog(view: View):
     joined_modal = "".join(modal_labels)
     has_prompt = any(p in joined_modal for p in _MODAL_PROMPTS)
     if "再挑戦チケット" in modal_labels and has_prompt:
+        if "残り再挑戦回数" in modal_labels and not any(_REMAINING_RATIO.fullmatch(t) for t in modal_labels):
+            return None
         balances = [int(m[1]) for t in modal_labels if (m := TICKET_BALANCE.fullmatch(t))]
         if len(balances) > 1 or balances == [0]:
             return None
@@ -127,7 +147,7 @@ def _ticket_confirm_dialog(view: View):
                     return None
                 if len(nums) == 2:
                     after = int(norm(nums[1].text))
-                    if before - after not in (0, 1):
+                    if before - after != 1:
                         return None
                 row_balance = before
         return confirm, {
@@ -150,11 +170,11 @@ def _payment(view):
     if free_dialog(view):
         return {"currency": "free", "amount": 0, "display": FREE}
     labels = _texts(view)
-    if _has_blocked_text(labels):
-        return None
     if "再挑戦確認" in labels and not any("再挑戦が可能ですが本当に終了しますか" in t for t in labels):
         verified = _ticket_confirm_dialog(view)
         return verified[1] if verified else None
+    if _has_blocked_text(labels):
+        return None
     ticket = [t for t in labels if "チケット" in t or "消費" in t or "無料" in t]
     if ticket == [FREE]:
         return {"currency": "free", "amount": 0, "display": FREE}
@@ -759,15 +779,7 @@ async def review(r, root, state, guard, view, report):
                 return hold("free retry balance changed")
             ctx["free_receipt"] = proof[1:]
         else:
-            prev_pay = ctx.get("payment") or {}
-            prev_cur = prev_pay.get("currency")
-            cur_ok = (
-                payment["currency"] == prev_cur
-                or (prev_cur == "retry_allowance" and payment["currency"] == "item-produce_continue-1")
-            )
-            if (not prev_pay or not cur_ok or prev_pay.get("amount") != 1 or payment["amount"] != 1
-                    or not 0 < view.ts - ctx["sent"] <= 30
-                    or (prev_pay.get("balance") is not None and payment.get("balance") != prev_pay.get("balance"))):
+            if not modal_payment_matches(ctx.get("payment"), payment) or not 0 < view.ts - ctx["sent"] <= 30:
                 return hold("ticket confirmation changed")
         decision = ctx["decision"]
         ctx["payment"] = payment

@@ -1542,3 +1542,167 @@ def test_wave67n_rival_name_with_yen_kanji_does_not_block_retry_and_prices_stay_
     audit = authorize(st, tmp_path, report, fresh, guard=guard)
     assert audit["decision"] == "allow"
     assert claim_unused.exists()
+
+
+def test_wave72q_ticket_confirm_modal_blurred_bg_and_resume(monkeypatch, tmp_path):
+    """Wave 72Q: Blurred background stamina advice above `再挑戦確認` (OCR-garbled
+    `体不足になってしまったたいですね`) must not false-trigger the `不足` guard on a
+    verified `再挑戦チケット` (`267 → 266`, `3/3`) confirmation modal, while jewel/shop/
+    missing-ticket/wrong-decrement/zero-or-missing-remaining cues inside the modal remain
+    strictly fail-closed, and `review_resume.confirm_free` resumes a reserved ticket modal."""
+    from pathlib import Path
+    from gk.agent import review_resume
+    from gk.agent.produce_guard import ProduceGuard
+    from gk.agent.scene import El, View
+    from gk.config import CONFIG
+
+    def paused15_modal(*extra, bg="体不足になってしまったたいですね 体力配分にをつてまう",
+                       before="267", after="266", left="3/3", include_ticket=True,
+                       include_left_ratio=True):
+        els = [
+            El("button", (0.3315, 0.1104, 0.6074, 0.051), bg, "secondary"),
+            El("button", (0.037, 0.4188, 0.7667, 0.05), "再挑戦確認", "dim"),
+            El("button", (0.0815, 0.7625, 0.2074, 0.0292), "所持", "primary"),
+            El("button", (0.0815, 0.8042, 0.2981, 0.0292), "残り再挑戦回数", "primary"),
+            El("button", (0.1259, 0.875, 0.3556, 0.0625), "X キャンセル", "secondary"),
+            El("button", (0.5222, 0.8771, 0.3519, 0.0583), "決定", "primary"),
+            El("text", (0.0519, 0.1115, 0.2019, 0.0479), "不合格"),
+            El("text", (0.087, 0.4969, 0.7926, 0.0208), "再挑戦チケットを消費して、試験に再挑戦しますか?"),
+            El("text", (0.087, 0.5198, 0.7981, 0.0208), "スキルカードを引く順番やライバルの行動が再抽選さ"),
+            El("text", (0.0833, 0.5406, 0.1111, 0.026), "れます"),
+            El("text", (0.0889, 0.5646, 0.7667, 0.024), "プロデュース終了を選択した場合は失敗となります"),
+            El("text", (0.4019, 0.7604, 0.0944, 0.0302), before),
+            El("text", (0.5667, 0.7656, 0.0389, 0.0177), "→"),
+            El("text", (0.6593, 0.7604, 0.0944, 0.0302), after),
+        ]
+        if include_ticket:
+            els.append(El("text", (0.3556, 0.6135, 0.2426, 0.025), "再挑戦チケット"))
+        if include_left_ratio and left is not None:
+            els.append(El("text", (0.6037, 0.801, 0.087, 0.0323), left))
+        els.extend(extra)
+        return View(els, time.time())
+
+    guard = ProduceGuard()
+
+    # 1. Garbled background `体不足` above modal header verifies cleanly.
+    v_ok = paused15_modal()
+    verified = retry._ticket_confirm_dialog(v_ok)
+    assert verified is not None
+    assert verified[0].text == "決定"
+    assert verified[1] == {
+        "currency": "item-produce_continue-1",
+        "amount": 1,
+        "display": "再挑戦チケット",
+        "balance": 267,
+    }
+    assert retry._payment(v_ok) == verified[1]
+    assert retry._control(v_ok, True) is verified[0]
+    assert not guard.classify(v_ok).dangerous
+
+    # 2. Full synthetic request -> ticket confirm flow with garbled background.
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st = setup()
+    rep1, fresh1 = plan(st, tmp_path, ranking("あと3回"), ranking("あと3回"))
+    assert rep1["recommendation"]["action"] == "retry_final"
+    assert authorize(st, tmp_path, rep1, fresh1, guard=guard)["phase"] == "request"
+    rep2, fresh2 = plan(st, tmp_path, paused15_modal(), paused15_modal())
+    assert rep2["recommendation"]["action"] == "confirm_final_ticket"
+    assert rep2["planned_tap"]["label"] == "決定"
+    assert rep2["planned_tap"]["final_retry"] is True
+    assert authorize(st, tmp_path, rep2, fresh2, guard=guard)["phase"] == "confirm"
+
+    # 3. Fail-closed negatives inside the modal: jewel/billing/shop/insufficient,
+    #    missing ticket label, non-1 decrement, zero/missing remaining retries.
+    for bad_cue in ("ジュエル", "ジュエル50", "購入", "ショップ", "有償", "課金",
+                    "チケット不足", "不足", "120円", "¥500", "あと0回"):
+        v_bad = paused15_modal(El("text", (0.2, 0.68, 0.3, 0.03), bad_cue))
+        assert retry._ticket_confirm_dialog(v_bad) is None, bad_cue
+        assert retry._payment(v_bad) is None, bad_cue
+
+    for bad_modal in (
+        paused15_modal(include_ticket=False),
+        paused15_modal(before="267", after="267"),
+        paused15_modal(before="267", after="265"),
+        paused15_modal(before="0", after="0"),
+        paused15_modal(left="0/3"),
+        paused15_modal(include_left_ratio=False),
+    ):
+        assert retry._ticket_confirm_dialog(bad_modal) is None
+        assert retry._payment(bad_modal) is None
+
+    # 4. Shared `modal_payment_matches` helper checks.
+    assert retry.modal_payment_matches(
+        {"currency": "retry_allowance", "amount": 1, "display": "あと3回"},
+        {"currency": "item-produce_continue-1", "amount": 1, "display": "再挑戦チケット", "balance": 267},
+    )
+    assert not retry.modal_payment_matches(
+        {"currency": "free", "amount": 0, "display": retry.FREE},
+        {"currency": "item-produce_continue-1", "amount": 1, "display": "再挑戦チケット", "balance": 267},
+    )
+    assert not retry.modal_payment_matches(
+        {"currency": "item-produce_continue-1", "amount": 1, "balance": 267},
+        {"currency": "item-produce_continue-1", "amount": 1, "balance": 266},
+    )
+
+    # 5. Saved-frame `/tmp/speedrun_paused15_scene.json` + live China run resume replay (read-only).
+    saved_scene = Path("/tmp/speedrun_paused15_scene.json")
+    if saved_scene.exists():
+        raw = json.loads(saved_scene.read_text())
+        payload = raw["payload"]
+
+        def paused15_view(ts):
+            return View(
+                [El(e["kind"], tuple(e["box"]), e.get("text", ""), e.get("state", "")) for e in payload["elements"]],
+                ts,
+            )
+
+        v_disk = paused15_view(time.time())
+        assert retry._payment(v_disk) == {
+            "currency": "item-produce_continue-1",
+            "amount": 1,
+            "display": "再挑戦チケット",
+            "balance": 267,
+        }
+        assert not guard.classify(v_disk).dangerous
+
+        root = CONFIG.data
+        cid = "20261230-154759-初-legend-倉本千奈_Wonder_Scale_"
+        run_file = root / "produce/runs" / f"{cid}.json"
+        if run_file.exists():
+            saved_run = json.loads(run_file.read_text())
+            claim_path = retry._claim_path(root, saved_run["campaign_origin"])
+            if claim_path.exists():
+                claim_copy = tmp_path / "wave72q-claim.json"
+                claim_copy.write_text(claim_path.read_text())
+                monkeypatch.setattr(retry, "_claim_path", lambda *_: claim_copy)
+                st_live = produce.ProduceState.from_dict(saved_run)
+                st_live.run_id = "wave72q-replay"
+                st_live.dry_run = False
+                st_live.campaign_parent = cid
+                st_live.post_produce = False
+
+                class LiveReplayRun:
+                    async def scene(self, pred, what="", timeout=18):
+                        v = paused15_view(time.time())
+                        assert pred(v)
+                        return v
+
+                first = paused15_view(time.time() - 2.0)
+                later = asyncio.run(review_resume.confirm_free(LiveReplayRun(), root, st_live, cid, first, guard))
+                assert st_live.retry_context and st_live.retry_context.get("pending_ticket") is True
+                report = {
+                    "screen": "setup_modal",
+                    "screen_info": {"cues": ["再挑戦確認"], "summary": "再挑戦確認"},
+                    "parsed": {},
+                    "recommendation": None,
+                    "planned_tap": None,
+                }
+                fresh = asyncio.run(retry.review(LiveReplayRun(), root, st_live, guard, later, report))
+                assert report["recommendation"]["action"] == "confirm_final_ticket"
+                assert report["planned_tap"]["label"] == "決定"
+                assert report["planned_tap"]["final_retry"] is True
+                assert not guard.classify(fresh).dangerous
+                # Also verify `authorize` writes `.confirmation.json` in isolated `tmp_path`.
+                audit = authorize(st_live, tmp_path, report, fresh, guard=guard)
+                assert audit["phase"] == "confirm"
+                assert claim_copy.with_suffix(".confirmation.json").exists()

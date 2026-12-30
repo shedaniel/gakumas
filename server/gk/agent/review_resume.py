@@ -124,52 +124,95 @@ def free_dialog(view):
 
 async def confirm_free(run, root, state, source, first, guard):
     from gk.agent import produce as p
+    from gk.agent.scene import norm
     if not source or state.campaign_parent!=source or not state.campaign_origin or state.post_produce:
         raise ValueError("unlinked retry prompt")
     claim=retry._claim_path(root,state.campaign_origin)
     approval=json.loads(claim.read_text())
     saved=json.loads((runs_dir(root)/(source+".json")).read_text())
-    events=[e for e in saved["history"] if e.get("planned_tap")]
-    if len(events)!=1:
+    taps=[e for e in saved["history"] if e.get("planned_tap")]
+    events=[e for e in taps if (e.get("recommendation") or {}).get("action")=="retry_final"]
+    if len(events)!=1 or taps[-1] is not events[0]:
         raise ValueError("unmatched retry request")
     ev=events[0]
+    reserved_pay = approval.get("payment") or {}
+    is_free = reserved_pay == {"currency":"free","amount":0,"display":retry.FREE}
+    is_ticket = (
+        reserved_pay.get("currency") in ("retry_allowance", "item-produce_continue-1")
+        and reserved_pay.get("amount") == 1
+    )
     if (approval["run_id"]!=source or approval["origin"]!=state.campaign_origin or approval["idol"]!=state.idol
             or approval["phase"]!="request" or approval["label"]!="再挑戦" or approval["decision"]!="allow"
-            or approval["payment"]!={"currency":"free","amount":0,"display":retry.FREE}
+            or not (is_free or is_ticket)
             or not saved["started_at"]<=approval["ts"]<=saved["updated_at"] or saved["status"]!="stopped"
             or saved["dry_run"] or ev["recommendation"]["action"]!="retry_final"
-            or ev["final_retry"]["payment"]!=approval["payment"] or not retry._positive(ev["final_retry"]["forecast"])
+            or ev["final_retry"]["payment"]!=reserved_pay or not retry._positive(ev["final_retry"]["forecast"])
             or claim.with_suffix(".confirmation.json").exists()):
         raise ValueError("retry not reserved for this exact segment")
-    prior=json.loads((runs_dir(root)/(saved["campaign_parent"]+".json")).read_text())
-    old=p.ProduceState.from_dict(prior)
-    stage_path=root/"road"/"stages"/(state.idol+"-produce-final.json")
-    stage=json.loads(stage_path.read_text())
-    linked=[]
-    for path in (root/"road"/"traces").glob(stage_path.stem+"-*.jsonl"):
-        rows=path.read_text().splitlines()
-        if not rows:
-            continue
-        end=json.loads(rows[-1])
-        if (end.get("kind")=="final" and prior["started_at"]<=end["t"]<=prior["updated_at"]
-                and end["result"]=="不合格" and end["rivals"]==ev["final_retry"]["observed"]["rivals"]):
-            linked.append(path.name)
-    if len(linked)!=1:
-        raise ValueError("unmatched result")
-    original=retry.linked_opening(root,old,linked[0],stage,(old.campaign_origin,tuple(old.campaign_sources)))
-    if not original:
-        raise ValueError("missing opening for the retry")
-    later=await run.scene(lambda v:v.ts>first.ts,"verify unchanged free retry",timeout=18)
-    one,two=free_dialog(first),free_dialog(later)
-    if not one or not two or one[1:]!=two[1:] or any(guard.classify(v).dangerous for v in (first,later)):
-        raise ValueError("free retry not corroborated")
-    state.last_battle_spec=prior["last_battle_spec"]
-    retry.capture(state,original[0],{"is_lesson":False,"outcome":"不合格"},original[1])
-    if not state.retry_context or state.retry_context.get("restriction"):
-        raise ValueError("unavailable original retry stage")
-    state.retry_context.update(decision=ev["final_retry"]["forecast"],observation=ev["final_retry"]["observed"],
-        pending_ticket=True,reservation=approval,payment=approval["payment"],summary=ev["final_retry"]["summary"],
-        sent=first.ts,free_receipt=two[1:])
+    later=await run.scene(lambda v:v.ts>first.ts,"verify unchanged retry confirmation",timeout=18)
+    if any(guard.classify(v).dangerous for v in (first,later)):
+        raise ValueError("retry confirmation unsafe")
+    free_receipt = None
+    if is_free:
+        one,two=free_dialog(first),free_dialog(later)
+        if not one or not two or one[1:]!=two[1:]:
+            raise ValueError("free retry not corroborated")
+        free_receipt = two[1:]
+    else:
+        one,two=retry._ticket_confirm_dialog(first),retry._ticket_confirm_dialog(later)
+        if not one or not two or one[1]!=two[1] or not retry.modal_payment_matches(reserved_pay, two[1]):
+            raise ValueError("ticket retry not corroborated")
+    evidence_events = root / "produce" / "evidence" / source / "events.jsonl"
+    use_archive = (
+        (saved.get("last_battle_spec") or {}).get("kind") == "final"
+        and evidence_events.exists()
+        and any(
+            row.get("event") == "trace_digest" and "-produce-final-" in row.get("file", "")
+            for line in evidence_events.read_text().splitlines()
+            if (row := json.loads(line))
+        )
+    )
+    if use_archive:
+        terminal = archived_review(root, state, saved, allow_failed=True, allow_reserved=True)
+        if terminal.get("result") != "不合格" or terminal.get("rivals") != ev["final_retry"]["observed"]["rivals"]:
+            raise ValueError("unmatched archived final result")
+    else:
+        prior=json.loads((runs_dir(root)/(saved["campaign_parent"]+".json")).read_text())
+        old=p.ProduceState.from_dict(prior)
+        stage_path=root/"road"/"stages"/(state.idol+"-produce-final.json")
+        if not stage_path.exists():
+            stage_path=root/"road"/"stages"/(norm(state.idol)+"-produce-final.json")
+        stage=json.loads(stage_path.read_text())
+        linked=[]
+        for path in (root/"road"/"traces").glob(stage_path.stem+"-*.jsonl"):
+            rows=path.read_text().splitlines()
+            if not rows:
+                continue
+            end=json.loads(rows[-1])
+            if (end.get("kind")=="final" and prior["started_at"]<=end["t"]<=prior["updated_at"]
+                    and end["result"]=="不合格" and end["rivals"]==ev["final_retry"]["observed"]["rivals"]):
+                linked.append(path.name)
+        if len(linked)!=1:
+            raise ValueError("unmatched result")
+        original=retry.linked_opening(root,old,linked[0],stage,(old.campaign_origin,tuple(old.campaign_sources)))
+        if not original:
+            raise ValueError("missing opening for the retry")
+        state.last_battle_spec=prior["last_battle_spec"]
+        retry.capture(state,original[0],{"is_lesson":False,"outcome":"不合格"},original[1])
+        if not state.retry_context or state.retry_context.get("restriction"):
+            raise ValueError("unavailable original retry stage")
+    update_ctx = dict(
+        decision=ev["final_retry"]["forecast"],
+        observation=ev["final_retry"]["observed"],
+        pending_ticket=True,
+        reservation=approval,
+        payment=reserved_pay,
+        summary=ev["final_retry"]["summary"],
+        sent=first.ts,
+    )
+    if free_receipt is not None:
+        update_ctx["free_receipt"] = free_receipt
+    state.retry_context.update(update_ctx)
     return later
 
 
@@ -489,7 +532,7 @@ def _recover_pre_row0_turn1_opening(before, saved, current, rows, parent_events,
     return cfg, plays, child_events
 
 
-def archived_review(root, state, saved, *, allow_failed=False):
+def archived_review(root, state, saved, *, allow_failed=False, allow_reserved=False):
     from collections import Counter
 
     source = saved["run_id"]
@@ -497,7 +540,8 @@ def archived_review(root, state, saved, *, allow_failed=False):
     resume_exam = (saved.get("history") or [{}])[0].get("resume_exam")
     if (saved["status"] != "stopped" or saved["campaign_origin"] != state.campaign_origin
             or saved["last_battle_spec"]["kind"] != "final" or saved["week"] != state.total_weeks
-            or saved["history"][-1].get("planned_tap") or retry._claim_path(root, state.campaign_origin).exists()):
+            or saved["history"][-1].get("planned_tap")
+            or (not allow_reserved and retry._claim_path(root, state.campaign_origin).exists())):
         raise ValueError("not a linked unspent final")
     pre_row0_resume = False
     if resume_exam:
