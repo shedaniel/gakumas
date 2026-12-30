@@ -2653,3 +2653,171 @@ def test_wave71f_equip_challenge_fails_closed_on_wrong_preset_and_missing_counte
     assert "チャレンジPアイテム2" not in g_late.taps
 
 
+# ── Wave 72S: Challenge slot 2 dim-button `$20` OCR misread backed by `tile(class="item")` ──
+
+_X11_CHALLENGE_PICKER_DIM_BUTTON_DOLLAR20_20261230 = {
+    "ts": 1798648130.0645416,
+    "size": [540, 960],
+    "elements": [
+        {"kind": "text", "box": [0.3185, 0.1875, 0.0889, 0.026], "text": "④30"},
+        {"kind": "text", "box": [0.3352, 0.1688, 0.0519, 0.0198], "text": "0"},
+        {"kind": "text", "box": [0.7222, 0.1802, 0.2352, 0.0323], "text": "合計④）+50"},
+        {"kind": "text", "box": [0.7278, 0.1469, 0.2407, 0.0177], "text": "通常・SPレッスン上限"},
+        {"kind": "button", "box": [0.5815, 0.1458, 0.1185, 0.0667], "text": "3 」", "state": "dim"},
+        {"kind": "button", "box": [0.4315, 0.1406, 0.1389, 0.0781], "text": "$20", "state": "dim"},
+        {"kind": "button", "box": [0.7926, 0.4677, 0.1481, 0.0312], "text": "外す", "state": "secondary"},
+        {"kind": "button", "box": [0.0556, 0.525, 0.8889, 0.1187], "text": "通常·SPレッスン上限 好印象 ④ +20 ライバルのスコア", "state": "secondary"},
+        {"kind": "button", "box": [0.0556, 0.6562, 0.8889, 0.1156], "text": "好印象 ④ +20 ライバルのスコア", "state": "secondary"},
+        {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "決定", "state": "primary"},
+        {"kind": "text", "box": [0.1389, 0.0187, 0.0815, 0.0312], "text": "光景"},
+        {"kind": "text", "box": [0.1426, 0.0406, 0.1648, 0.0365], "text": "篠澤広"},
+        {"kind": "text", "box": [0.3204, 0.226, 0.3481, 0.0312], "text": "リップグロス(黄)"},
+        {"kind": "text", "box": [0.3259, 0.4167, 0.2944, 0.0208], "text": "通常・SPレッスン上限"},
+        {"kind": "text", "box": [0.737, 0.4104, 0.1463, 0.0323], "text": "④+20"},
+        {"kind": "text", "box": [0.0519, 0.4719, 0.3907, 0.024], "text": "チャレンジPアイテム選択"},
+        {"kind": "text", "box": [0.1426, 0.8885, 0.3, 0.0354], "text": "×キャンセル"},
+        {"kind": "tile", "box": [0.3, 0.1458, 0.1185, 0.0667], "class": "item"},
+        {"kind": "tile", "box": [0.437, 0.1458, 0.1222, 0.0667], "class": "item"},
+    ],
+}
+
+
+def test_wave72s_dim_button_item_tile_dollar20_replay_raw_view_and_writer_fallback():
+    """Wave 72S: Idol #3 (`篠澤広【光景】`, `/tmp/speedrun_paused17_scene.json`) replay — equipped
+    Challenge slot 2 emitted as `button(state="dim", text="$20")` overlapping `tile(class="item")`
+    is sanitized to `↑20` in both raw scenes and `View` (including `inv.Scraper.read` when
+    `scene_raw.ts != view.ts`), allowing `slot20.Writer` and `produce.inspect_produce_screen`."""
+    raw = _X11_CHALLENGE_PICKER_DIM_BUTTON_DOLLAR20_20261230
+    sanitized = z.sanitize_challenge_badge_scene(raw)
+    assert sanitized is not raw
+    assert any(e.get("text") == "$20" for e in raw["elements"])  # input not mutated
+    assert not any(e.get("text") == "$20" for e in sanitized["elements"])
+    assert any(e.get("kind") == "button" and e.get("text") == "↑20" for e in sanitized["elements"])
+
+    tapped: list[tuple[str, tuple[float, float]]] = []
+
+    class PickerRun:
+        def __init__(self, sc, *, stale_raw: bool = False):
+            self.service = SimpleNamespace(scene_raw=({**sc, "ts": sc["ts"] - 1.0} if stale_raw else sc))
+            self._view_sc = sc
+            self.tapped_at = 0.0
+
+        async def scene(self, want, what, timeout=12.0):
+            return View.parse(self._view_sc)
+
+        async def tap(self, el, why, point=None):
+            tapped.append((el.text, point))
+
+    # 1. `slot20.Writer.read` + `tap_el` pass cleanly both on live raw and on View-fallback path.
+    for stale_raw in (False, True):
+        tapped.clear()
+        guard = ProduceGuard()
+        w = z.Writer(PickerRun(raw, stale_raw=stale_raw), guard, "ロジック")
+        got = asyncio.run(w.read(lambda s: z.challenge_picker(s) is not None, "the Challenge P-item picker"))
+        cp = z.challenge_picker(got)
+        assert cp is not None and cp["confirm"] is not None
+        asyncio.run(w.tap_el(got, cp["confirm"], "equip リップグロス(黄) in Challenge slot 2"))
+        assert len(tapped) == 1 and tapped[0][0] == "決定"
+        assert guard.blocked_count == 0
+        assert guard.audit_log[-1]["decision"] == "allow"
+
+    # 2. `produce.inspect_produce_screen` + `scout_scene` classify cleanly on `View`.
+    v = View.parse(raw)
+    guard = ProduceGuard()
+    info = produce.inspect_produce_screen(v, guard=guard)
+    assert info.kind == "setup_wizard"
+    assert info.setup_step == "challenge_item_picker"
+    assert not info.danger.dangerous
+
+    # 3. Replay saved `/tmp/speedrun_paused17_scene.json` directly when present on disk.
+    saved = Path("/tmp/speedrun_paused17_scene.json")
+    if saved.is_file():
+        payload = json.loads(saved.read_text(encoding="utf-8"))["payload"]
+        san_saved = z.sanitize_challenge_badge_scene(z.inv.mask_chrome(payload))
+        assert not guard.classify(san_saved).dangerous
+        info_saved = produce.inspect_produce_screen(View.parse(payload), guard=guard)
+        assert info_saved.kind == "setup_wizard" and not info_saved.danger.dangerous
+
+
+def test_wave72s_dim_button_challenge_badge_sanitizer_strictly_fail_closed():
+    """Wave 72S fail-closed negatives: `button("$20")` is NEVER sanitized unless `state == "dim"`
+    AND backed by an overlapping `tile(class="item")` (IoU >= 0.5) on a dialog-free, disqualifier-free
+    Challenge picker/panel with a valid bonus amount (`10..50`)."""
+    guard = ProduceGuard()
+    base = _X11_CHALLENGE_PICKER_DIM_BUTTON_DOLLAR20_20261230
+
+    # 1. Non-dim buttons (`primary`, `secondary`, `""`) even overlapping `tile(class="item")` -> blocked.
+    for state in ("primary", "secondary", ""):
+        sc = {
+            **base,
+            "elements": [
+                {**e, "state": state} if e.get("text") == "$20" else e
+                for e in base["elements"]
+            ],
+        }
+        assert z.sanitize_challenge_badge_scene(sc) is sc
+        assert guard.classify(z.sanitize_challenge_badge_scene(sc)).dangerous
+
+    # 2. `state == "dim"` without overlapping `tile(class="item")` -> blocked.
+    sc_no_tile = {
+        **base,
+        "elements": [
+            e for e in base["elements"]
+            if not (e.get("kind") == "tile" and abs(e["box"][0] - 0.437) < 0.01)
+        ],
+    }
+    assert z.sanitize_challenge_badge_scene(sc_no_tile) is sc_no_tile
+    assert guard.classify(z.sanitize_challenge_badge_scene(sc_no_tile)).dangerous
+
+    # 3. `state == "dim"` overlapping `tile(class="card")` (not `"item"`) -> blocked.
+    sc_card_tile = {
+        **base,
+        "elements": [
+            ({**e, "class": "card"} if (e.get("kind") == "tile" and abs(e["box"][0] - 0.437) < 0.01) else e)
+            for e in base["elements"]
+        ],
+    }
+    assert z.sanitize_challenge_badge_scene(sc_card_tile) is sc_card_tile
+    assert guard.classify(z.sanitize_challenge_badge_scene(sc_card_tile)).dangerous
+
+    # 4. `state == "dim"` with low-IoU non-overlapping `tile(class="item")` -> blocked.
+    sc_shifted_tile = {
+        **base,
+        "elements": [
+            ({**e, "box": [0.55, 0.1458, 0.1222, 0.0667]}
+             if (e.get("kind") == "tile" and abs(e["box"][0] - 0.437) < 0.01) else e)
+            for e in base["elements"]
+        ],
+    }
+    assert z.sanitize_challenge_badge_scene(sc_shifted_tile) is sc_shifted_tile
+    assert guard.classify(z.sanitize_challenge_badge_scene(sc_shifted_tile)).dangerous
+
+    # 5. Dialog or billing cue present -> blocked.
+    sc_dialog = {
+        **base,
+        "elements": [*base["elements"], {"kind": "dialog", "box": [0.1, 0.3, 0.8, 0.4], "text": "確認"}],
+    }
+    assert z.sanitize_challenge_badge_scene(sc_dialog) is sc_dialog
+    assert guard.classify(z.sanitize_challenge_badge_scene(sc_dialog)).dangerous
+
+    for cue in ("購入", "ショップ", "ジュエル", "300円"):
+        sc_cue = {
+            **base,
+            "elements": [*base["elements"], {"kind": "text", "box": [0.1, 0.1, 0.2, 0.03], "text": cue}],
+        }
+        assert z.sanitize_challenge_badge_scene(sc_cue) is sc_cue
+        assert guard.classify(z.sanitize_challenge_badge_scene(sc_cue)).dangerous
+
+    # 6. Non-bonus prices (`$9.99`, `¥160`, `$100`) on `dim` button overlapping item tile -> blocked.
+    for price in ("$9.99", "¥160", "$100"):
+        sc_price = {
+            **base,
+            "elements": [
+                {**e, "text": price} if e.get("text") == "$20" else e
+                for e in base["elements"]
+            ],
+        }
+        assert z.sanitize_challenge_badge_scene(sc_price) is sc_price
+        assert guard.classify(z.sanitize_challenge_badge_scene(sc_price)).dangerous
+
+

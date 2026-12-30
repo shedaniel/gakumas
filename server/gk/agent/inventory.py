@@ -913,7 +913,15 @@ class Scraper:
         while True:
             v = await self.r.scene(lambda v: True, what, timeout=max(1.0, end - time.time()))
             raw = self.raw if self.raw.get("ts") == v.ts else {"ts": v.ts, "elements": [
-                {"kind": e.kind, "box": list(e.box), "text": e.text, "state": e.state} for e in v.elements]}
+                {
+                    "kind": e.kind,
+                    "box": list(e.box),
+                    "text": e.text,
+                    "state": e.state,
+                    **({"class": e.tile_class} if e.tile_class else {}),
+                }
+                for e in v.elements
+            ]}
             rep = self.guard.classify(mask_chrome(raw))
             dialog = any(e.get("kind") == "dialog" for e in raw.get("elements", []))
             if rep.dangerous or (dialog and not allow_dialog):

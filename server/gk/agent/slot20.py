@@ -557,15 +557,55 @@ def _challenge_badge_misread_band(scene: dict) -> tuple[float, float, float, flo
     return None
 
 
+def _box_iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    ax0, ay0, aw, ah = a
+    bx0, by0, bw, bh = b
+    if aw <= 0 or ah <= 0 or bw <= 0 or bh <= 0:
+        return 0.0
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax0 + aw, bx0 + bw), min(ay0 + ah, by0 + bh)
+    inter = max(0.0, ix1 - ix0) * max(0.0, iy1 - iy0)
+    if inter <= 0.0:
+        return 0.0
+    union = aw * ah + bw * bh - inter
+    return inter / union if union > 0.0 else 0.0
+
+
+def _item_tile_boxes_from_raw(raw_els: list[Any] | tuple[Any, ...]) -> list[tuple[float, float, float, float]]:
+    boxes: list[tuple[float, float, float, float]] = []
+    for e in raw_els:
+        if not isinstance(e, dict) or e.get("kind") != "tile":
+            continue
+        if (e.get("class") or e.get("tile_class")) != "item":
+            continue
+        box = e.get("box")
+        if box and len(box) == 4:
+            boxes.append((float(box[0]), float(box[1]), float(box[2]), float(box[3])))
+    return boxes
+
+
 def _challenge_badge_currency_replacement(
     raw_text: str,
     kind: str,
     box: Any,
     band: tuple[float, float, float, float],
+    *,
+    state: str = "",
+    item_tiles: list[tuple[float, float, float, float]] | tuple[tuple[float, float, float, float], ...] = (),
 ) -> str | None:
     """Return `↑N` when `(raw_text, kind, box)` is an equipped Challenge P-item slot badge whose
-    leading `↑` icon was misread as `$`/`¥` inside `band`, else `None`."""
-    if kind not in ("text", "icon") or not box or len(box) != 4:
+    leading `↑` icon was misread as `$`/`¥` inside `band`, else `None`.
+
+    Allows `kind in ("text", "icon")`, or `kind == "button"` ONLY when `state == "dim"` AND the
+    box overlaps a detected `tile` (`class == "item"`) with IoU >= 0.5 (the perception detector
+    occasionally classifies an equipped Challenge slot thumbnail square as a dim button)."""
+    if not box or len(box) != 4:
+        return None
+    bx = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+    if kind == "button":
+        if state != "dim" or not any(_box_iou(bx, tb) >= 0.5 for tb in item_tiles):
+            return None
+    elif kind not in ("text", "icon"):
         return None
     if any(ch in raw_text for ch in (",", ".", "円")):
         return None
@@ -573,7 +613,7 @@ def _challenge_badge_currency_replacement(
     if m is None:
         return None
     bx0, by0, bx1, by1 = band
-    x0, y0, w, h = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+    x0, y0, w, h = bx
     x1, y1 = x0 + w, y0 + h
     if not (bx0 <= x0 and x1 <= bx1 and by0 <= y0 and y1 <= by1):
         return None
@@ -586,7 +626,7 @@ def sanitize_challenge_badge_view(view: View) -> View:
     if view.dialog is not None:
         return view
     if not any(
-        e.kind in ("text", "icon")
+        e.kind in ("text", "icon", "button")
         and _CHALLENGE_BADGE_CURRENCY_MISREAD_RE.match(re.sub(r"\s+", "", e.text or ""))
         for e in view.elements
     ):
@@ -594,17 +634,30 @@ def sanitize_challenge_badge_view(view: View) -> View:
     scene = {
         "ts": view.ts,
         "elements": [
-            {"kind": e.kind, "box": list(e.box), "text": e.text, "state": e.state}
+            {
+                "kind": e.kind,
+                "box": list(e.box),
+                "text": e.text,
+                "state": e.state,
+                **({"class": e.tile_class} if e.tile_class else {}),
+            }
             for e in view.elements
         ],
     }
     band = _challenge_badge_misread_band(scene)
     if band is None:
         return view
+    item_tiles = [
+        (float(e.box[0]), float(e.box[1]), float(e.box[2]), float(e.box[3]))
+        for e in view.elements
+        if e.kind == "tile" and e.tile_class == "item" and len(e.box) == 4
+    ]
     changed = False
     new_els: list[El] = []
     for e in view.elements:
-        repl = _challenge_badge_currency_replacement(e.text or "", e.kind, e.box, band)
+        repl = _challenge_badge_currency_replacement(
+            e.text or "", e.kind, e.box, band, state=e.state, item_tiles=item_tiles
+        )
         if repl is not None:
             changed = True
             new_els.append(El(e.kind, e.box, repl, e.state, e.badge, e.tile_class, e.score, e.ref))
@@ -625,7 +678,7 @@ def sanitize_challenge_badge_scene(scene: Any) -> Any:
         return scene
     if not any(
         isinstance(e, dict)
-        and e.get("kind") in ("text", "icon")
+        and e.get("kind") in ("text", "icon", "button")
         and _CHALLENGE_BADGE_CURRENCY_MISREAD_RE.match(re.sub(r"\s+", "", str(e.get("text") or "")))
         for e in raw_els
     ):
@@ -633,6 +686,7 @@ def sanitize_challenge_badge_scene(scene: Any) -> Any:
     band = _challenge_badge_misread_band(scene)
     if band is None:
         return scene
+    item_tiles = _item_tile_boxes_from_raw(raw_els)
     changed = False
     new_els = []
     for e in raw_els:
@@ -642,6 +696,8 @@ def sanitize_challenge_badge_scene(scene: Any) -> Any:
                 str(e.get("kind") or ""),
                 e.get("box"),
                 band,
+                state=str(e.get("state") or ""),
+                item_tiles=item_tiles,
             )
             if repl is not None:
                 changed = True
