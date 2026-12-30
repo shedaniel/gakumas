@@ -9367,6 +9367,34 @@ def _single_card_popup_match(v: View, report: Mapping[str, Any]) -> tuple[El, st
     return None
 
 
+_EXAM_BRIEFING_RETRY_COOLDOWN_S = 2.5
+
+
+def _exam_pass_criteria_anchor(v: View, cues: Sequence[str]) -> El | None:
+    """Return the unique `合格条件` anchor on a non-mutating pre-exam briefing, or None."""
+    if (
+        "合格条件" not in cues
+        or v.dialog
+        or _is_blocked_reward_view(v)
+        or any(e.state == "primary" for e in v.all("button"))
+    ):
+        return None
+    conditions = [
+        e for e in v.elements
+        if e.kind == "text" and e.state != "dim" and "合格条件" in _clean(e.text)
+    ]
+    if (
+        len(conditions) == 1
+        and any(re.search(r"\d+位以[内上]", _clean(e.text)) for e in v.elements)
+        and not any(
+            _clean(e.text) in ("再挑戦", "決定", "挑戦する", "キャンセル", "閉じる", "ショップ")
+            for e in v.elements
+        )
+    ):
+        return conditions[0]
+    return None
+
+
 def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
     """A passive receipt needs an observed anchor, even when its name is unreadable."""
     popup_tiles = _popup_tiles(v)
@@ -9406,11 +9434,8 @@ def _reward_line(v: View, report: Mapping[str, Any]) -> El | None:
         len(primary) == 1 and _clean(primary[0].text) == "戻す" and has_passive_announcement
     ):
         return None
-    if not primary and "合格条件" in (report.get("recommendation") or {}).get("cues", ()):
-        conditions = [e for e in v.elements if e.kind == "text" and e.state != "dim" and "合格条件" in _clean(e.text)]
-        if (len(conditions) == 1 and any(re.search(r"\d+位以[内上]", _clean(e.text)) for e in v.elements)
-                and not any(_clean(e.text) in ("再挑戦", "決定", "挑戦する", "キャンセル", "閉じる", "ショップ") for e in v.elements)):
-            return conditions[0]
+    if not primary and (criteria_anchor := _exam_pass_criteria_anchor(v, cues)) is not None:
+        return criteria_anchor
     labels = [_clean(report["parsed"].get(k) or "") for k in ("item", "acquired_card")]
     card_label = _clean(report["parsed"].get("acquired_card") or "")
     if not primary and "card_popup" in cues and len(popup_tiles) == 1:
@@ -11912,8 +11937,31 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                 bool(rec.get("acquire_receipt"))
                 and rec.get("acquire_receipt") == last.get("acquire_receipt")
             )
+            # Pre-exam briefings (`合格条件` + rank threshold) are non-mutating and can
+            # ignore an early tap while their intro animation plays; allow a retry once
+            # a fresh frame arrives after the settle cooldown.
+            prior_ts = prior.get("ts")
+            exam_briefing_retry = (
+                rec.get("action") == "dismiss_popup"
+                and not any(
+                    rec.get(k)
+                    for k in (
+                        "acquired_card",
+                        "item",
+                        "drink",
+                        "memory_card",
+                        "upgrade_receipt",
+                        "delete_receipt",
+                        "acquire_receipt",
+                    )
+                )
+                and _exam_pass_criteria_anchor(v, rec.get("cues", ())) is not None
+                and prior_ts is not None
+                and float(v.ts) - float(prior_ts) >= _EXAM_BRIEFING_RETRY_COOLDOWN_S
+            )
             if rec["action"] == last.get("action") and (
-                    rec["action"] == "confirm_card" or (same_label and same_receipt and not gift)):
+                    rec["action"] == "confirm_card"
+                    or (same_label and same_receipt and not gift and not exam_briefing_retry)):
                 report.update(planned_tap=None, recommendation={"action": "wait_reward_transition"})
         return report
     badge = _schedule_badge(v) or _schedule_partial_badge(v, state.last_week_pick)
