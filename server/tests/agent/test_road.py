@@ -6866,3 +6866,128 @@ def test_wave72e_saved_lift_preview_replay_sweet_trap(monkeypatch):
         assert road.selected_label(live_frame, live_view, live_x, live_meant) is not None
         assert road.recovered_lift_x(live_frame, live_view, hand, live_meant, "スイートトラップ++") is not None
         assert road.selected_label(live_frame, live_view, live_x, live_meant.removesuffix("+")) is None
+
+
+def test_wave72f_merged_select_marker_replay_and_fail_closed(monkeypatch):
+    """Wave 72F: `selected_label` and `_confirm_lift` handle OCR-merged `SELECT` boxes
+    (`ワクワクが止まらないSELECT` / `SELECT励まし`) while staying strictly fail-closed on
+    mismatched detail-panel titles, misaligned slots, non-SELECT text, and ambiguous markers.
+    """
+    import asyncio
+    import json
+    from pathlib import Path
+
+    import numpy as np
+
+    from gk.agent import battle_targets, pile_scan
+    from gk.agent.scene import View
+
+    saved_payload = {
+        "ts": 1798632126.088088,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.0278, 0.0219, 0.2222, 0.0729], "text": "残りターン数 8", "score": 0.952},
+            {"kind": "button", "box": [0.3926, 0.0344, 0.2167, 0.126], "text": "CLEARまで 60", "score": 0.998},
+            {"kind": "button", "box": [0.8704, 0.5813, 0.1037, 0.0583], "text": "SKIP", "score": 0.996},
+            {"kind": "text", "box": [0.4296, 0.4313, 0.1407, 0.0354], "text": "成長痛", "score": 0.994},
+            {"kind": "text", "box": [0.4574, 0.4646, 0.0852, 0.0177], "text": "Mental", "score": 0.999},
+            {"kind": "text", "box": [0.287, 0.4896, 0.1222, 0.026], "text": "元気+2", "score": 0.986},
+            {"kind": "text", "box": [0.4556, 0.8417, 0.0407, 0.0167], "text": "成", "score": 0.996},
+            {"kind": "text", "box": [0.0685, 0.8604, 0.1352, 0.0208], "text": "距離感の", "score": 0.999},
+            {"kind": "text", "box": [0.1926, 0.8573, 0.3648, 0.0292], "text": "ワクワクが止まらないSELECT", "score": 0.84},
+            {"kind": "text", "box": [0.6222, 0.8583, 0.0981, 0.026], "text": "励まし", "score": 0.997},
+            {"kind": "text", "box": [0.7519, 0.8583, 0.1778, 0.024], "text": "距離感の基本", "score": 1.0},
+        ],
+    }
+    view = View.parse(saved_payload)
+    frame = np.zeros((960, 540, 3), np.uint8)
+    panel = (71, 411, 398, 217)
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _f: panel)
+    monkeypatch.setattr(pile_scan, "inventory_button", lambda _f: (418, 900))
+
+    # Positive: suffix-merged `"ワクワクが止まらないSELECT"` locates the right-end SELECT marker (~269px).
+    assert road.selected_label(frame, view, 270.0, "成長痛") == (269, 733)
+
+    # Positive: prefix-merged `"SELECT励まし"` locates the left-end SELECT marker (~268px).
+    prefix_payload = {
+        "ts": 1798632126.0,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "text", "box": [0.4296, 0.4313, 0.1407, 0.0354], "text": "成長痛", "score": 0.994},
+            {"kind": "text", "box": [0.4370, 0.8573, 0.2833, 0.0292], "text": "SELECT励まし", "score": 0.91},
+        ],
+    }
+    assert road.selected_label(frame, View.parse(prefix_payload), 270.0, "成長痛") == (268, 733)
+
+    # Fail-closed negatives: wrong detail panel title, upgrade mismatch, and misaligned slots.
+    assert road.selected_label(frame, view, 270.0, "ワクワクが止まらない") is None
+    assert road.selected_label(frame, view, 170.0, "ワクワクが止まらない") is None
+    assert road.selected_label(frame, view, 270.0, "成長痛+") is None
+    assert road.selected_label(frame, view, 170.0, "成長痛") is None
+    assert road.selected_label(frame, view, 362.5, "成長痛") is None
+
+    # Fail-closed negatives: non-SELECT / English-word / double-SELECT / ambiguous markers.
+    for bad_text in ("ワクワクが止まらない", "SELECTION", "UNSELECT", "SELECT励ましSELECT", "OTHER"):
+        bad_view = View.parse(
+            {
+                "ts": 1798632126.0,
+                "size": [540, 960],
+                "elements": [
+                    {"kind": "text", "box": [0.4296, 0.4313, 0.1407, 0.0354], "text": "成長痛", "score": 0.994},
+                    {"kind": "text", "box": [0.1926, 0.8573, 0.3648, 0.0292], "text": bad_text, "score": 0.9},
+                ],
+            }
+        )
+        assert road.selected_label(frame, bad_view, 270.0, "成長痛") is None
+
+    ambiguous_view = View.parse(
+        {
+            "ts": 1798632126.0,
+            "size": [540, 960],
+            "elements": [
+                {"kind": "text", "box": [0.4296, 0.4313, 0.1407, 0.0354], "text": "成長痛", "score": 0.994},
+                {"kind": "text", "box": [0.1926, 0.8573, 0.3648, 0.0292], "text": "ワクワクが止まらないSELECT", "score": 0.84},
+                {"kind": "text", "box": [0.7519, 0.8583, 0.1778, 0.024], "text": "SELECT", "score": 0.99},
+            ],
+        }
+    )
+    assert road.selected_label(frame, ambiguous_view, 270.0, "成長痛") is None
+
+    # End-to-end `_confirm_lift` fallback when HSV `selected_card` misses the marker.
+    pokes: list[tuple[int, int]] = []
+    monkeypatch.setattr(battle_targets, "selected_card", lambda _f, _x=None: None)
+
+    async def _fast_nap(_r, _dt):
+        return None
+
+    monkeypatch.setattr(road, "nap", _fast_nap)
+
+    class _FakeService:
+        def reader(self, _f):
+            return {"size": saved_payload["size"], "elements": saved_payload["elements"]}
+
+    class _FakeRun:
+        service = _FakeService()
+
+        async def frame(self):
+            return frame
+
+        async def poke(self, x, y, *_args):
+            pokes.append((x, y))
+
+    asyncio.run(road._confirm_lift(_FakeRun(), 270.0, "成長痛"))
+    assert pokes == [(269, 733)]
+
+    # Direct on-disk live-pause replay (`/tmp/speedrun_paused3.{jpg,json}`) when present.
+    live_jpg = Path("/tmp/speedrun_paused3.jpg")
+    live_json = Path("/tmp/speedrun_paused3_scene.json")
+    if live_jpg.is_file() and live_json.is_file():
+        import cv2
+
+        monkeypatch.undo()
+        live_frame = cv2.imread(str(live_jpg))
+        live_raw = json.loads(live_json.read_text())
+        live_view = View.parse(live_raw.get("payload", live_raw))
+        assert road.selected_label(live_frame, live_view, 270.0, "成長痛") == (269, 733)
+        assert road.selected_label(live_frame, live_view, 270.0, "ワクワクが止まらない") is None
+        assert road.selected_label(live_frame, live_view, 170.0, "成長痛") is None

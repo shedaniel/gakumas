@@ -4645,6 +4645,43 @@ async def _card_motion(
     return (top + bottom) / 2, top - 1.5 * (bottom - top)
 
 
+_SELECT_STANDALONE_RE = re.compile(r"SELE[A-Z0-9!]{1,2}")
+_SELECT_SUFFIX_RE = re.compile(r"(SELEC[T1I!])$")
+_SELECT_PREFIX_RE = re.compile(r"^(SELEC[T1I!])")
+_SELECT_MARKER_WIDTH_RATIO = 0.16
+
+
+def _select_marker_centre(el: El, w: int, h: int, panel_width: float) -> tuple[float, float] | None:
+    """Return `(cx_px, cy_px)` of the `SELECT` marker for standalone or adjacent-card-merged OCR boxes."""
+    if el.kind == "tile" or not el.text:
+        return None
+    token = norm(el.text).upper()
+    cy_px = el.centre[1] * h
+    if _SELECT_STANDALONE_RE.fullmatch(token):
+        return el.centre[0] * w, cy_px
+    raw = unicodedata.normalize("NFKC", fix_ocr(el.text)).strip().upper()
+    suffix = _SELECT_SUFFIX_RE.search(raw)
+    has_suffix = bool(
+        suffix
+        and suffix.start() > 0
+        and not (raw[suffix.start() - 1].isascii() and raw[suffix.start() - 1].isalpha())
+    )
+    prefix = _SELECT_PREFIX_RE.search(raw)
+    has_prefix = bool(
+        prefix
+        and prefix.end() < len(raw)
+        and not (raw[prefix.end()].isascii() and raw[prefix.end()].isalpha())
+    )
+    if has_suffix == has_prefix:
+        return None
+    bx, _, bw, _ = el.box
+    left_px = bx * w
+    width_px = bw * w
+    marker_w = min(width_px, _SELECT_MARKER_WIDTH_RATIO * panel_width)
+    cx_px = (left_px + width_px - marker_w / 2) if has_suffix else (left_px + marker_w / 2)
+    return cx_px, cy_px
+
+
 def selected_label(frame, view: View, x: float, meant: str) -> tuple[int, int] | None:
     """Validate SELECT and the intended title together when the marker blends into the stage."""
     panel = battle_targets.tooltip(frame)
@@ -4655,13 +4692,16 @@ def selected_label(frame, view: View, x: float, meant: str) -> tuple[int, int] |
     h, w = frame.shape[:2]
     titles = [e for e in view.elements if _card_titles_match(e.text, meant)
               and left < e.centre[0]*w < left + width and top < e.centre[1]*h < top + .10*width]
-    labels = [e for e in view.elements if re.fullmatch(r"SELE[A-Z0-9]{1,2}", norm(e.text).upper())]
-    if len(titles) != 1 or len(labels) != 1:
+    markers = [
+        pt for e in view.elements
+        if (pt := _select_marker_centre(e, w, h, width)) is not None
+    ]
+    if len(titles) != 1 or len(markers) != 1:
         return None
-    cx, cy = labels[0].centre
-    if abs(cx*w-x) >= .15*width or not .09*width < bag[1]-cy*h < .22*width or cy*h <= top + height:
+    cx_px, cy_px = markers[0]
+    if abs(cx_px - x) >= .15*width or not .09*width < bag[1] - cy_px < .22*width or cy_px <= top + height:
         return None
-    return round(cx*w), round((top + height + cy*h)/2)
+    return round(cx_px), round((top + height + cy_px)/2)
 
 
 async def _confirm_lift(r: Run, x: float, meant: str = "") -> None:
