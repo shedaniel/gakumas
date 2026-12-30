@@ -8089,44 +8089,53 @@ def test_step1_idol_waits_for_3d_swap_animation_before_reversing(tmp_path: Path)
 
 
 def test_wave67d_idol_carousel_skips_uncatalogued_card_run26_replay(tmp_path: Path):
-    """Wave 67D (Live Run #26 Step 13): uncatalogued `[ガラクタロード] 藤田ことね` clearly contradicts
-    target `氷渡香名江【メタモルフォーゼ】` and must step the carousel (never `wait_idol`, never `次へ`,
+    """Wave 67D (Live Run #26 Step 13): an uncatalogued card clearly contradicting target
+    `氷渡香名江【メタモルフォーゼ】` must step the carousel (never `wait_idol`, never `次へ`,
     and never pollute `idol_carousel_order.json` with `ocr:` keys)."""
     guard = ProduceGuard()
 
-    inline_run26 = _live_step1_idol_view("[ガラクタロード]", "藤田ことね", include_next=True, ts=1.0)
-    views_to_check: list[View] = [inline_run26]
+    inline_uncat = _live_step1_idol_view("[未収録の未来カード]", "藤田ことね", include_next=True, ts=1.0)
+    st = produce.ProduceState(
+        run_id="t-wave67d-run26",
+        idol="氷渡香名江【メタモルフォーゼ】",
+    )
+    st.run_data_dir = tmp_path
+    rep = produce.scout_scene(inline_uncat, st, guard=guard)
+    assert rep["screen"] == "setup_wizard"
+    assert rep["parsed"]["step"] == "step1_idol"
+    assert rep["recommendation"]["action"] == "next_idol"
+    assert rep["recommendation"]["current_idol"] == "ocr:藤田ことね【未収録の未来カード】"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "次のアイドル"
+    assert rep["planned_tap"]["label"] != "次へ"
+    assert (
+        guard.check_tap(inline_uncat, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"]
+        == "allow"
+    )
+    assert st.setup_idol_seen == ["ocr:藤田ことね【未収録の未来カード】"]
+    assert st.setup_idol_trail == {}
+
     saved_scene = Path("/tmp/run26_meta_paused_scene.json")
     if saved_scene.is_file():
         raw = json.loads(saved_scene.read_text(encoding="utf-8"))
-        views_to_check.append(View.parse(raw["payload"]))
-
-    for v in views_to_check:
-        st = produce.ProduceState(
-            run_id="t-wave67d-run26",
+        v_saved = View.parse(raw["payload"])
+        st_saved = produce.ProduceState(
+            run_id="t-wave67d-run26-saved",
             idol="氷渡香名江【メタモルフォーゼ】",
         )
-        st.run_data_dir = tmp_path
-        rep = produce.scout_scene(v, st, guard=guard)
-        assert rep["screen"] == "setup_wizard"
-        assert rep["parsed"]["step"] == "step1_idol"
-        assert rep["recommendation"]["action"] == "next_idol"
-        assert rep["recommendation"]["current_idol"] == "ocr:藤田ことね【ガラクタロード】"
-        assert rep["planned_tap"] is not None
-        assert rep["planned_tap"]["label"] == "次のアイドル"
-        assert rep["planned_tap"]["label"] != "次へ"
-        assert (
-            guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"]
-            == "allow"
-        )
-        assert st.setup_idol_seen == ["ocr:藤田ことね【ガラクタロード】"]
-        assert st.setup_idol_trail == {}
+        st_saved.run_data_dir = tmp_path
+        rep_saved = produce.scout_scene(v_saved, st_saved, guard=guard)
+        assert rep_saved["screen"] == "setup_wizard"
+        assert rep_saved["parsed"]["step"] == "step1_idol"
+        assert rep_saved["recommendation"]["action"] == "next_idol"
+        assert rep_saved["planned_tap"] is not None
+        assert rep_saved["planned_tap"]["label"] == "次のアイドル"
 
     # Wrap-around through a mix of catalogued + uncatalogued cards terminates cleanly and never
     # writes uncatalogued `ocr:` keys into `idol_carousel_order.json`.
     wrap_scenes = [
         _live_step1_idol_view("[Agitato]", "葛城リーリヤ", include_next=True, ts=1.0),
-        _live_step1_idol_view("[ガラクタロード]", "藤田ことね", include_next=True, ts=2.0),
+        _live_step1_idol_view("[未収録の未来カード]", "藤田ことね", include_next=True, ts=2.0),
         _live_step1_idol_view("[白線]", "葛城リーリヤ", include_next=True, ts=3.0),
         _live_step1_idol_view("[Agitato]", "葛城リーリヤ", include_next=True, ts=4.0),
     ]
@@ -8184,14 +8193,134 @@ def test_wave67d_idol_carousel_fail_closed_on_blank_or_ambiguous_header():
         assert rep["recommendation"]["action"] == "wait_idol"
         assert rep["planned_tap"] is None
 
-    # 6. Unspecified target (`idol=""`) or bare character target matching the uncatalogued card's
-    # character (`idol="藤田ことね"` on `[ガラクタロード] 藤田ことね`) also stay fail-closed.
-    v_uncat_kotone = _live_step1_idol_view("[ガラクタロード]", "藤田ことね", include_next=True)
+    # 6. Unspecified target (`idol=""`) or bare character target matching an uncatalogued card's
+    # character (`idol="藤田ことね"` on `[未収録の未来カード] 藤田ことね`) also stay fail-closed.
+    v_uncat_kotone = _live_step1_idol_view("[未収録の未来カード]", "藤田ことね", include_next=True)
     for idol_query in ("", "藤田ことね"):
         st = produce.ProduceState(run_id="t-wave67d-fc-same", idol=idol_query)
         rep = produce.scout_scene(v_uncat_kotone, st, guard=guard)
         assert rep["recommendation"]["action"] == "wait_idol"
         assert rep["planned_tap"] is None
+
+
+def test_wave71e_setup_wizard_matches_garakuta_road_kotone_and_fail_closed(tmp_path: Path):
+    """Wave 71E (Live Run #30 Step 236): exact `[ガラクタロード] 藤田ことね` header OCR must NOT be
+    poisoned by a misclassified signature tile (`私を超えて` -> 十王星南), and OCR'd `次` button must
+    be anchored and allowed by `ProduceGuard` while keeping cross-idol / cross-card checks fail-closed."""
+    guard = ProduceGuard()
+    target = "藤田ことね【ガラクタロード】"
+
+    inline_run30 = _view(
+        _el("text", "1.アイドル選択", 0.0278, 0.0271, 0.1981, 0.0208),
+        _el("text", "[ガラクタロード]", 0.7019, 0.05, 0.2667, 0.025),
+        _el("text", "藤田ことね", 0.6056, 0.0771, 0.3648, 0.0458),
+        _el("text", "ガラクタロード", 0.5667, 0.1229, 0.2648, 0.0312),
+        _el("text", "親愛度", 0.7685, 0.1771, 0.0963, 0.0229),
+        _el("text", "33", 0.8889, 0.2271, 0.0796, 0.0271),
+        El("tile", (0.7296, 0.3917, 0.0833, 0.0469), "寝心地は良好", tile_class="item", score=0.74),
+        El("tile", (0.5259, 0.3906, 0.087, 0.049), "私を超えて", tile_class="card", score=0.497),
+        _el("text", "只一覧", 0.0185, 0.5635, 0.1574, 0.0406),
+        _el("text", "プラン ALL", 0.4667, 0.5687, 0.163, 0.0281),
+        _el("button", "l 育成情報", 0.0333, 0.8292, 0.2556, 0.0437, state="secondary"),
+        _el("button", "次", 0.3259, 0.8229, 0.35, 0.0583, state="primary"),
+        _el("button", "国 編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
+        ts=1.0,
+    )
+    views_to_check: list[View] = [inline_run30]
+    saved_scene = Path("/tmp/run30_kotone_paused1_scene.json")
+    if saved_scene.is_file():
+        raw = json.loads(saved_scene.read_text(encoding="utf-8"))
+        views_to_check.append(View.parse(raw["payload"]))
+
+    for v in views_to_check:
+        st = produce.ProduceState(run_id="t-wave71e-run30", idol=target)
+        st.run_data_dir = tmp_path
+        rep = produce.scout_scene(v, st, guard=guard)
+        assert rep["screen"] == "setup_wizard"
+        assert rep["parsed"]["step"] == "step1_idol"
+        assert rep["parsed"]["detected_idol"] == "藤田ことね"
+        assert rep["parsed"]["detected_card"] == target
+        assert rep["parsed"]["detected_card_id"] == "i_card-fktn-3-018"
+        assert rep["recommendation"] == {"action": "setup_next", "step": "step1_idol"}
+        assert rep["planned_tap"] is not None
+        assert rep["planned_tap"]["label"] == "次"
+        assert produce._anchored_tap(v, rep["planned_tap"]) is True
+        assert (
+            guard.check_tap(v, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"]
+            == "allow"
+        )
+
+    # End-to-end `produce_play` from `1.アイドル選択` advances cleanly to `2.サポート選択`.
+    step2_view = _view(
+        _el("text", "2.サポート選択", 0.0278, 0.0271, 0.22, 0.0208),
+        _el("button", "育成情報", 0.0333, 0.8292, 0.2556, 0.0437, state="secondary"),
+        _el("button", "次へ", 0.3259, 0.8229, 0.35, 0.0583, state="primary"),
+        _el("button", "編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
+        ts=2.0,
+    )
+    r = FakeProduceRun(
+        [views_to_check[-1], step2_view],
+        args={"dry_run": "0", "idol": target, "max_steps": "1"},
+        data_dir=tmp_path,
+    )
+    asyncio.run(produce.produce_play(r))
+    assert len(r.taps) == 1
+    assert r.taps[0][0] == "次"
+
+    # Negative fail-closed 1: another idol's `[ガラクタロード]` (`月村手毬`) MUST NOT match Kotone.
+    v_temari_garakuta = _live_step1_idol_view("[ガラクタロード]", "月村手毬", include_next=True)
+    st_temari = produce.ProduceState(run_id="t-wave71e-neg-temari", idol=target)
+    rep_temari = produce.scout_scene(v_temari_garakuta, st_temari, guard=guard)
+    assert rep_temari["parsed"]["detected_card_id"] == "i_card-ttmr-3-018"
+    assert rep_temari["recommendation"]["action"] in ("next_idol", "prev_idol")
+    assert rep_temari["planned_tap"] is not None
+    assert rep_temari["planned_tap"]["label"] not in ("次", "次へ")
+
+    # Negative fail-closed 2: another Kotone card (`世界一可愛い私`) MUST NOT match `[ガラクタロード]`.
+    v_kotone_other = _live_step1_idol_view("[世界一可愛い私]", "藤田ことね", include_next=True)
+    st_other = produce.ProduceState(run_id="t-wave71e-neg-other", idol=target)
+    rep_other = produce.scout_scene(v_kotone_other, st_other, guard=guard)
+    assert rep_other["parsed"]["detected_card_id"] == "i_card-fktn-3-000"
+    assert rep_other["recommendation"]["action"] in ("next_idol", "prev_idol")
+    assert rep_other["planned_tap"] is not None
+    assert rep_other["planned_tap"]["label"] not in ("次", "次へ")
+
+    # Negative fail-closed 3: `[ガラクタロード]` without character name + misclassified tile stays `wait_idol`.
+    v_no_char = _view(
+        _el("text", "1.アイドル選択", 0.0278, 0.0271, 0.1981, 0.0208),
+        _el("text", "[ガラクタロード]", 0.7019, 0.05, 0.2667, 0.025),
+        El("tile", (0.5259, 0.3906, 0.087, 0.049), "私を超えて", tile_class="card", score=0.497),
+        _el("button", "育成情報", 0.0333, 0.8292, 0.2556, 0.0437, state="secondary"),
+        _el("button", "次", 0.3259, 0.8229, 0.35, 0.0583, state="primary"),
+        _el("button", "編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
+    )
+    st_no_char = produce.ProduceState(run_id="t-wave71e-neg-nochar", idol=target)
+    rep_no_char = produce.scout_scene(v_no_char, st_no_char, guard=guard)
+    assert rep_no_char["recommendation"]["action"] == "wait_idol"
+    assert rep_no_char["planned_tap"] is None
+
+    # Negative fail-closed 4: uncatalogued Kotone card + misclassified same-character signature tile
+    # must NOT be hijacked to `世界一可愛い私`.
+    v_uncat_tile = _view(
+        _el("text", "1.アイドル選択", 0.0278, 0.0271, 0.1981, 0.0208),
+        _el("text", "[未収録の未来カード]", 0.7019, 0.05, 0.2667, 0.025),
+        _el("text", "藤田ことね", 0.6056, 0.0771, 0.3648, 0.0458),
+        El("tile", (0.5259, 0.3906, 0.087, 0.049), "よそ見はダメ♪", tile_class="card", score=0.5),
+        _el("button", "育成情報", 0.0333, 0.8292, 0.2556, 0.0437, state="secondary"),
+        _el("button", "次", 0.3259, 0.8229, 0.35, 0.0583, state="primary"),
+        _el("button", "編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
+    )
+    assert produce._parse_step1_idol_header(v_uncat_tile) is None
+
+    # `_find_setup_next_el` preserves `state="dim"` on OCR'd `次` buttons (never overwritten by synthetic `El`).
+    v_dim_next = _view(
+        _el("text", "2.サポート選択", 0.0278, 0.0271, 0.22, 0.0208),
+        _el("button", "育成情報", 0.0333, 0.8292, 0.2556, 0.0437, state="secondary"),
+        _el("button", "次", 0.3259, 0.8229, 0.35, 0.0583, state="dim"),
+        _el("button", "編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
+    )
+    dim_el = produce._find_setup_next_el(v_dim_next)
+    assert dim_el is not None and dim_el.text == "次" and dim_el.state == "dim"
 
 
 def _another_ver_modal_view(decline_label: str = "×切り替えない", *, ts: float = 1.0) -> View:

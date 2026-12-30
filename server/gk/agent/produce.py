@@ -611,9 +611,16 @@ def _parse_step1_idol_header(
         info = produce_master.idol_plan(raw)
         if info and (raw == info.id or _norm_idol_text(raw) == _norm_idol_text(info.full_name)):
             matches[info.id] = info
-    tile_info = _resolve_step1_idol_from_signature_tiles(v, set())
-    if tile_info:
-        matches[tile_info.id] = tile_info
+    if not matches:
+        tile_info = _resolve_step1_idol_from_signature_tiles(v, set(hdr.known_chars))
+        if tile_info and (
+            not hdr.bracketed_cards
+            or any(
+                _step1_idol_text_hints_target(bc, tile_info.card_name)
+                for bc in hdr.bracketed_cards
+            )
+        ):
+            matches[tile_info.id] = tile_info
     if len(matches) != 1:
         return None
     match = next(iter(matches.values()))
@@ -738,6 +745,55 @@ def _step1_idol_matches(st: ProduceState, header_info: produce_master.IdolPlanIn
     if st.plan_explicit and st.plan:
         return header_info.plan == st.plan
     return True
+
+
+def _find_setup_next_el(v: View) -> El | None:
+    """Find the `次へ` button on `setup_wizard` steps 1–3, handling dropped `へ` (`次`) via layout anchors."""
+    next_el = _find_any(v, ("次へ",), ("button", "text"))
+    if next_el is not None:
+        return next_el
+    left = _find_any(v, ("育成情報",), ("button", "text"))
+    right = _find_any(v, ("編成詳細",), ("button", "text"))
+    if not v.dialog:
+        short_hits = [e for e in v.all("button") if _clean(e.text) == "次"]
+        if left is not None and right is not None and abs(left.centre[1] - right.centre[1]) < 0.02:
+            x0, x1 = left.box[0] + left.box[2], right.box[0]
+            row_y = 0.5 * (left.centre[1] + right.centre[1])
+            row_h = max(left.box[3], right.box[3])
+            anchored = [
+                e
+                for e in short_hits
+                if x0 <= e.centre[0] <= x1 and abs(e.centre[1] - row_y) <= max(row_h, e.box[3])
+            ]
+            if len(anchored) == 1:
+                return anchored[0]
+        elif left is not None or right is not None:
+            anchor = left if left is not None else right
+            assert anchor is not None
+            anchored = [
+                e
+                for e in short_hits
+                if abs(e.centre[1] - anchor.centre[1]) <= max(anchor.box[3], e.box[3])
+                and (
+                    e.centre[0] > anchor.box[0] + anchor.box[2]
+                    if left is not None
+                    else e.centre[0] < anchor.box[0]
+                )
+            ]
+            if len(anchored) == 1:
+                return anchored[0]
+        else:
+            prim = [e for e in short_hits if e.state == "primary"]
+            if len(prim) == 1:
+                return prim[0]
+    # The DMM / x11 read often misses the orange 「→ 次へ」 pill (2026-12-12); it sits between
+    # 育成情報 and 編成詳細 on their row, so take it from those two when both are read.
+    if left is not None and right is not None and abs(left.centre[1] - right.centre[1]) < 0.02:
+        x0, x1 = left.box[0] + left.box[2], right.box[0]
+        if x1 - x0 > 0.15:
+            by, bh = left.box[1], left.box[3]
+            return El("button", (x0 + 0.02, by, x1 - x0 - 0.04, bh), "次へ")
+    return None
 
 
 def _is_step3_memory_preset_empty(v: View) -> bool:
@@ -14143,17 +14199,7 @@ def scout_scene(
         # 1) If any card shows `プラン不一致` (OCR: `プラ不一致`), swipe to the next saved preset.
         # 2) Else if the 6th `レンタルのみ` slot is empty, open the friend rental picker.
         # 3) Else if `次へ` is still disabled (`state == "dim"`), swipe to the next saved preset.
-        next_el = _find_any(v, ("次へ",), ("button", "text"))
-        if next_el is None:
-            # The DMM / x11 read often misses the orange 「→ 次へ」 pill (2026-12-12); it sits between
-            # 育成情報 and 編成詳細 on their row, so take it from those two when both are read.
-            left = _find_any(v, ("育成情報",), ("button", "text"))
-            right = _find_any(v, ("編成詳細",), ("button", "text"))
-            if left is not None and right is not None and abs(left.centre[1] - right.centre[1]) < 0.02:
-                x0, x1 = left.box[0] + left.box[2], right.box[0]
-                if x1 - x0 > 0.15:
-                    by, bh = left.box[1], left.box[3]
-                    next_el = El("button", (x0 + 0.02, by, x1 - x0 - 0.04, bh), "次へ")
+        next_el = _find_setup_next_el(v)
         if step_tag in ("step2_support", "step3_memory"):
             st.setup_picker_selected = False
             st.setup_picker_tried_slots.clear()
