@@ -38,7 +38,7 @@ import numpy as np
 
 from gk.agent import day_reset
 from gk.agent.produce_guard import ProduceGuard
-from gk.agent.scene import El, View, fix_ocr, norm
+from gk.agent.scene import El, View, fix_ocr, nav_home_from_menu, norm
 from gk.config import PLANS
 
 if TYPE_CHECKING:
@@ -57,8 +57,7 @@ FORBIDDEN_TAPS = ("強化", "上限解放", "限界突破", "特訓", "レベル
 # label (the アイドル tab with its メモリー一覧 menu open). Masked out of the guard's view only at these places and
 # only with no dialog open; tapping them stays forbidden.
 _CONVERT = ("変換", "变换", "変换", "変換", "合成")
-CHROME = (((380, 530, 795, 850), _CONVERT),  # memory list: メモリー変換, bottom right
-          ((0, 540, 305, 395), _CONVERT),  # memory page: the pill row (メモリー合成 is not always there)
+CHROME = (((0, 540, 305, 395), _CONVERT),  # memory page: the pill row (メモリー合成 is not always there)
           ((410, 510, 815, 885), ("ガシャ",)))  # the bottom bar's ガシャ tab label
 SUPPORT_CONVERT_BOX = (15, 165, 690, 790)  # support list: サポート変換, bottom left (y ~ 710–770)
 SUPPORT_GRID_BOX = (30, 510, 340, 740)  # support list grid: passive 上限解放可能 tile badges
@@ -74,19 +73,39 @@ def _centre(box) -> tuple[float, float]:
     return x + w / 2, y + h / 2
 
 
+def _is_memory_list_convert_chrome(e: dict, detail: dict) -> bool:
+    """True when `e` is the passive メモリー変換 pill/icon beside 詳細を見る on the メモリー list."""
+    text = e.get("text") or ""
+    if not any(w in text for w in _CONVERT):
+        return False
+    dx, dy, dw, dh = detail["box"]
+    ex, ey, ew, eh = e["box"]
+    return (
+        ex >= dx + dw
+        and ey + eh >= dy
+        and ey <= dy + dh
+        and ey >= dy - dh
+        and eh <= dh * 2.0
+    )
+
+
 def mask_chrome(scene: dict) -> dict:
     """The scene without the fixed 変換 / 合成 entry buttons and passive support-list tile badges
     (see module doc). Never masks anything when a dialog is open."""
     els = scene.get("elements", [])
     if any(e.get("kind") == "dialog" for e in els):
         return scene
-    on_support_list = bool(find_el(scene, "詳細を見る"))
+    detail = find_el(scene, "詳細を見る")
+    on_memory_list = is_memory_list(scene)
+    on_support_list = detail is not None and not on_memory_list
 
     def chrome(e: dict) -> bool:
         cx, cy = _centre(e["box"])
         text = e.get("text") or ""
         if any(x0 <= cx <= x1 and y0 <= cy <= y1 and any(w in text for w in words)
                for (x0, x1, y0, y1), words in CHROME):
+            return True
+        if on_memory_list and detail is not None and _is_memory_list_convert_chrome(e, detail):
             return True
         if on_support_list:
             x0, x1, y0, y1 = SUPPORT_CONVERT_BOX
@@ -856,6 +875,13 @@ def is_idol_tab(scene: dict) -> bool:
             and bool(support_card_button(scene) or memory_button(scene)))
 
 
+def is_memory_list(scene: dict) -> bool:
+    """True when `scene` is the メモリー list screen (no dialog, 詳細を見る + 所持数)."""
+    if View.parse(scene).dialog is not None:
+        return False
+    return bool(find_el(scene, "詳細を見る")) and bool(find_el(scene, "所持数"))
+
+
 def is_memory_detail(scene: dict) -> bool:
     """True when `scene` is a memory detail page (no dialog, not home, no 詳細を見る)."""
     v = View.parse(scene)
@@ -963,11 +989,20 @@ class Scraper:
                 pill = next((e for e in s.get("elements", [])
                              if e.get("kind") == "button" and _px(e["box"])[1] > 850
                              and _px(e["box"])[0] < 80 and _px(e["box"])[2] > 120), None)
+                menu = next((e for e in s.get("elements", [])
+                             if e.get("kind") == "icon" and e.get("text") == "menu"
+                             and _centre(e["box"])[1] > 800), None)
                 if pill:
                     px, py, _, ph = _px(pill["box"])
                     await self.tap(s, px + 41, py + ph / 2, "home", "back to home (nav pill anchor)")
+                elif menu:
+                    home = nav_home_from_menu(El("icon", tuple(menu["box"]), "menu"))
+                    cx, cy = _centre(home.box)
+                    await self.tap(s, cx, cy, "home", "back to home (nav pill from menu anchor)")
                 else:
-                    await self.tap(s, 60, 912, "home", "back to home (the nav pill's home button)")
+                    await asyncio.sleep(1.0)  # nav pill / menu not yet detected: read again
+                    self.r.tapped_at = time.time() - 0.4
+                    continue
             else:
                 await asyncio.sleep(1.0)  # mid-transition: read again
                 self.r.tapped_at = time.time() - 0.4
@@ -1231,7 +1266,7 @@ async def scrape_memories(r: Run) -> str:
     if not card:
         raise Failed("no メモリー card in the メモリー一覧 menu")
     await sc.tap_el(s, card, "open the memory list (the menu's left card)")
-    is_list = lambda s: bool(sc.find_el(s, "詳細を見る")) and bool(sc.find_el(s, "所持数"))
+    is_list = is_memory_list
     s = await sc.read(is_list, "the memory list")
     total = None
     if (e := sc.find_el(s, "所持数")) and (m := re.search(r"(\d+)\s*/", e["text"].replace(",", ""))):

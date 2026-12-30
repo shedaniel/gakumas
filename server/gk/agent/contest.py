@@ -20,7 +20,7 @@ import cv2
 import numpy as np
 
 from gk.agent import day_reset
-from gk.agent.scene import El, View, like, norm
+from gk.agent.scene import El, View, like, nav_home_from_menu, norm
 
 if TYPE_CHECKING:
     from gk.agent.actions import Run
@@ -162,13 +162,6 @@ def _on_contest_ranking(v: View) -> bool:
     )
 
 
-def _nav_home_from_menu(menu: El) -> El:
-    """Derive the bottom-left nav pill's home icon from the detected bottom-right menu icon anchor."""
-    mx, my, mw, mh = menu.box
-    hx = max(0.0, 1.0 - mx - mw) + mw * 0.3
-    return El("icon", (hx, my, mw, mh), "home")
-
-
 def _ranking_nav_target(v: View) -> tuple[El, str, bool] | None:
     """Nav icon to leave the Contest ランキング screen: `(target, reason, returns_to_contest)`."""
     if back := v.find("back", ("icon",)):
@@ -176,7 +169,7 @@ def _ranking_nav_target(v: View) -> tuple[El, str, bool] | None:
     if home_icon := v.find("home", ("icon",)):
         return home_icon, "leave ランキング to home", False
     if menu := v.find("menu", ("icon",)):
-        return _nav_home_from_menu(menu), "leave ランキング to home (nav pill from menu anchor)", False
+        return nav_home_from_menu(menu), "leave ランキング to home (nav pill from menu anchor)", False
     return None
 
 

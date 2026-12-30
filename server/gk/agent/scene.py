@@ -192,3 +192,10 @@ class Home:
         if self.fee is not None:
             out["fee"] = f"{self.fee}%"
         return out
+
+
+def nav_home_from_menu(menu: El) -> El:
+    """Derive the bottom-left nav pill's home icon from the detected bottom-right menu icon anchor."""
+    mx, my, mw, mh = menu.box
+    hx = max(0.0, 1.0 - mx - mw) + mw * 0.3
+    return El("icon", (hx, my, mw, mh), "home")

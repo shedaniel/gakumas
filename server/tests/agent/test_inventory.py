@@ -963,3 +963,151 @@ def test_fill_visit_handles_tile_tap_opening_detail_for_unmatched_and_matched(tm
     assert ("back", "back to the list") in taps2
 
 
+def test_memory_list_convert_icon_replay_and_fail_closed(tmp_path, monkeypatch):
+    """Replay of `/tmp/mem_refresh_paused_scene.json`: `メモリー変換` detected as an icon (cy ≈ 790.03 < 795)
+    must be masked via the `詳細を見る` anchor on a verified `メモリー` list, while non-list screens fail closed."""
+    paused = scene("memory-list-convert-as-icon")
+    conv = next(e for e in paused["elements"] if "メモリー変換" in (e.get("text") or ""))
+    assert conv["kind"] == "icon"
+    assert inv._centre(conv["box"])[1] < 795.0
+
+    assert inv.is_memory_list(paused)
+    assert pg.classify_danger(paused).dangerous
+    masked = inv.mask_chrome(paused)
+    assert not any("メモリー変換" in (e.get("text") or "") for e in masked["elements"])
+    assert not pg.classify_danger(masked).dangerous
+
+    # Tapping メモリー変換 stays strictly blocked even when masked
+    sc, taps = _fake_scraper([paused], tmp_path)
+    with pytest.raises(inv.Blocked):
+        asyncio.run(sc.tap(paused, *inv._centre(conv["box"]), "メモリー変換", "must not tap convert"))
+    assert taps == []
+
+    # Fail-closed 1: dialog open over the paused memory list must NOT be masked
+    dlg = {
+        **paused,
+        "elements": paused["elements"] + [
+            {"kind": "dialog", "box": [0.08, 0.25, 0.84, 0.45], "text": "メモリー変換確認"},
+        ],
+    }
+    assert not inv.is_memory_list(dlg)
+    assert inv.mask_chrome(dlg) is dlg
+    assert pg.classify_danger(inv.mask_chrome(dlg)).dangerous
+
+    # Fail-closed 2: unrelated 「?」 screen with メモリー変換 at the exact same box (no 詳細を見る or no 所持数)
+    # must NOT be masked and must abort Scraper.read()
+    from gk.agent.actions import Failed
+
+    async def _no_sleep(_):
+        pass
+
+    monkeypatch.setattr(inv.asyncio, "sleep", _no_sleep)
+    for drop_word in ("詳細を見る", "所持数"):
+        unrelated = {
+            **paused,
+            "elements": [e for e in paused["elements"] if drop_word not in (e.get("text") or "")],
+        }
+        assert not inv.is_memory_list(unrelated)
+        assert pg.classify_danger(inv.mask_chrome(unrelated)).dangerous
+        sc_bad, _ = _fake_scraper([unrelated, unrelated, unrelated], tmp_path)
+        with pytest.raises(Failed, match=r"unexpected screen during the inventory scrape: 「\?」"):
+            asyncio.run(sc_bad.read(what="the memory list"))
+
+    # Fail-closed 3: oversized convert overlay overlapping 詳細を見る vertically must NOT be masked
+    oversized = {
+        **paused,
+        "elements": [
+            {**e, "box": [0.763, 0.65, 0.20, 0.22]} if "メモリー変換" in (e.get("text") or "") else e
+            for e in paused["elements"]
+        ],
+    }
+    assert pg.classify_danger(inv.mask_chrome(oversized)).dangerous
+
+
+def test_scrape_memories_starting_on_scrolled_memory_list_recovers_via_menu_anchor(tmp_path, monkeypatch):
+    """Starting `inventory-memories` when already parked on the scrolled `メモリー` list (no back/pill element,
+    only bottom-right `menu` icon) bounces to Home via the menu anchor and re-enters at the top of the list."""
+    async def _no_sleep(_):
+        pass
+
+    monkeypatch.setattr(inv.asyncio, "sleep", _no_sleep)
+    paused = {**scene("memory-list-convert-as-icon"), "ts": 1.0}
+    home = _home_scene(2.0, idol_label="イドル")
+    idol = _live_idol_tab_scene(3.0)
+    overlay = _split_memory_menu_overlay_scene(4.0)
+    fresh_list = {**scene("memory-list"), "ts": 5.0}
+    final_home = _home_scene(6.0, idol_label="イドル")
+
+    # Full end-to-end scrape_memories with real Scraper.go_home:
+    # initial read (paused) -> open_idol_tab read (paused, no back icon)
+    # -> go_home read (paused, taps home via menu anchor) -> go_home read (home)
+    # -> open_idol_tab read (home, taps イドル) -> open_idol_tab read (idol)
+    # -> scrape_memories taps メモリ -> overlay -> taps メモリー -> fresh_list
+    # -> finally go_home read (final_home)
+    queue = [paused, paused, paused, home, home, idol, overlay, fresh_list, final_home]
+    taps: list[tuple[str, str]] = []
+    tap_points: list[tuple[float, float]] = []
+    service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=tmp_path), queue=[])
+
+    async def read_scene(want, what="", timeout=12.0):
+        assert queue, f"no more scenes while waiting for {what}"
+        raw = queue.pop(0)
+        service.scene_raw = raw
+        return View.parse(raw)
+
+    async def tap(el, why, point=None):
+        taps.append((el.text, why))
+        if point is not None:
+            tap_points.append(point)
+
+    async def step(msg, level="info"):
+        pass
+
+    async def frame(box=None):
+        return inv.np.zeros((inv.H, inv.W, 3), dtype=inv.np.uint8)
+
+    async def noop_sweep(self, geom, visit, limit=0):
+        return 0
+
+    monkeypatch.setattr(inv, "_filter_ring", lambda f: None)
+    monkeypatch.setattr(inv.Scraper, "sweep", noop_sweep)
+    run = SimpleNamespace(
+        service=service, args={"limit": "1"}, scene=read_scene, tap=tap, step=step, frame=frame, tapped_at=0.0,
+    )
+    asyncio.run(inv.scrape_memories(run))
+    assert taps == [
+        ("home", "back to home (nav pill from menu anchor)"),
+        ("イドル", "open the アイドル tab"),
+        ("メモリ", "open the memory menu"),
+        ("メモリー", "open the memory list (the menu's left card)"),
+    ]
+    # Verify the first tap's point came from the menu icon anchor (around cx=62.4, cy=911.0 on 540x960)
+    hx = tap_points[0][0] * (inv.W - 1)
+    hy = tap_points[0][1] * (inv.H - 1)
+    assert 50 <= hx <= 75 and 900 <= hy <= 920
+
+
+def test_scrape_memories_starting_on_memory_list_with_back_icon_reenters_from_idol_tab(tmp_path, monkeypatch):
+    """Starting `inventory-memories` on the `メモリー` list with a `back` icon returns to アイドル tab and re-enters."""
+    paused_with_back = {
+        **scene("memory-list-convert-as-icon"),
+        "ts": 1.0,
+        "elements": scene("memory-list-convert-as-icon")["elements"] + [
+            {"kind": "icon", "box": _box_centred(213, 912, 42, 42), "text": "back"},
+        ],
+    }
+    idol = _live_idol_tab_scene(2.0)
+    overlay = _split_memory_menu_overlay_scene(3.0)
+    fresh_list = {**scene("memory-list"), "ts": 4.0}
+    taps = _run_scrape_memories_with_scenes(
+        [paused_with_back, paused_with_back, idol, overlay, fresh_list],
+        tmp_path,
+        monkeypatch,
+    )
+    assert taps == [
+        ("back", "back from list to the アイドル tab"),
+        ("メモリ", "open the memory menu"),
+        ("メモリー", "open the memory list (the menu's left card)"),
+    ]
+
+
