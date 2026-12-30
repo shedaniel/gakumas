@@ -2658,3 +2658,166 @@ def test_wave70n_ranking_pt_and_achievement_home_replay_and_guards(monkeypatch):
     assert stuck_run.taps == []
 
 
+def test_wave72o_produce_finish_summary_with_false_dialog_and_fail_closed():
+    """Wave 72O: post-produce completion summary card whose white lower half is detected as
+    `kind="dialog"` (`HANAMI SAKI`) cleanly taps `完了する` in `Run.home()` and `produce_memory`
+    (`finish`/`auto`/`choose`), while strictly failing closed on unrelated or dangerous dialogs."""
+    snapshot_payload = {
+        "ms": 235,
+        "size": [540, 960],
+        "misses": 0,
+        "elements": [
+            {"kind": "dialog", "box": [0.0, 0.4938, 1.0, 0.5062], "text": "HANAMI SAKI", "score": 1.0},
+            {"kind": "button", "box": [0.037, 0.0729, 0.9259, 0.125], "text": "花海咲季", "score": 1.0, "state": "primary"},
+            {"kind": "button", "box": [0.3222, 0.875, 0.3556, 0.0594], "text": "完了する", "score": 1.0, "state": "primary"},
+            {"kind": "text", "box": [0.3981, 0.5031, 0.2037, 0.0177], "text": "HANAMI SAKI", "score": 0.985},
+            {"kind": "text", "box": [0.1778, 0.6062, 0.1556, 0.1146], "text": "3", "score": 0.993},
+            {"kind": "text", "box": [0.287, 0.6667, 0.1, 0.049], "text": "位", "score": 1.0},
+            {"kind": "text", "box": [0.1889, 0.7844, 0.1685, 0.0323], "text": "最終試験", "score": 0.999},
+            {"kind": "text", "box": [0.5796, 0.7854, 0.3037, 0.0312], "text": "プロデュース評価", "score": 0.994},
+            {"kind": "text", "box": [0.7148, 0.8948, 0.2315, 0.024], "text": "プロデース履歴", "score": 0.951},
+        ],
+        "ts": 1798641956.8406076,
+    }
+    saved = Path("/tmp/speedrun_paused13_scene.json")
+    payload = json.loads(saved.read_text(encoding="utf-8"))["payload"] if saved.exists() else snapshot_payload
+    summary_v = View.parse(payload)
+    assert summary_v.dialog is not None
+
+    btn = actions._produce_finish_summary_button(summary_v)
+    assert btn is not None and btn.text == "完了する"
+
+    # Also works without v.dialog, with icon-prefixed `→ 完了する`, and with 2-of-3 structural cues (NIA).
+    nia_v = View(
+        [
+            El("text", (0.18, 0.78, 0.20, 0.03), "オーディション"),
+            El("text", (0.58, 0.78, 0.30, 0.03), "プロデュース評価"),
+            El("button", (0.32, 0.875, 0.36, 0.06), "→ 完了する", "primary"),
+        ],
+        ts=2.0,
+    )
+    nia_btn = actions._produce_finish_summary_button(nia_v)
+    assert nia_btn is not None and nia_btn.text == "→ 完了する"
+
+    home_v = _plain_home_view(ts=10.0)
+
+    class _ReplayRun(actions.Run):
+        def __init__(self, views: list[View], *, mode: str = "finish", pick: str = "current"):
+            self._views = list(views)
+            self.args = {"mode": mode, "pick": pick}
+            self.taps: list[tuple[str, tuple[float, float]]] = []
+            self.steps_log: list[str] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._views.pop(0) if len(self._views) > 1 else self._views[0]
+
+        async def tap(self, el: El, why: str = "", **kw):
+            pt = kw.get("point") or el.centre
+            self.taps.append((el.text, pt))
+
+        async def step(self, text: str, kind: str = "info") -> None:
+            self.steps_log.append(text)
+
+        async def round_close(self) -> bool:
+            return False
+
+    # 1. `Run.home()` cleanly taps `完了する` on saved paused13 scene and reaches Home.
+    home_run = _ReplayRun([summary_v, home_v])
+    got = asyncio.run(home_run.home())
+    assert got.is_home
+    assert [lbl for lbl, _ in home_run.taps] == ["完了する"]
+
+    # 2. `produce_memory` (`finish`, `auto`, `choose`) cleanly taps `完了する` and verifies plain Home.
+    for mode in ("finish", "auto", "choose"):
+        mem_run = _ReplayRun([summary_v, home_v], mode=mode, pick="current")
+        res = asyncio.run(memory_finish.produce_memory(mem_run))
+        assert "Home verified" in res
+        assert [lbl for lbl, _ in mem_run.taps] == ["完了する"]
+
+    # 3. Strictly fail-closed negative cases:
+    # 3a. Unrelated dialog with `完了する` and 0 or 1 structural cue MUST fail closed.
+    single_cue_dialog = View(
+        [
+            El("dialog", (0.10, 0.30, 0.80, 0.40), "最終試験"),
+            El("text", (0.20, 0.45, 0.60, 0.04), "最終試験"),
+            El("button", (0.32, 0.875, 0.36, 0.06), "完了する", "primary"),
+        ],
+        ts=20.0,
+    )
+    assert actions._produce_finish_summary_button(single_cue_dialog) is None
+    fail_home_run = _ReplayRun([single_cue_dialog])
+    with pytest.raises(actions.Failed, match="has no 閉じる, OK or キャンセル"):
+        asyncio.run(fail_home_run.home())
+    assert fail_home_run.taps == []
+
+    # 3b. Any forbidden / spend / confirm / error cue MUST fail closed.
+    for cue in (
+        "ジュエル100消費",
+        "購入しますか",
+        "¥500",
+        "120円",
+        "リタイアしますか",
+        "通信エラーが発生しました",
+        "処理に失敗しました",
+        "メモリー削除",
+        "DMM決済",
+        "残高不足",
+        "確認",
+        "完了しますか",
+    ):
+        bad_v = View.parse({
+            **payload,
+            "elements": [*payload["elements"], {"kind": "text", "box": [0.15, 0.35, 0.70, 0.04], "text": cue}],
+        })
+        assert actions._produce_finish_summary_button(bad_v) is None, cue
+
+    # 3c. Any blocked modal button alongside `完了する` MUST fail closed.
+    for blocked_lbl in ("キャンセル", "いいえ", "はい", "決定", "閉じる", "リトライ", "タイトルへ", "再生成"):
+        bad_btn_v = View.parse({
+            **payload,
+            "elements": [
+                *payload["elements"],
+                {"kind": "button", "box": [0.05, 0.875, 0.22, 0.06], "text": blocked_lbl, "state": "secondary"},
+            ],
+        })
+        assert actions._produce_finish_summary_button(bad_btn_v) is None, blocked_lbl
+
+    # 3d. Non-primary, dimmed, upper-band, or duplicate `完了する` buttons MUST fail closed.
+    dim_v = View.parse({
+        **payload,
+        "elements": [
+            {**e, "state": "dim"} if e.get("text") == "完了する" else e
+            for e in payload["elements"]
+        ],
+    })
+    assert actions._produce_finish_summary_button(dim_v) is None
+
+    secondary_v = View.parse({
+        **payload,
+        "elements": [
+            {**e, "state": "secondary"} if e.get("text") == "完了する" else e
+            for e in payload["elements"]
+        ],
+    })
+    assert actions._produce_finish_summary_button(secondary_v) is None
+
+    upper_v = View.parse({
+        **payload,
+        "elements": [
+            {**e, "box": [0.3222, 0.45, 0.3556, 0.0594]} if e.get("text") == "完了する" else e
+            for e in payload["elements"]
+        ],
+    })
+    assert actions._produce_finish_summary_button(upper_v) is None
+
+    dup_v = View.parse({
+        **payload,
+        "elements": [
+            *payload["elements"],
+            {"kind": "button", "box": [0.05, 0.875, 0.22, 0.06], "text": "完了する", "state": "primary"},
+        ],
+    })
+    assert actions._produce_finish_summary_button(dup_v) is None
+
+

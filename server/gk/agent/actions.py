@@ -311,9 +311,9 @@ _ACHIEVEMENT_DISMISS_LABELS: frozenset[str] = frozenset({"OK", "閉じる", "次
 _TAP_ADVANCE_CUES: tuple[str, ...] = ("タップで次へ", "TAPで次へ", "タップして次へ", "TAPTONEXT")
 
 
-def _has_celebration_forbidden_cues(v: View) -> bool:
-    """True when `v` has a dialog, guard danger, price, cancel/back button, or spend/confirm/error cue."""
-    if v.dialog:
+def _has_celebration_forbidden_cues(v: View, *, allow_dialog: bool = False) -> bool:
+    """True when `v` has a dialog (unless `allow_dialog`), guard danger, price, cancel/back button, or spend/confirm/error cue."""
+    if v.dialog and not allow_dialog:
         return True
     if produce_guard.classify_danger(v).dangerous:
         return True
@@ -326,6 +326,69 @@ def _has_celebration_forbidden_cues(v: View) -> bool:
     if any(norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + "×✕Xx ") in ("キャンセル", "いいえ", "戻る") for b in v.all("button")):
         return True
     return False
+
+
+_PRODUCE_FINISH_SUMMARY_BLOCKED_BUTTONS: frozenset[str] = frozenset({
+    "キャンセル",
+    "いいえ",
+    "はい",
+    "決定",
+    "決定する",
+    "実行する",
+    "閉じる",
+    "リトライ",
+    "タイトルへ",
+    "再生成",
+    "再抽選",
+})
+_PRODUCE_FINISH_SUMMARY_HISTORY_TOKENS: tuple[str, ...] = (
+    "プロデュース履歴",
+    "プロデース履歴",
+    "プロデユース履歴",
+    "プース履歴",
+)
+
+
+def _produce_finish_summary_button(v: View) -> El | None:
+    """Return the unique bottom primary `完了する` button on a post-produce completion summary card,
+    even when the scene detector misclassifies the white lower card as `kind="dialog"`, or None.
+
+    Strictly fail-closed: rejects any guard danger, real-currency price, spend/confirm/error cue,
+    cancel/close/confirm modal button, or screens lacking at least two structural post-produce
+    summary cues (`プロデュース評価`/`プロデュース完了`, `最終試験`/`オーディション`, `プロデュース履歴`).
+    Zero hardcoded idol names or pixel coordinates.
+    """
+    if _has_celebration_forbidden_cues(v, allow_dialog=True):
+        return None
+    for b in v.all("button"):
+        bt = norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + "×✕Xx ")
+        if bt in _PRODUCE_FINISH_SUMMARY_BLOCKED_BUTTONS:
+            return None
+    comp = "".join(norm(e.text) for e in v.elements if e.kind in ("text", "button") and e.text)
+    has_eval_cue = any(
+        tok in comp for tok in ("プロデュース評価", "プロデース評価", "最終プロデュース評価", "プロデュース完了")
+    )
+    has_exam_cue = any(tok in comp for tok in ("最終試験", "オーディション"))
+    has_history_cue = any(
+        e.kind in ("button", "text")
+        and any(c in norm(e.text) for c in ("履", "歴", "歷"))
+        and (
+            like(e.text, "プロデュース履歴")
+            or any(tok in norm(e.text) for tok in _PRODUCE_FINISH_SUMMARY_HISTORY_TOKENS)
+        )
+        for e in v.elements
+    )
+    if sum((has_eval_cue, has_exam_cue, has_history_cue)) < 2:
+        return None
+    cands = [
+        b
+        for b in v.all("button")
+        if b.state == "primary"
+        and b.centre[1] >= 0.70
+        and norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + " ") == "完了する"
+        and "履歴" not in norm(b.text)
+    ]
+    return cands[0] if len(cands) == 1 else None
 
 
 def _is_ranking_pt_update_screen(v: View) -> bool:
@@ -1312,6 +1375,11 @@ class Run:
                         )
                     waits += 1
                     self.tapped_at = v.ts
+                continue
+            if finish_btn := _produce_finish_summary_button(v):
+                transient_waits = 0
+                steps += 1
+                await self.tap(finish_btn, f"finish produce summary on {v.name}")
                 continue
             if await self.close_dialog(v):
                 steps += 1

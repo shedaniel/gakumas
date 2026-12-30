@@ -2695,6 +2695,7 @@ async def run_auto_memory(
         is_post_choice_event_or_reward = (
             _actions._is_scenario_event_pt_summary(v)
             or _actions._reward_received_close_button(v) is not None
+            or _actions._produce_finish_summary_button(v) is not None
         )
         if _is_memory_confirm_modal(v) or (
             v.dialog and confirmed_choice and not is_post_choice_event_or_reward
@@ -2973,6 +2974,19 @@ async def run_auto_memory(
             left_memory_detail = True
             continue
 
+        if finish_btn := _actions._produce_finish_summary_button(v):
+            wait_streak = 0
+            await _tap(
+                v,
+                finish_btn,
+                "finish post-produce summary",
+                allow_unknown_dialog=bool(v.dialog),
+            )
+            left_memory_detail = True
+            if not hasattr(r, "home"):
+                return _result(f"finished produce-memory ({chosen_pick or 'current'})")
+            continue
+
         modal_ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"))
         if v.dialog or (modal_ok_btn is not None and _has_unverified_modal_cues(v)):
             wait_streak = 0
@@ -3088,6 +3102,7 @@ async def _run_choose(r: Run, pick: str) -> str:
         is_post_choice_event_or_reward = (
             _actions._is_scenario_event_pt_summary(v)
             or _actions._reward_received_close_button(v) is not None
+            or _actions._produce_finish_summary_button(v) is not None
         )
         if _is_memory_confirm_modal(v) or (
             v.dialog and confirmed_choice and not is_post_choice_event_or_reward
@@ -3264,6 +3279,17 @@ async def _run_choose(r: Run, pick: str) -> str:
                 dismiss_el,
                 "dismiss post-produce achievement/title screen",
                 allow_cancel=is_close,
+            )
+            left_memory_detail = True
+            continue
+
+        if finish_btn := _actions._produce_finish_summary_button(v):
+            await _guarded_tap(
+                r,
+                v,
+                finish_btn,
+                "finish post-produce summary",
+                allow_unknown_dialog=bool(v.dialog),
             )
             left_memory_detail = True
             continue
