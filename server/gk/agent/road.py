@@ -509,16 +509,26 @@ def _norm_card_key(text: str) -> str:
 
 
 def _card_titles_match(observed: str | None, expected: str) -> bool:
-    """Exact card-title match tolerant of `++` OCR doubling and dropped/misread decorative symbols.
+    """Exact card-title match tolerant of `++`/`+++` custom-plus markers on upgraded cards
+    and dropped/misread decorative symbols.
 
-    Strictly fail-closed on upgrade status (`+` vs non-`+`), uncollapsed `++`/`+++`, and distinct
-    canonical cards whose names differ only by a decorative symbol.
+    Strictly fail-closed on upgrade status (`+` vs non-`+`), 4+ trailing pluses, `+++`
+    combined with dropped decorative symbols, and distinct canonical cards whose names
+    differ only by a decorative symbol.
     """
     obs_key = _norm_card_key(observed or "")
     exp_key = _norm_card_key(expected)
     if not obs_key or not exp_key:
         return False
     if obs_key == exp_key:
+        return True
+    # Upgraded cards with two custom/support-card `+` markers display as `Name+++`
+    # (`+` upgrade + two blue/orange `+` badges). Accept exact `exp_key + "++"` only
+    # when `exp_key` is already upgraded (`+`) and `obs_key` is not another canonical card.
+    if (exp_key.endswith("+") and not exp_key.endswith("++")
+            and bool(exp_key.removesuffix("+"))
+            and obs_key == exp_key + "++"
+            and resolve.rules_canonical("card", obs_key) is None):
         return True
     if obs_key.endswith("+") != exp_key.endswith("+"):
         return False

@@ -216,3 +216,94 @@ def test_wave72i_checked_selection_and_saved_lift_replay(monkeypatch):
         paused_view = View.parse(paused_payload)
         assert road.recovered_lift_x(paused_frame, paused_view, hand, meant, "えいえいおーも") == 107
         assert road.recovered_lift_x(paused_frame, paused_view, hand, "励まし", "えいえいおーも") is None
+
+
+def test_wave73b_triple_plus_upgraded_card_lift_and_fail_closed(monkeypatch):
+    """Wave 73B: upgraded cards with two custom/support `+` badges display as `Name+++`
+    in the lift tooltip and must verify against `Name+` while staying strictly fail-closed
+    on unupgraded targets, 4+ pluses, dropped decorative symbols + `+++`, and wrong cards."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from gk.agent import trained_hand
+
+    names = ["リスタート", "元気な挨拶+", "あのときの約束", "スイートトラップ♡+"]
+
+    # Positive: exact upgraded card (`+`) with two custom/support `+` markers (`+++`).
+    assert road._card_titles_match("元気な挨拶+++", "元気な挨拶+") is True
+    assert road._card_titles_match("スイートトラップ♡+++", "スイートトラップ♡+") is True
+    assert road.lift_verdict("元気な挨拶+++", "元気な挨拶+", names) == "ok"
+    assert road.lift_verdict("スイートトラップ♡+++", "スイートトラップ♡+", names) == "ok"
+
+    # Fail-closed negatives:
+    # 1) Unupgraded expected card must NEVER match `+++`.
+    assert road._card_titles_match("元気な挨拶+++", "元気な挨拶") is False
+    assert road.lift_verdict("元気な挨拶+++", "元気な挨拶", ["元気な挨拶", "リスタート"]) == "unknown"
+    # 2) 4+ trailing pluses remain rejected.
+    assert road._card_titles_match("元気な挨拶++++", "元気な挨拶+") is False
+    assert road.lift_verdict("元気な挨拶++++", "元気な挨拶+", names) == "unknown"
+    # 3) `+++` combined with dropped decorative symbol remains rejected (Wave 72E invariant).
+    assert road._card_titles_match("スイートトラップ+++", "スイートトラップ♡+") is False
+    assert road.lift_verdict("スイートトラップ+++", "スイートトラップ♡+", names) == "unknown"
+    # 4) Wrong card with `+++` is rejected as `"wrong"`.
+    assert road._card_titles_match("リスタート+++", "元気な挨拶+") is False
+    assert road.lift_verdict("リスタート+++", "元気な挨拶+", names) == "wrong"
+    # 5) Empty/symbol-only noise never matches.
+    assert road._card_titles_match("+++", "+") is False
+    assert road.lift_verdict("+++", "+", names) == "unknown"
+
+    # `select_card` verifies `元気な挨拶+++` on the first OCR read without unnecessary settle retries.
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    panel = (71, 439, 398, 189)
+    monkeypatch.setattr(road, "_card_motion", AsyncMock(return_value=(780.0, 500.0)))
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _f: panel)
+
+    calls = 0
+
+    async def fake_ocr_regions(_r, _f, _boxes):
+        nonlocal calls
+        calls += 1
+        return {"title": [{"text": "元気な挨拶+++", "box": [193, 446, 156, 27]}]}
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    run = SimpleNamespace(frame=AsyncMock(return_value=frame), poke=AsyncMock())
+    assert asyncio.run(road.select_card(run, 269.0, "元気な挨拶+", names)) == ("ok", "元気な挨拶+++")
+    assert calls == 1
+
+    # Direct read-only replay of all 3 saved Hiro W18 Final Exam T11 lift artifacts when present.
+    monkeypatch.undo()
+    trace_dir = Path("/media/gakumas/data/road/traces")
+    hand = [("リスタート", 107.0), ("元気な挨拶+", 269.0), ("あのときの約束", 431.0)]
+    for ts in ("1798656560952412188", "1798656570768572339", "1798656580630948587"):
+        lift_json = trace_dir / f"篠澤広【光景】-produce-final-1798656348.lift-{ts}.json"
+        lift_jpg = lift_json.with_suffix(".jpg")
+        if not (lift_json.is_file() and lift_jpg.is_file()):
+            continue
+        live_frame = cv2.imread(str(lift_jpg))
+        live_data = json.loads(lift_json.read_text())
+        live_view = View.parse(live_data["scene"])
+        live_panel = battle_targets.tooltip(live_frame)
+        assert live_panel is not None
+        left, top, width, _ = live_panel
+        h, w = live_frame.shape[:2]
+        titles = [
+            e.text for e in live_view.elements
+            if e.kind in ("text", "button")
+            and left < e.centre[0] * w < left + width
+            and top < e.centre[1] * h < top + 0.10 * width
+            and not trained_hand.is_title_cost_badge(e.text, e.centre[0] * w, left, width)
+        ]
+        assert titles == ["元気な挨拶+++"]
+        assert road.lift_verdict(titles[0], live_data["meant"], names) == "ok"
+        assert road.lift_verdict(titles[0], "元気な挨拶", ["元気な挨拶", "リスタート"]) == "unknown"
+        assert road.lift_verdict(titles[0], "リスタート", names) == "wrong"
+        assert road.recovered_lift_x(
+            live_frame, live_view, hand, live_data["meant"], titles[0]
+        ) == battle_targets.selected_card(live_frame, None)[0]
+        assert road.recovered_lift_x(
+            live_frame, live_view, [("リスタート", 107.0), ("元気な挨拶", 269.0), ("あのときの約束", 431.0)],
+            "元気な挨拶", titles[0]
+        ) is None
+        assert road.recovered_lift_x(live_frame, live_view, hand, "リスタート", titles[0]) is None
