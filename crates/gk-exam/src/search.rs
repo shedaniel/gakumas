@@ -3714,6 +3714,9 @@ fn intra_turn_state_key(s: &State) -> (u64, u64) {
                 ^ ((rep.fresh as u64) << 1)
                 ^ (rep.active_only as u64),
         );
+        for &byte in rep.filter.as_bytes() {
+            hash_mix(&mut h1, byte as u64);
+        }
     }
 
     if let Some((a, b)) = s.next_cost {

@@ -343,7 +343,13 @@ pub fn render_effect(e: &Effect) -> String {
             }
             s
         }
-        Effect::RepeatNext { n, active_only, uses, turns } => {
+        Effect::RepeatNext {
+            n,
+            active_only,
+            uses,
+            turns,
+            filter,
+        } => {
             let mut extra = Vec::new();
             if *uses != 1 {
                 extra.push(format!("{uses} uses"));
@@ -354,7 +360,12 @@ pub fn render_effect(e: &Effect) -> String {
                 }
             }
             let active = if *active_only { "active " } else { "" };
-            let mut s = format!("repeat next {active}card +{n}");
+            let who = if filter.is_empty() {
+                String::new()
+            } else {
+                format!(" [{filter}]")
+            };
+            let mut s = format!("repeat next {active}card{who} +{n}");
             if !extra.is_empty() {
                 s.push_str(&format!(" ({})", extra.join(", ")));
             }

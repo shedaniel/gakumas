@@ -567,7 +567,8 @@ fn rarity_rank(r: &str) -> u8 {
     }
 }
 
-fn next_cost_matches(c: &Card, filter: &str) -> bool {
+#[inline]
+fn next_card_filter_matches(c: &Card, filter: &str) -> bool {
     if filter.is_empty() {
         return true;
     }
@@ -582,6 +583,27 @@ fn next_cost_matches(c: &Card, filter: &str) -> bool {
         return base == target || c.name.starts_with(target);
     }
     true
+}
+
+#[inline]
+fn repeat_matches(c: &Card, r: &RepeatEntry) -> bool {
+    (!r.active_only || c.card_type == CardType::Active) && next_card_filter_matches(c, &r.filter)
+}
+
+#[inline]
+fn consume_repeat(s: &mut State, card: &Card, dirty: &mut u16) -> i32 {
+    if let Some(idx) = s.repeat.iter().position(|r| repeat_matches(card, r)) {
+        let n = s.repeat[idx].n;
+        if s.repeat[idx].uses <= 1 {
+            s.repeat.remove(idx);
+        } else {
+            s.repeat[idx].uses -= 1;
+        }
+        *dirty |= DIRTY_COLD;
+        1 + n
+    } else {
+        1
+    }
 }
 
 #[inline]
@@ -600,7 +622,7 @@ fn stamina_cost_for(s: &State, inst: usize, c: &Card) -> i32 {
         cost = w;
     }
     if let Some((nc, _)) = s.next_cost {
-        if next_cost_matches(c, &s.next_cost_filter) {
+        if next_card_filter_matches(c, &s.next_cost_filter) {
             cost = nc;
         }
     }
@@ -2362,6 +2384,7 @@ fn run_effects_inner<R: ExamRng>(
                 active_only,
                 uses,
                 turns,
+                filter,
             } => {
                 let entry = RepeatEntry {
                     n: *n,
@@ -2369,11 +2392,13 @@ fn run_effects_inner<R: ExamRng>(
                     uses: *uses,
                     turns: *turns,
                     fresh: turns.is_some() && !s.unfresh,
+                    filter: filter.clone(),
                 };
                 if let Some(t) = entry.turns {
                     if let Some(existing) = s.repeat.iter_mut().find(|r| {
                         r.n == entry.n
                             && r.active_only == entry.active_only
+                            && r.filter == entry.filter
                             && r.turns.is_some()
                     }) {
                         existing.uses = existing.uses.max(entry.uses);
@@ -2579,18 +2604,7 @@ fn play_card_free<R: ExamRng>(
 
     fire_triggers(s, pool, rng, TriggerEvent::Use, "", 0, Some(cid), Some(inst), depth + 1, None, false, dirty);
 
-    let mut reps = 1;
-    if let Some(first_rep) = s.repeat.first().copied() {
-        if !first_rep.active_only || card_type == CardType::Active {
-            reps += first_rep.n;
-            if first_rep.uses <= 1 {
-                s.repeat.remove(0);
-            } else {
-                s.repeat[0].uses -= 1;
-            }
-            *dirty |= DIRTY_COLD;
-        }
-    }
+    let reps = consume_repeat(s, card, dirty);
 
     let before_trigger_id = s.next_trigger_id;
     let first_genki_idx = pool.first_genki_idx(cid);
@@ -2936,7 +2950,7 @@ pub(crate) fn apply_with_pool_tracked<R: ExamRng>(
     let card = pool.get(cid);
     let cost = stamina_cost_for(s, inst, card);
     if let Some((v, uses)) = s.next_cost {
-        if next_cost_matches(card, &s.next_cost_filter) {
+        if next_card_filter_matches(card, &s.next_cost_filter) {
             if uses > 1 {
                 s.next_cost = Some((v, uses - 1));
             } else {
@@ -2994,18 +3008,7 @@ pub(crate) fn apply_with_pool_tracked<R: ExamRng>(
 
     fire_triggers(s, pool, rng, TriggerEvent::Use, "", 0, Some(cid), Some(inst), 0, None, false, &mut dirty);
 
-    let mut reps = 1;
-    if let Some(first_rep) = s.repeat.first().copied() {
-        if !first_rep.active_only || card_type == CardType::Active {
-            reps += first_rep.n;
-            if first_rep.uses <= 1 {
-                s.repeat.remove(0);
-            } else {
-                s.repeat[0].uses -= 1;
-            }
-            dirty |= DIRTY_COLD;
-        }
-    }
+    let reps = consume_repeat(s, card, &mut dirty);
 
     let before_trigger_id = s.next_trigger_id;
     let first_genki_idx = pool.first_genki_idx(cid);

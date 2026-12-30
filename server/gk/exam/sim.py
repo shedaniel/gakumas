@@ -400,7 +400,7 @@ class State:
             dirty.discard("delayed")
         if "repeat" in dirty:
             exam.repeat = [
-                (int(r.n), bool(r.active_only), int(r.uses), r.turns)
+                (int(r.n), bool(r.active_only), int(r.uses), r.turns, str(r.filter))
                 for r in self._cache["repeat"]
             ]
             dirty.discard("repeat")
@@ -600,7 +600,7 @@ class State:
         c = self._cache.get("repeat")
         if c is None:
             c = _TrackedList(
-                [RepeatNext(n, active_only, uses, turns) for n, active_only, uses, turns in self._exam.repeat],
+                [RepeatNext(n, active_only, uses, turns, flt) for n, active_only, uses, turns, flt in self._exam.repeat],
                 self._dirty,
                 "repeat",
             )
@@ -610,7 +610,7 @@ class State:
     @repeat.setter
     def repeat(self, value) -> None:
         lst = list(value)
-        self._exam.repeat = [(int(r.n), bool(r.active_only), int(r.uses), r.turns) for r in lst]
+        self._exam.repeat = [(int(r.n), bool(r.active_only), int(r.uses), r.turns, str(r.filter)) for r in lst]
         self._cache["repeat"] = _TrackedList(lst, self._dirty, "repeat")
         self._dirty.discard("repeat")
 

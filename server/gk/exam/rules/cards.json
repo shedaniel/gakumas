@@ -5339,6 +5339,54 @@
   "icon": "icons/card/0770.png",
   "search_tag": "idol-unique"
  },
+ "叶えた夢は、いまも": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 4
+  },
+  "flags": ["once", "unique"],
+  "use_if": [
+   {"test": "res", "res": "good", "value": 20}
+  ],
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 7},
+   {"do": "gain", "res": "focus", "amount": 2},
+   {"do": "gain", "res": "perfect", "amount": 2},
+   {"do": "unknown", "text": "除外にある皆さんを夢中に(輝)1枚につき、好調1ターン"},
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_drawn", "then": [], "cond": {"test": "turns_left_le", "value": 3}}, "limit": 3, "per_turn": 1}
+  ],
+  "rule_text": "cost 4\nuse if good>=20\nonce, unique\non use: gain genki +7; gain focus +2; gain perfect +2; ?「除外にある皆さんを夢中に(輝)1枚につき、好調1ターン」\nreplay self, whenever turn start after the draw, if turns left<=3 (max 3, 1 per turn)",
+  "source_text": ["好調が20ターン以上の場合、使用可", "元気+7", "集中+2", "絶好調2ターン", "除外にある皆さんを夢中に（輝）1枚につき、好調1ターン", "再演：残り3ターン以内のターン開始後、自身を再使用（3回まで・ターン内1回まで）"],
+  "status": "partial",
+  "search_tag": "idol-unique"
+ },
+ "叶えた夢は、いまも+": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 2
+  },
+  "flags": ["once", "unique"],
+  "use_if": [
+   {"test": "res", "res": "good", "value": 20}
+  ],
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 9},
+   {"do": "gain", "res": "focus", "amount": 2},
+   {"do": "gain", "res": "perfect", "amount": 2},
+   {"do": "unknown", "text": "除外にある皆さんを夢中に(輝)1枚につき、好調1ターン"},
+   {"do": "replay", "event": {"do": "trigger", "event": "turn_drawn", "then": [], "cond": {"test": "turns_left_le", "value": 3}}, "limit": 3, "per_turn": 1}
+  ],
+  "rule_text": "cost 2\nuse if good>=20\nonce, unique\non use: gain genki +9; gain focus +2; gain perfect +2; ?「除外にある皆さんを夢中に(輝)1枚につき、好調1ターン」\nreplay self, whenever turn start after the draw, if turns left<=3 (max 3, 1 per turn)",
+  "source_text": ["好調が20ターン以上の場合、使用可", "元気+9", "集中+2", "絶好調2ターン", "除外にある皆さんを夢中に（輝）1枚につき、好調1ターン", "再演：残り3ターン以内のターン開始後、自身を再使用（3回まで・ターン内1回まで）"],
+  "status": "partial",
+  "search_tag": "idol-unique"
+ },
  "自然体の魅力": {
   "plan": "センス",
   "type": "active",
@@ -5431,6 +5479,42 @@
   "source_text": ["体力消費4レッスン開始時手札に入る", "最大体力の20%分体力回復", "集中増加量追加+2（2ターン）", "体力が80%以上の場合、スキルカード使用数追加+1"],
   "status": "ok",
   "icon": "icons/card/0771.png",
+  "search_tag": "idol-unique"
+ },
+ "皆さんを夢中に": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 12
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "extra_play"},
+   {"do": "unknown", "text": "以降5回まで、皆さんを夢中に(輝)使用時、好調3ターン"}
+  ],
+  "rule_text": "cost 12\nonce, unique\non use: plays +1; ?「以降5回まで、皆さんを夢中に(輝)使用時、好調3ターン」",
+  "source_text": ["スキルカード使用数追加+1", "以降5回まで、皆さんを夢中に（輝）使用時、好調3ターン"],
+  "status": "partial",
+  "search_tag": "idol-unique"
+ },
+ "皆さんを夢中に+": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 8
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "extra_play"},
+   {"do": "unknown", "text": "以降5回まで、皆さんを夢中に(輝)使用時、好調3ターン"}
+  ],
+  "rule_text": "cost 8\nonce, unique\non use: plays +1; ?「以降5回まで、皆さんを夢中に(輝)使用時、好調3ターン」",
+  "source_text": ["スキルカード使用数追加+1", "以降5回まで、皆さんを夢中に（輝）使用時、好調3ターン"],
+  "status": "partial",
   "search_tag": "idol-unique"
  },
  "奪われる心": {
@@ -5932,6 +6016,52 @@
   "rule_text": "cost 3\nonce, unique\non use: score 10x2; if focus>=10: score 6 (focus x2)",
   "source_text": ["パラメータ+10（2回）", "集中が10以上の場合、パラメータ+6（集中効果を2倍適用）"],
   "status": "ok",
+  "search_tag": "idol-unique"
+ },
+ "皆さんを夢中に（輝）": {
+  "plan": "センス",
+  "type": "active",
+  "rarity": "SSR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 0,
+   "resources": {
+    "focus": 1
+   }
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 2},
+   {"do": "extra_play"},
+   {"do": "draw"},
+   {"do": "if", "cond": {"test": "res", "res": "good", "value": 10}, "then": [{"do": "score", "value": 1}, {"do": "unknown", "text": "(除外にある皆さんを夢中に(輝)1枚につき、パラメータ+4)"}]}
+  ],
+  "rule_text": "cost 0, focus 1\nonce, unique\non use: gain genki +2; plays +1; draw 1; if good>=10: [score 1; ?「(除外にある皆さんを夢中に(輝)1枚につき、パラメータ+4)」]",
+  "source_text": ["集中消費1", "元気+2", "スキルカード使用数追加+1", "スキルカードを引く", "好調が10ターン以上の場合、パラメータ+1（除外にある皆さんを夢中に（輝）1枚につき、パラメータ+4）"],
+  "status": "partial",
+  "search_tag": "idol-unique"
+ },
+ "皆さんを夢中に（輝）+": {
+  "plan": "センス",
+  "type": "active",
+  "rarity": "SSR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 0,
+   "resources": {
+    "focus": 1
+   }
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 6},
+   {"do": "extra_play"},
+   {"do": "draw"},
+   {"do": "if", "cond": {"test": "res", "res": "good", "value": 10}, "then": [{"do": "score", "value": 1}, {"do": "unknown", "text": "(除外にある皆さんを夢中に(輝)1枚につき、パラメータ+8)"}]}
+  ],
+  "rule_text": "cost 0, focus 1\nonce, unique\non use: gain genki +6; plays +1; draw 1; if good>=10: [score 1; ?「(除外にある皆さんを夢中に(輝)1枚につき、パラメータ+8)」]",
+  "source_text": ["集中消費1", "元気+6", "スキルカード使用数追加+1", "スキルカードを引く", "好調が10ターン以上の場合、パラメータ+1（除外にある皆さんを夢中に（輝）1枚につき、パラメータ+8）"],
+  "status": "partial",
   "search_tag": "idol-unique"
  },
  "振る舞いの基本": {
@@ -7210,6 +7340,364 @@
   "source_text": ["集中消費3", "絶好調5ターン", "消費体力減少5ターン", "スキルカード使用数追加+1"],
   "status": "ok",
   "icon": "icons/card/0719.png"
+ },
+ "表現力α": {
+  "plan": "センス",
+  "type": "active",
+  "rarity": "R",
+  "upgraded": false,
+  "cost": {
+   "stamina": 3
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "score", "value": 1},
+   {"do": "gain", "res": "focus", "amount": 3},
+   {"do": "zone", "op": "gen_named", "where": "random", "name": "適応力"}
+  ],
+  "rule_text": "cost 3\nonce\non use: score 1; gain focus +3; zone gen_named to random 「適応力」",
+  "source_text": ["パラメータ+1", "集中+3", "適応力αを山札のランダムな位置に生成"],
+  "status": "ok"
+ },
+ "表現力α+": {
+  "plan": "センス",
+  "type": "active",
+  "rarity": "R",
+  "upgraded": true,
+  "cost": {
+   "stamina": 2
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "score", "value": 1},
+   {"do": "gain", "res": "focus", "amount": 3},
+   {"do": "zone", "op": "gen_named", "where": "random", "name": "適応力"}
+  ],
+  "rule_text": "cost 2\nonce\non use: score 1; gain focus +3; zone gen_named to random 「適応力」",
+  "source_text": ["パラメータ+1", "集中+3", "適応力αを山札のランダムな位置に生成"],
+  "status": "ok"
+ },
+ "判断力α": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "R",
+  "upgraded": false,
+  "cost": {
+   "stamina": 2
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 6},
+   {"do": "gain", "res": "focus", "amount": 2},
+   {"do": "zone", "op": "gen_named", "where": "random", "name": "適応力"}
+  ],
+  "rule_text": "cost 2\nonce\non use: gain genki +6; gain focus +2; zone gen_named to random 「適応力」",
+  "source_text": ["元気+6", "集中+2", "適応力αを山札のランダムな位置に生成"],
+  "status": "ok"
+ },
+ "判断力α+": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "R",
+  "upgraded": true,
+  "cost": {
+   "stamina": 1
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 6},
+   {"do": "gain", "res": "focus", "amount": 2},
+   {"do": "zone", "op": "gen_named", "where": "random", "name": "適応力"}
+  ],
+  "rule_text": "cost 1\nonce\non use: gain genki +6; gain focus +2; zone gen_named to random 「適応力」",
+  "source_text": ["元気+6", "集中+2", "適応力αを山札のランダムな位置に生成"],
+  "status": "ok"
+ },
+ "応用力α": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "R",
+  "upgraded": false,
+  "cost": {
+   "stamina": 3
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "gain", "res": "good", "amount": 2},
+   {"do": "gain", "res": "focus", "amount": 2},
+   {"do": "zone", "op": "gen_named", "where": "random", "name": "適応力"}
+  ],
+  "rule_text": "cost 3\nonce\non use: gain good +2; gain focus +2; zone gen_named to random 「適応力」",
+  "source_text": ["好調2ターン", "集中+2", "適応力αを山札のランダムな位置に生成"],
+  "status": "ok"
+ },
+ "応用力α+": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "R",
+  "upgraded": true,
+  "cost": {
+   "stamina": 2
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "gain", "res": "good", "amount": 2},
+   {"do": "gain", "res": "focus", "amount": 2},
+   {"do": "zone", "op": "gen_named", "where": "random", "name": "適応力"}
+  ],
+  "rule_text": "cost 2\nonce\non use: gain good +2; gain focus +2; zone gen_named to random 「適応力」",
+  "source_text": ["好調2ターン", "集中+2", "適応力αを山札のランダムな位置に生成"],
+  "status": "ok"
+ },
+ "適応力α": {
+  "plan": "センス",
+  "type": "active",
+  "rarity": "R",
+  "upgraded": false,
+  "cost": {
+   "stamina": 4
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "score", "value": 1},
+   {"do": "gain", "res": "focus", "amount": 1},
+   {"do": "extra_play"},
+   {"do": "draw"},
+   {"do": "unknown", "text": "自動除外"}
+  ],
+  "rule_text": "cost 4\nonce\non use: score 1; gain focus +1; plays +1; draw 1; ?「自動除外」",
+  "source_text": ["パラメータ+1", "集中+1", "スキルカード使用数追加+1", "スキルカードを引く自動除外"],
+  "status": "partial"
+ },
+ "適応力α+": {
+  "plan": "センス",
+  "type": "active",
+  "rarity": "R",
+  "upgraded": true,
+  "cost": {
+   "stamina": 3
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "score", "value": 1},
+   {"do": "gain", "res": "focus", "amount": 1},
+   {"do": "extra_play"},
+   {"do": "draw"},
+   {"do": "unknown", "text": "自動除外"}
+  ],
+  "rule_text": "cost 3\nonce\non use: score 1; gain focus +1; plays +1; draw 1; ?「自動除外」",
+  "source_text": ["パラメータ+1", "集中+1", "スキルカード使用数追加+1", "スキルカードを引く自動除外"],
+  "status": "partial"
+ },
+ "完成度α": {
+  "plan": "センス",
+  "type": "active",
+  "rarity": "SR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 5
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "score", "value": 1, "times": 2},
+   {"do": "gain", "res": "focus", "amount": 3},
+   {"do": "unknown", "text": "適応力を捨札に生成"}
+  ],
+  "rule_text": "cost 5\nonce\non use: score 1x2; gain focus +3; ?「適応力を捨札に生成」",
+  "source_text": ["パラメータ+1（2回）", "集中+3", "適応力αを捨札に生成"],
+  "status": "partial"
+ },
+ "完成度α+": {
+  "plan": "センス",
+  "type": "active",
+  "rarity": "SR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 4
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "score", "value": 1, "times": 2},
+   {"do": "gain", "res": "focus", "amount": 3},
+   {"do": "unknown", "text": "適応力を捨札に生成"}
+  ],
+  "rule_text": "cost 4\nonce\non use: score 1x2; gain focus +3; ?「適応力を捨札に生成」",
+  "source_text": ["パラメータ+1（2回）", "集中+3", "適応力αを捨札に生成"],
+  "status": "partial"
+ },
+ "習熟度α": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 4
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 8},
+   {"do": "gain", "res": "focus", "amount": 2},
+   {"do": "unknown", "text": "適応力を捨札に生成"}
+  ],
+  "rule_text": "cost 4\nonce\non use: gain genki +8; gain focus +2; ?「適応力を捨札に生成」",
+  "source_text": ["元気+8", "集中+2", "適応力αを捨札に生成"],
+  "status": "partial"
+ },
+ "習熟度α+": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 3
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 8},
+   {"do": "gain", "res": "focus", "amount": 2},
+   {"do": "unknown", "text": "適応力を捨札に生成"}
+  ],
+  "rule_text": "cost 3\nonce\non use: gain genki +8; gain focus +2; ?「適応力を捨札に生成」",
+  "source_text": ["元気+8", "集中+2", "適応力αを捨札に生成"],
+  "status": "partial"
+ },
+ "洗練度α": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 5
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "gain", "res": "good", "amount": 3},
+   {"do": "gain", "res": "focus", "amount": 3},
+   {"do": "unknown", "text": "適応力を捨札に生成"}
+  ],
+  "rule_text": "cost 5\nonce\non use: gain good +3; gain focus +3; ?「適応力を捨札に生成」",
+  "source_text": ["好調3ターン", "集中+3", "適応力αを捨札に生成"],
+  "status": "partial"
+ },
+ "洗練度α+": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 4
+  },
+  "flags": ["once"],
+  "rules": [
+   {"do": "gain", "res": "good", "amount": 3},
+   {"do": "gain", "res": "focus", "amount": 3},
+   {"do": "unknown", "text": "適応力を捨札に生成"}
+  ],
+  "rule_text": "cost 4\nonce\non use: gain good +3; gain focus +3; ?「適応力を捨札に生成」",
+  "source_text": ["好調3ターン", "集中+3", "適応力αを捨札に生成"],
+  "status": "partial"
+ },
+ "主体性α": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 2
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "zone", "op": "gen_named", "n": 10, "where": "random", "name": "適応力"},
+   {"do": "unknown", "text": "適応力のコスト値増加+3"}
+  ],
+  "rule_text": "cost 2\nonce, unique\non use: zone gen_named x10 to random 「適応力」; ?「適応力のコスト値増加+3」",
+  "source_text": ["適応力αを山札のランダムな位置に10枚生成", "適応力αのコスト値増加+3"],
+  "status": "partial"
+ },
+ "主体性α+": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 1
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "zone", "op": "gen_named", "n": 10, "where": "random", "name": "適応力"},
+   {"do": "unknown", "text": "適応力のコスト値増加+3"}
+  ],
+  "rule_text": "cost 1\nonce, unique\non use: zone gen_named x10 to random 「適応力」; ?「適応力のコスト値増加+3」",
+  "source_text": ["適応力αを山札のランダムな位置に10枚生成", "適応力αのコスト値増加+3"],
+  "status": "partial"
+ },
+ "柔軟性α": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 3
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "unknown", "text": "適応力の集中値増加+5"},
+   {"do": "extra_play"}
+  ],
+  "rule_text": "cost 3\nonce, unique\non use: ?「適応力の集中値増加+5」; plays +1",
+  "source_text": ["適応力αの集中値増加+5", "スキルカード使用数追加+1"],
+  "status": "partial"
+ },
+ "柔軟性α+": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 2
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "unknown", "text": "適応力の集中値増加+5"},
+   {"do": "extra_play"}
+  ],
+  "rule_text": "cost 2\nonce, unique\non use: ?「適応力の集中値増加+5」; plays +1",
+  "source_text": ["適応力αの集中値増加+5", "スキルカード使用数追加+1"],
+  "status": "partial"
+ },
+ "積極性α": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 3
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "card_mod", "scope": "name:適応力", "field": "times", "delta": 2},
+   {"do": "extra_play"}
+  ],
+  "rule_text": "cost 3\nonce, unique\non use: mod name:適応力 times +2; plays +1",
+  "source_text": ["適応力αのパラメータ上昇回数増加+2", "スキルカード使用数追加+1"],
+  "status": "ok"
+ },
+ "積極性α+": {
+  "plan": "センス",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 2
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "card_mod", "scope": "name:適応力", "field": "times", "delta": 2},
+   {"do": "extra_play"}
+  ],
+  "rule_text": "cost 2\nonce, unique\non use: mod name:適応力 times +2; plays +1",
+  "source_text": ["適応力αのパラメータ上昇回数増加+2", "スキルカード使用数追加+1"],
+  "status": "ok"
  },
  "キメ顔で自撮り": {
   "plan": "センス",
@@ -11807,6 +12295,44 @@
   "icon": "icons/card/0820.png",
   "search_tag": "idol-unique"
  },
+ "夢みたいな現実": {
+  "plan": "ロジック",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 5
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 4, "mot_mult": 1.4},
+   {"do": "heal", "amount": 1},
+   {"do": "replay", "event": {"do": "trigger", "event": "every_turns", "then": [], "n": 2, "cond": {"test": "res", "res": "motivation", "value": 12}}, "limit": 2, "per_turn": 1}
+  ],
+  "rule_text": "cost 5\nonce, unique\non use: gain genki +4 (motivation x1.4); heal 1\nreplay self, whenever every 2 turns, if motivation>=12 (max 2, 1 per turn)",
+  "source_text": ["元気+4（やる気効果を1.4倍適用）", "体力回復1", "再演：2ターンごとに、やる気が12以上の場合、自身を再使用（2回まで・ターン内1回まで）"],
+  "status": "ok",
+  "search_tag": "idol-unique"
+ },
+ "夢みたいな現実+": {
+  "plan": "ロジック",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 4
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "gain", "res": "genki", "amount": 4, "mot_mult": 1.6},
+   {"do": "heal", "amount": 2},
+   {"do": "replay", "event": {"do": "trigger", "event": "every_turns", "then": [], "n": 2, "cond": {"test": "res", "res": "motivation", "value": 12}}, "limit": 2, "per_turn": 1}
+  ],
+  "rule_text": "cost 4\nonce, unique\non use: gain genki +4 (motivation x1.6); heal 2\nreplay self, whenever every 2 turns, if motivation>=12 (max 2, 1 per turn)",
+  "source_text": ["元気+4（やる気効果を1.6倍適用）", "体力回復2", "再演：2ターンごとに、やる気が12以上の場合、自身を再使用（2回まで・ターン内1回まで）"],
+  "status": "ok",
+  "search_tag": "idol-unique"
+ },
  "わたしを支える言葉": {
   "plan": "ロジック",
   "type": "mental",
@@ -11975,6 +12501,46 @@
   "source_text": ["元気+27", "やる気+5", "最終ターンのターン終了時、元気の150%分パラメータ上昇"],
   "status": "ok",
   "icon": "icons/card/0821.png",
+  "search_tag": "idol-unique"
+ },
+ "伝われ～～～っ！": {
+  "plan": "ロジック",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 8
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "gain", "res": "motivation", "amount": 1},
+   {"do": "extra_turn"},
+   {"do": "extra_play"},
+   {"do": "draw"}
+  ],
+  "rule_text": "cost 8\nonce, unique\non use: gain motivation +1; turns +1; plays +1; draw 1",
+  "source_text": ["やる気+1", "ターン追加+1", "スキルカード使用数追加+1", "スキルカードを引く"],
+  "status": "ok",
+  "search_tag": "idol-unique"
+ },
+ "伝われ～～～っ！+": {
+  "plan": "ロジック",
+  "type": "mental",
+  "rarity": "SSR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 5
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "gain", "res": "motivation", "amount": 2},
+   {"do": "extra_turn"},
+   {"do": "extra_play"},
+   {"do": "draw"}
+  ],
+  "rule_text": "cost 5\nonce, unique\non use: gain motivation +2; turns +1; plays +1; draw 1",
+  "source_text": ["やる気+2", "ターン追加+1", "スキルカード使用数追加+1", "スキルカードを引く"],
+  "status": "ok",
   "search_tag": "idol-unique"
  },
  "理想に手が届く日まで": {
@@ -12383,6 +12949,44 @@
   "status": "ok",
   "icon": "icons/card/0828.png",
   "alias_of": "スイートトラップ♡+",
+  "search_tag": "idol-unique"
+ },
+ "海底のゆりかご": {
+  "plan": "ロジック",
+  "type": "active",
+  "rarity": "SSR",
+  "upgraded": false,
+  "cost": {
+   "stamina": 6
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "extra_play"},
+   {"do": "draw"},
+   {"do": "delayed", "turns": 4, "then": [{"do": "score_pct", "res": "genki", "pct": 100}]}
+  ],
+  "rule_text": "cost 6\nonce, unique\non use: plays +1; draw 1; in 4 turns: score 100% of genki",
+  "source_text": ["スキルカード使用数追加+1", "スキルカードを引く", "4ターン後、元気の100%分パラメータ上昇"],
+  "status": "ok",
+  "search_tag": "idol-unique"
+ },
+ "海底のゆりかご+": {
+  "plan": "ロジック",
+  "type": "active",
+  "rarity": "SSR",
+  "upgraded": true,
+  "cost": {
+   "stamina": 4
+  },
+  "flags": ["once", "unique"],
+  "rules": [
+   {"do": "extra_play"},
+   {"do": "draw"},
+   {"do": "delayed", "turns": 4, "then": [{"do": "score_pct", "res": "genki", "pct": 130}]}
+  ],
+  "rule_text": "cost 4\nonce, unique\non use: plays +1; draw 1; in 4 turns: score 130% of genki",
+  "source_text": ["スキルカード使用数追加+1", "スキルカードを引く", "4ターン後、元気の130%分パラメータ上昇"],
+  "status": "ok",
   "search_tag": "idol-unique"
  },
  "目線の基本": {
@@ -14627,7 +15231,7 @@
   "rarity": "SSR",
   "upgraded": false,
   "cost": {
-   "stamina": 4
+   "stamina": 2
   },
   "flags": ["once", "unique"],
   "use_if": [
@@ -14638,7 +15242,7 @@
    {"do": "buff", "kind": "gain_motivation", "value": 50, "turns": 3},
    {"do": "buff", "kind": "cost_cut", "value": 1}
   ],
-  "rule_text": "cost 4\nuse if turn>=3\nonce, unique\non use: gain motivation +3; buff gain_motivation 50 for 3 turns; buff cost_cut 1",
+  "rule_text": "cost 2\nuse if turn>=3\nonce, unique\non use: gain motivation +3; buff gain_motivation 50 for 3 turns; buff cost_cut 1",
   "source_text": ["3ターン目以降の場合、使用可", "やる気+3", "やる気増加量増加+50%（3ターン）", "消費体力削減1"],
   "status": "ok",
   "icon": "icons/card/0437.png"
@@ -14649,7 +15253,7 @@
   "rarity": "SSR",
   "upgraded": false,
   "cost": {
-   "stamina": 4
+   "stamina": 2
   },
   "flags": ["once", "unique"],
   "use_if": [
@@ -14660,7 +15264,7 @@
    {"do": "buff", "kind": "gain_motivation", "value": 50, "turns": 3},
    {"do": "buff", "kind": "cost_cut", "value": 1}
   ],
-  "rule_text": "cost 4\nuse if turn>=3\nonce, unique\non use: gain motivation +3; buff gain_motivation 50 for 3 turns; buff cost_cut 1",
+  "rule_text": "cost 2\nuse if turn>=3\nonce, unique\non use: gain motivation +3; buff gain_motivation 50 for 3 turns; buff cost_cut 1",
   "source_text": ["3ターン目以降の場合、使用可", "やる気+3", "やる気増加量増加+50%（3ターン）", "消費体力削減1"],
   "status": "ok",
   "icon": "icons/card/0437.png",

@@ -271,7 +271,8 @@ def render_effect(e: Effect) -> str:
     if t == "RepeatNext":
         extra = [f"{e.uses} uses" if e.uses != 1 else "", f"{e.turns} turns" if e.turns else ""]
         extra = [x for x in extra if x]
-        return (f"repeat next {'active ' if e.active_only else ''}card +{e.n}"
+        who = f" [{e.filter}]" if e.filter else ""
+        return (f"repeat next {'active ' if e.active_only else ''}card{who} +{e.n}"
                 + (f" ({', '.join(extra)})" if extra else ""))
     if t == "NextCost":
         who = f" [{e.filter}]" if e.filter else ""

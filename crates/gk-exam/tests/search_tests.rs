@@ -2859,6 +2859,7 @@ fn wave49a_plan_parameterized_sense_heuristics_and_expiry_rules() {
         uses: 1,
         turns: Some(1),
         fresh: false,
+        filter: String::new(),
     });
     assert!(
         (value_timed(&s_rep_wasted, &ws) - value_timed(&s_no_play, &ws)).abs() < 1e-9,

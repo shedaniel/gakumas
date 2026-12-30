@@ -615,6 +615,8 @@ pub enum Effect {
         uses: i32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turns: Option<i32>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        filter: String,
     },
     NextCost {
         value: i32,

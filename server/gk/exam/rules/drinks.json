@@ -161,6 +161,26 @@
   "icon": "icons/drink/0003.png",
   "alias_of": "アイスコーヒー"
  },
+ "アップルラテ": {
+  "plan": "センス",
+  "rarity": "R",
+  "rules": [
+   {"do": "zone", "op": "gen_named", "n": 2, "where": "random", "name": "適応力"}
+  ],
+  "rule_text": "zone gen_named x2 to random 「適応力」",
+  "source_text": ["適応力αを山札のランダムな位置に2枚生成"],
+  "status": "ok"
+ },
+ "ピーチラテ": {
+  "plan": "センス",
+  "rarity": "R",
+  "rules": [
+   {"do": "unknown", "text": "手札を捨札に移動・手札が3枚になるように、山札にあるスキルカードを、ランダムに手札に移動"}
+  ],
+  "rule_text": "?「手札を捨札に移動・手札が3枚になるように、山札にあるスキルカードを、ランダムに手札に移動」",
+  "source_text": ["手札を捨札に移動", "手札が3枚になるように、山札にあるスキルカードを、ランダムに手札に移動"],
+  "status": "partial"
+ },
  "スタミナ爆発ドリンク": {
   "plan": "センス",
   "rarity": "SR",
@@ -172,6 +192,26 @@
   "source_text": ["絶好調1ターン", "元気+9"],
   "status": "ok",
   "icon": "icons/drink/0014.png"
+ },
+ "ヘーゼルナッツラテ": {
+  "plan": "センス",
+  "rarity": "SR",
+  "rules": [
+   {"do": "unknown", "text": "適応力を捨札に3枚生成"}
+  ],
+  "rule_text": "?「適応力を捨札に3枚生成」",
+  "source_text": ["適応力αを捨札に3枚生成"],
+  "status": "partial"
+ },
+ "アーモンドラテ": {
+  "plan": "センス",
+  "rarity": "SR",
+  "rules": [
+   {"do": "unknown", "text": "手札にある適応力の集中値増加+3"}
+  ],
+  "rule_text": "?「手札にある適応力の集中値増加+3」",
+  "source_text": ["手札にある適応力αの集中値増加+3"],
+  "status": "partial"
  },
  "厳選初星マキアート": {
   "plan": "センス",
@@ -209,6 +249,26 @@
   "source_text": ["山札か捨札にあるスキルカードを選択し、手札に移動", "次に使用したスキルカードの消費体力を0にする（2回）", "固定体力消費2", "消費体力増加1ターン"],
   "status": "ok",
   "icon": "icons/drink/0021.png"
+ },
+ "キャラメルラテ": {
+  "plan": "センス",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "card_mod", "scope": "name:手札にある適応力", "field": "times", "delta": 1}
+  ],
+  "rule_text": "mod name:手札にある適応力 times +1",
+  "source_text": ["手札にある適応力αのパラメータ上昇回数増加+1"],
+  "status": "ok"
+ },
+ "バニララテ": {
+  "plan": "センス",
+  "rarity": "SSR",
+  "rules": [
+   {"do": "unknown", "text": "除外にある適応力を選択し、手札に移動"}
+  ],
+  "rule_text": "?「除外にある適応力を選択し、手札に移動」",
+  "source_text": ["除外にある適応力αを選択し、手札に移動"],
+  "status": "partial"
  },
  "ルイボスティー": {
   "plan": "ロジック",

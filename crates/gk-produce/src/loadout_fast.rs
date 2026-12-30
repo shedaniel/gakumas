@@ -504,6 +504,7 @@ mod tests {
                 active_only: false,
                 uses: 1,
                 turns: None,
+                filter: String::new(),
             }),
             140.0
         );

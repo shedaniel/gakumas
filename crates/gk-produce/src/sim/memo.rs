@@ -387,11 +387,13 @@ fn hash_effect<H: Hasher>(e: &Effect, state: &mut H) {
             active_only,
             uses,
             turns,
+            filter,
         } => {
             n.hash(state);
             active_only.hash(state);
             uses.hash(state);
             turns.hash(state);
+            filter.hash(state);
         }
         Effect::NextCost {
             value,

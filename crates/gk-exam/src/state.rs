@@ -276,7 +276,7 @@ pub struct PctEntry {
 }
 
 /// Pending `RepeatNext` entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepeatEntry {
     pub n: i32,
     pub active_only: bool,
@@ -284,6 +284,8 @@ pub struct RepeatEntry {
     pub turns: Option<i32>,
     /// True when gained during the active turn (not turn-start phase), so skipped at this turn's tick.
     pub fresh: bool,
+    /// Optional card filter ('', 'active', 'mental', or 'name:<card>'), matching `NextCost`.
+    pub filter: String,
 }
 
 /// Scheduled delayed effect batch.
@@ -1229,7 +1231,7 @@ fn clone_cold_fields(dst: &mut State, src: &State) {
         dst.fresh_no_tag.clone_from(&src.fresh_no_tag);
     }
     if !(dst.repeat.is_empty() && src.repeat.is_empty()) {
-        copy_smallvec_fast(&mut dst.repeat, &src.repeat);
+        dst.repeat.clone_from(&src.repeat);
     }
     if !(dst.next_cost_filter.is_empty() && src.next_cost_filter.is_empty()) {
         dst.next_cost_filter.clone_from(&src.next_cost_filter);

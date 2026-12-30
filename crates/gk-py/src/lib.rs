@@ -799,7 +799,7 @@ struct StateSnapshot {
     #[serde(default)]
     triggers: Option<Vec<TriggerSnapshot>>,
     #[serde(default)]
-    repeat: Vec<(i32, bool, i32, Option<i32>)>,
+    repeat: Vec<(i32, bool, i32, Option<i32>, String)>,
     #[serde(default)]
     next_cost: Option<(i32, i32)>,
     #[serde(default)]
@@ -1170,12 +1170,13 @@ fn build_state_from_snapshot(
         .repeat
         .into_iter()
         .enumerate()
-        .map(|(idx, (n, active_only, uses, turns))| RepeatEntry {
+        .map(|(idx, (n, active_only, uses, turns, filter))| RepeatEntry {
             n,
             active_only,
             uses,
             turns,
             fresh: fresh_repeat.contains(&idx),
+            filter,
         })
         .collect();
     s.next_cost = snap.next_cost;
@@ -1426,7 +1427,7 @@ fn state_to_snapshot(lib: &BTreeMap<String, Card>, s: &State) -> StateSnapshot {
         repeat: s
             .repeat
             .iter()
-            .map(|r| (r.n, r.active_only, r.uses, r.turns))
+            .map(|r| (r.n, r.active_only, r.uses, r.turns, r.filter.clone()))
             .collect(),
         next_cost: s.next_cost,
         next_cost_filter: s.next_cost_filter.clone(),
@@ -2822,24 +2823,25 @@ impl PyExam {
     }
 
     #[getter]
-    fn repeat(&self) -> Vec<(i32, bool, i32, Option<i32>)> {
+    fn repeat(&self) -> Vec<(i32, bool, i32, Option<i32>, String)> {
         self.state
             .repeat
             .iter()
-            .map(|r| (r.n, r.active_only, r.uses, r.turns))
+            .map(|r| (r.n, r.active_only, r.uses, r.turns, r.filter.clone()))
             .collect()
     }
 
     #[setter]
-    fn set_repeat(&mut self, items: Vec<(i32, bool, i32, Option<i32>)>) {
+    fn set_repeat(&mut self, items: Vec<(i32, bool, i32, Option<i32>, String)>) {
         self.state.repeat = items
             .into_iter()
-            .map(|(n, active_only, uses, turns)| RepeatEntry {
+            .map(|(n, active_only, uses, turns, filter)| RepeatEntry {
                 n,
                 active_only,
                 uses,
                 turns,
                 fresh: false,
+                filter,
             })
             .collect();
     }

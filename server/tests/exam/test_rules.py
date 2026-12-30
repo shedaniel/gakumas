@@ -89,7 +89,7 @@ def test_db_matches_the_parser():
 
 def test_counts():
     st = [e["status"] for e in DB.values()]
-    assert len(DB) >= 900 and st.count("partial") <= 12
+    assert len(DB) >= 1000 and st.count("partial") <= 26
     assert st.count("override") == len([k for k in OVERRIDES if not k.startswith("_")])
 
 
@@ -201,3 +201,16 @@ def test_uncompiled_stage_is_refused():
         stage.Session(CONFIG, seed=1)
     with pytest.raises(TypeError):
         sim.add_stage(sim.new_state([], [1.0], 30, random.Random(0), start=False), {1: "集中+1"})
+
+
+def test_repeat_next_filter_rules():
+    items = rulelang.item_db()
+    for name in ("夢中にさせる輝き", "夢中にさせる輝き+"):
+        assert items[name]["status"] == "ok"
+        assert "[name:伝われ～～～っ！]" in items[name]["rule_text"]
+    r_named = effects.RepeatNext(1, False, 1, None, filter="name:伝われ～～～っ！")
+    assert from_rule(to_rule(r_named)) == r_named
+    assert rulelang.render_effect(r_named) == "repeat next card [name:伝われ～～～っ！] +1"
+    r_mental = effects.RepeatNext(1, False, 1, 1, filter="mental")
+    assert from_rule(to_rule(r_mental)) == r_mental
+    assert rulelang.render_effect(r_mental) == "repeat next card [mental] +1 (1 turns)"

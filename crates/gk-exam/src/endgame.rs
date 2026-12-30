@@ -427,7 +427,7 @@ fn state_fingerprint(s: &State) -> (u64, u64) {
         h.mix(u64::from(p.fresh));
     }
 
-    // Active RepeatNext entries (including turns!)
+    // Active RepeatNext entries (including turns and filter!)
     h.mix(s.repeat.len() as u64);
     for r in &s.repeat {
         h.mix(
@@ -437,6 +437,7 @@ fn state_fingerprint(s: &State) -> (u64, u64) {
                 ^ u64::from(r.fresh),
         );
         h.mix(r.turns.map_or(u64::MAX, |t| t as u64));
+        h.mix_str(&r.filter);
     }
 
     // Delayed entries (full identity, timing, and effect batch pointer/length)
@@ -1805,6 +1806,7 @@ mod tests {
                     active_only: true,
                     uses: 1,
                     turns: None,
+                    filter: String::new(),
                 },
                 Effect::ExtraPlay { n: 1 },
             ],
@@ -2220,6 +2222,7 @@ mod tests {
             uses: 1,
             turns: Some(1),
             fresh: false,
+            filter: String::new(),
         });
         let mut s_rep_b = base.clone();
         s_rep_b.repeat.push(RepeatEntry {
@@ -2228,6 +2231,7 @@ mod tests {
             uses: 1,
             turns: None,
             fresh: false,
+            filter: String::new(),
         });
         assert_ne!(state_fingerprint(&s_rep_a), state_fingerprint(&s_rep_b));
 

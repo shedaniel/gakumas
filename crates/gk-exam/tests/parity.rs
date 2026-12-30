@@ -1977,6 +1977,7 @@ fn repeat_next_untimed_persists_across_turns_until_consumed() {
             active_only: false,
             uses: 1,
             turns: None,
+            filter: String::new(),
         }],
         &mut rng,
         None,
@@ -1998,6 +1999,68 @@ fn repeat_next_untimed_persists_across_turns_until_consumed() {
     let card = s.hand[0];
     step(&mut s, Action::Play(card), &mut rng);
     assert_eq!(s.score, 20);
+    assert!(s.repeat.is_empty());
+}
+
+#[test]
+fn repeat_next_filtered_matches_named_and_mental_without_blocking() {
+    let other_active = mk_card("Strike", vec![score_eff(10)]);
+    let mut target_mental = mk_card("TargetCard+", vec![gain_eff(Resource::Motivation, 2.0)]);
+    target_mental.card_type = CardType::Mental;
+    let mut other_mental = mk_card("OtherMental", vec![gain_eff(Resource::Genki, 5.0)]);
+    other_mental.card_type = CardType::Mental;
+
+    let (mut s, mut rng) = make_state(
+        vec![other_active, target_mental, other_mental],
+        &[1.0; 4],
+        30,
+        5,
+        None,
+    );
+    s.plays_left = 3;
+
+    // Install a named RepeatNext first, then a mental-only RepeatNext behind it.
+    apply_effects(
+        &mut s,
+        &[
+            Effect::RepeatNext {
+                n: 1,
+                active_only: false,
+                uses: 1,
+                turns: None,
+                filter: "name:TargetCard".into(),
+            },
+            Effect::RepeatNext {
+                n: 1,
+                active_only: false,
+                uses: 1,
+                turns: None,
+                filter: "mental".into(),
+            },
+        ],
+        &mut rng,
+        None,
+        0,
+    );
+    assert_eq!(s.repeat.len(), 2);
+
+    // Playing an active card matches neither filter.
+    let active_inst = s.hand.iter().copied().find(|&i| s.card(i).name == "Strike").unwrap();
+    step(&mut s, Action::Play(active_inst), &mut rng);
+    assert_eq!(s.score, 10);
+    assert_eq!(s.repeat.len(), 2);
+
+    // Playing OtherMental skips the named entry and consumes the mental entry behind it.
+    let other_m = s.hand.iter().copied().find(|&i| s.card(i).name == "OtherMental").unwrap();
+    step(&mut s, Action::Play(other_m), &mut rng);
+    assert_eq!(s.genki, 10, "mental filter must double OtherMental without being blocked by named entry");
+    assert_eq!(s.repeat.len(), 1);
+    assert_eq!(s.repeat[0].filter, "name:TargetCard");
+
+    // Playing TargetCard+ matches name:TargetCard (base name match) and consumes it.
+    let target_m = s.hand.iter().copied().find(|&i| s.card(i).name == "TargetCard+").unwrap();
+    step(&mut s, Action::Play(target_m), &mut rng);
+    assert_eq!(s.motivation, 4, "named filter must match upgraded TargetCard+");
     assert!(s.repeat.is_empty());
 }
 

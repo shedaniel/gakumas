@@ -184,11 +184,13 @@ class CardMod(Effect):
 
 @dataclass(frozen=True, slots=True)
 class RepeatNext(Effect):
-    """次に使用する(アクティブ)スキルカードの効果をもうN回発動."""
+    """次に使用する(アクティブ|メンタル)スキルカード / <name>の効果をもうN回発動.
+    Optional `filter`: '', 'active', 'mental', or 'name:<card>' (same as NextCost)."""
     n: int
     active_only: bool = False
     uses: int = 1
     turns: int | None = None
+    filter: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -942,9 +944,24 @@ def _item(p: _P) -> list[Effect] | None:
         return [Zone("move_named", where="held", name=mm.group(1))]
     if mm := p.m(r"([^、・\n]+?)を手札に移動"):
         return [Zone("move_named", where="hand", name=mm.group(1))]
-    if mm := p.m(r"次に使用する(アクティブ)?スキルカードの効果をもう(\d+)回発動(?:\((\d+)回(?:・(\d+)ターン)?\))?"):
+    if mm := p.m(r"次に使用する(アクティブ|メンタル)?スキルカードの効果をもう(\d+)回発動(?:\((\d+)回(?:・(\d+)ターン)?\))?"):
         # the (N回) can be cut off by the schedule read: then one use, the least the text promises
-        return [RepeatNext(int(mm.group(2)), bool(mm.group(1)), int(mm.group(3) or 1), int(mm.group(4)) if mm.group(4) else None)]
+        kind = mm.group(1) or ""
+        return [RepeatNext(
+            int(mm.group(2)),
+            kind == "アクティブ",
+            int(mm.group(3) or 1),
+            int(mm.group(4)) if mm.group(4) else None,
+            filter="mental" if kind == "メンタル" else "",
+        )]
+    if mm := p.m(r"次に使用する([^・\n]+?)の効果をもう(\d+)回発動(?:\((\d+)回(?:・(\d+)ターン)?\))?"):
+        return [RepeatNext(
+            int(mm.group(2)),
+            False,
+            int(mm.group(3) or 1),
+            int(mm.group(4)) if mm.group(4) else None,
+            filter="name:" + mm.group(1),
+        )]
     if mm := p.m(r"次に使用した(アクティブ|メンタル)?スキルカードの消費体力を(\d+)にする\((\d+)回\)"):
         flt = {"アクティブ": "active", "メンタル": "mental"}.get(mm.group(1) or "", "")
         return [NextCost(int(mm.group(2)), int(mm.group(3)), filter=flt)]
