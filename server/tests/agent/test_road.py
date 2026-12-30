@@ -6991,3 +6991,107 @@ def test_wave72f_merged_select_marker_replay_and_fail_closed(monkeypatch):
         assert road.selected_label(live_frame, live_view, 270.0, "成長痛") == (269, 733)
         assert road.selected_label(live_frame, live_view, 270.0, "ワクワクが止まらない") is None
         assert road.selected_label(live_frame, live_view, 170.0, "成長痛") is None
+
+
+def test_parse_statuses_normalizes_stamina_reduce_and_lookalikes_wave72g():
+    """Wave 72G: PP-OCR lookalikes (`消費休力减少` -> `消費体力減少`, `休力`->`体力`, `减`->`減`, etc.)
+    must resolve cleanly in `parse_statuses`, while unrelated status titles stay fail-closed as `?…`."""
+    from gk.exam.effects import load_cards
+
+    # Exact live-pause misread (`消費休力减少`) as the sole status on a page.
+    sole_page = [
+        el("消費休力减少", 104, 100, 150, 26),
+        el("1ターン", 105, 130, 80, 24),
+    ]
+    st_sole = road.parse_statuses([sole_page])
+    assert set(st_sole) == {"消費体力減少"}
+    assert st_sole["消費体力減少"] == {"line": "1ターン", "turns": 1, "n": 1}
+
+    m = road.Mirror(["私がスター"], [10.0] * 10, 30, load_cards())
+    m.sync_status(st_sole, 30, 0)
+    assert m.s.tbuff["half_cost"] == 1
+
+    # Related battle status names sharing `体`/`減` and simplified-Chinese kanji, plus description
+    # line and genuinely unrelated unknown status text (fail-closed).
+    multi_page = [
+        el("消費休力増加", 104, 80, 150, 26), el("2ターン", 105, 110, 80, 24),
+        el("消費体カ削减", 104, 180, 150, 26), el("3", 105, 210, 30, 24),
+        el("パラメータ上昇量减少", 104, 280, 210, 26), el("50%", 105, 310, 50, 24), el("2ターン", 160, 310, 70, 24),
+        el("手札减少", 104, 380, 110, 26), el("1ターン", 105, 410, 80, 24),
+        el("絕好调", 104, 480, 90, 26), el("4ターン", 105, 510, 80, 24),
+        el("低下状态无效", 104, 580, 150, 26), el("1回", 105, 610, 50, 24),
+        el("発動予约", 104, 680, 110, 26), el("1ターン", 105, 710, 80, 24),
+        el("消費休力减少のターン数を+1", 104, 750, 240, 24),  # description line: ignored
+        el("完全未知ステータス", 104, 800, 190, 26), el("9ターン", 105, 830, 80, 24),
+        el("休むだけ", 104, 890, 100, 26), el("2ターン", 105, 920, 80, 24),
+    ]
+    st_multi = road.parse_statuses([multi_page])
+    assert st_multi["消費体力増加"]["turns"] == 2
+    assert st_multi["消費体力削減"]["n"] == 3
+    assert st_multi["パラメータ上昇量減少"]["stacks"] == [(50, 2)]
+    assert st_multi["手札減少"]["turns"] == 1
+    assert st_multi["絶好調"]["turns"] == 4
+    assert st_multi["低下状態無効"]["times"] == 1
+    assert st_multi["発動予約"]["turns"] == 1
+    # Description line must not appear as status or unknown.
+    assert not any("ターン数" in k for k in st_multi)
+    # Fail-closed: genuinely unrelated text stays `?…` and never maps to a known status.
+    assert "?完全未知ステータス" in st_multi
+    assert "?休むだけ" in st_multi
+    assert "消費体力減少" not in st_multi
+
+
+def test_wave72g_paused4_resume_lesson_ready(tmp_path, monkeypatch):
+    """Wave 72G live-pause check: `resume_lesson` cleanly resumes Turn 2 on `/tmp/speedrun_paused4.{jpg,json}`."""
+    import json
+    import shutil
+    from pathlib import Path
+    from gk.agent import lesson_hud, produce
+    from gk.agent.scene import View
+
+    live_jpg = Path("/tmp/speedrun_paused4.jpg")
+    live_json = Path("/tmp/speedrun_paused4_scene.json")
+    live_data = Path("/media/gakumas/data")
+    run_id = "20261230-121021-初-legend-花海咲季_Agitato_"
+    run_file = live_data / "produce" / "runs" / f"{run_id}.json"
+    trace_file = live_data / "road" / "traces" / "花海咲季【Agitato】-produce-lesson-1798632669.jsonl"
+    if not (live_jpg.is_file() and live_json.is_file() and run_file.is_file() and trace_file.is_file()):
+        pytest.skip("live Wave 72G paused4 artifacts not present")
+
+    import cv2
+
+    monkeypatch.setenv("GK_DATA", str(live_data))
+    iso_runs = tmp_path / "produce" / "runs"
+    iso_runs.mkdir(parents=True)
+    saved = json.loads(run_file.read_text())
+    origin = saved.get("campaign_origin") or run_id
+    for src in sorted((live_data / "produce" / "runs").glob("*-花海咲季_Agitato_.json")):
+        if src.stem > run_id:
+            continue
+        row = json.loads(src.read_text())
+        if row.get("run_id") == origin or row.get("campaign_origin") == origin:
+            shutil.copy2(src, iso_runs / src.name)
+
+    st = produce.ProduceState(
+        "test-wave72g-resume",
+        idol=saved["idol"],
+        plan=saved["plan"],
+        difficulty=saved["difficulty"],
+        scenario=saved["scenario"],
+        dry_run=False,
+    )
+    assert produce._resume_stopped_lesson(tmp_path, st, run_id) is True
+    assert st.week == 4
+    assert st.resume_lesson is not None
+    assert st.resume_lesson["stat"] == "da"
+    assert st.resume_lesson["sp"] is False
+
+    frame = cv2.imread(str(live_jpg))
+    raw = json.loads(live_json.read_text())
+    view = View.parse(raw.get("payload", raw))
+    info = produce.inspect_produce_screen(view)
+    assert info.kind == "lesson_or_exam"
+    assert not info.danger.dangerous
+    assert lesson_hud.lesson_boxes(frame) is not None
+    assert road.lesson_position(7, 8) == 2
+    assert road.lesson_trace_fits(trace_file, now=2, total=8, spec=saved["last_battle_spec"]) is True

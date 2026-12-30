@@ -2241,15 +2241,34 @@ STATUS_NAMES = {
     "スキルカード使用不可": "no_card",  # the title as read (2026-12-10, stage 16 T7): which kind is not in it
 }
 CARD_BANS = {"メンタルスキルカード使用不可": "no_mental", "アクティブスキルカード使用不可": "no_active"}
-STATUS_ALIASES = {"絕好調": "絶好調"}  # OCR's traditional 絕
+STATUS_ALIASES = {
+    "絕好調": "絶好調",  # OCR's traditional 絕
+    "休力": "体力",  # PP-OCR lookalike 体 → 休 (e.g. 消費休力减少)
+    "体カ": "体力",  # PP-OCR lookalike 力 → katakana カ
+    "休カ": "体力",  # combined 体 → 休 and 力 → katakana カ
+    "减": "減",  # simplified Chinese 减 → 減 (消費体力減少 / 消費体力削減 / パラメータ上昇量減少 / 手札減少)
+    "调": "調",  # simplified Chinese 调 → 調 (好調 / 絶好調 / 不調)
+    "无": "無",  # simplified Chinese 无 → 無 (低下状態無効 / 元気増加無効)
+    "效": "効",  # Chinese 效 → 効 (低下状態無効 / 元気増加無効)
+    "态": "態",  # simplified Chinese 态 → 態 (低下状態無効)
+    "发": "発",  # simplified Chinese 发 → 発 (発動予約 / スキルカード追加発動)
+    "约": "約",  # simplified Chinese 约 → 約 (発動予約)
+    "应": "応",  # simplified Chinese 应 → 応 (応援)
+}
 STACKABLE_PCT = ("好印象強化", "パラメータ上昇量増加", "パラメータ上昇量減少")
+
+
+def norm_status_text(text: str) -> str:
+    """Normalize OCR text for battle status popup titles (NFKC + OCR_FIXES + status lookalikes)."""
+    t = norm(text)
+    for a, b in STATUS_ALIASES.items():
+        t = t.replace(a, b)
+    return t
 
 
 def _status_title_key(text: str) -> tuple[str | None, bool]:
     """Return `(matched_key, is_known_description)` for a status popup title candidate."""
-    t = norm(text)
-    for a, b in STATUS_ALIASES.items():
-        t = t.replace(a, b)
+    t = norm_status_text(text)
     for k in sorted(STATUS_NAMES, key=len, reverse=True):
         if t.startswith(k):
             rest = t[len(k):]
@@ -2275,9 +2294,7 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
             x, y, w, h = e["box"]
             if abs(x-column) > h:
                 continue
-            t = norm(e["text"])
-            for a, b in STATUS_ALIASES.items():
-                t = t.replace(a, b)
+            t = norm_status_text(e["text"])
             key, is_desc = _status_title_key(t)
             if not key and not is_desc and len(t) >= 3 and not re.search(r"\d", t) and re.fullmatch(r"[ぁ-んァ-ヶー一-龯・（）()]+", t):
                 key = "?" + t  # a title we have no name for: kept (and warned about) so its name can be learnt
@@ -2405,7 +2422,7 @@ def status_overlay_close(v, frame):
     x, y = at
     h, w = frame.shape[:2]
     close = El("button", (x/w, y/h, 0, 0), "×")
-    text = [norm(e.text) for e in v.elements if e.centre[1] < close.centre[1]]
+    text = [norm_status_text(e.text) for e in v.elements if e.centre[1] < close.centre[1]]
     if (not any("スコア上昇量" in t or "パラメータ上昇量" in t for t in text)
             or not any(t.startswith(("好調", "集中", "やる気", "絶好調", "好印象")) for t in text)):
         return None
