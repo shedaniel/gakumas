@@ -197,6 +197,33 @@ def _report_from_rust(raw: Mapping[str, Any]) -> DangerReport:
 
 
 _PASSIVE_GACHA_RE = re.compile(r"ガ[チシ][ャヤ]")
+_YARUKI_ISHI_OCR_RE = re.compile(r"や石(\+\d+)")
+_YARUKI_ISHI_SCREEN_DISQUALIFIERS: tuple[str, ...] = (
+    "ジュエル",
+    "無償",
+    "有償",
+    "課金",
+    "購入",
+    "ショップ",
+    "交換所",
+    "決済",
+    "特定商取引法",
+    "特商法",
+    "資金決済法",
+    "DMMポイント",
+    "DMMPOINT",
+    "AP回復",
+    "APドリンク",
+    "APが不足",
+    "AP不足",
+    "スタミナ回復",
+    "ガシャ",
+    "ガチャ",
+    "10連",
+    "10回引く",
+    "1回引く",
+    "提供割合",
+)
 _RENTAL_PLV_TOKEN_RE = re.compile(r"PLV\d+", re.IGNORECASE)
 _RENTAL_PAGE_TOKEN_RE = re.compile(r"\d/\d")
 _RENTAL_PRICE_RE = re.compile(
@@ -476,6 +503,76 @@ def sanitize_rental_picker_passive_gacha_view(v: View) -> View:
     return View(new_els, v.ts, v.size) if changed else v
 
 
+def _can_sanitize_yaruki_ishi(items: list[_SceneTuple]) -> bool:
+    """Return True iff `items` has `や石+<N>` on a `text` element with zero spend/jewel/AP/gacha cues."""
+    if not any(
+        kind == "text" and _YARUKI_ISHI_OCR_RE.search(unicodedata.normalize("NFKC", text))
+        for text, kind, _state, _box in items
+    ):
+        return False
+    joined = " ".join(norm(text) for text, _kind, _state, _box in items if text)
+    if any(bad in joined for bad in _YARUKI_ISHI_SCREEN_DISQUALIFIERS):
+        return False
+    if _RENTAL_PRICE_RE.search(joined):
+        return False
+    return True
+
+
+def _normalize_yaruki_ishi_text(text: str) -> str:
+    nfkc = unicodedata.normalize("NFKC", text)
+    return _YARUKI_ISHI_OCR_RE.sub(r"やる気\1", nfkc)
+
+
+def sanitize_passive_yaruki_ishi_items(
+    items: list[_SceneTuple],
+) -> list[_SceneTuple]:
+    """Normalize OCR misread `や石+<N>` → `やる気+<N>` on non-interactive `text` elements.
+
+    Strictly fail-closed: returns `items` unchanged if any jewel, real-money, purchase,
+    shop, AP-refill, or gacha cue appears anywhere on the screen. Only rewrites the exact
+    `や石+<digits>` Produce card stat pattern on `kind == "text"` items, leaving every
+    other `石` token and all interactive elements untouched.
+    """
+    if not _can_sanitize_yaruki_ishi(items):
+        return items
+    return [
+        (
+            _normalize_yaruki_ishi_text(text) if kind == "text" else text,
+            kind,
+            state,
+            box,
+        )
+        for text, kind, state, box in items
+    ]
+
+
+def sanitize_passive_yaruki_ishi_view(v: View) -> View:
+    """Return a copy of `v` with OCR misread `や石+<N>` normalized to `やる気+<N>` on `text` elements."""
+    if not _can_sanitize_yaruki_ishi(_scene_to_items(v)):
+        return v
+    changed = False
+    new_els: list[El] = []
+    for e in v.elements:
+        if e.kind == "text" and _YARUKI_ISHI_OCR_RE.search(unicodedata.normalize("NFKC", e.text or "")):
+            new_els.append(
+                El(
+                    e.kind,
+                    e.box,
+                    _normalize_yaruki_ishi_text(e.text or ""),
+                    e.state,
+                    e.badge,
+                    e.tile_class,
+                    e.score,
+                    e.ref,
+                    e.fill,
+                )
+            )
+            changed = True
+        else:
+            new_els.append(e)
+    return View(new_els, v.ts, v.size) if changed else v
+
+
 def _guard_items(scene: Any) -> list[_SceneTuple]:
     """Prepare scene items for Rust guard checks, applying fail-closed passive-label normalizations."""
     items = _scene_to_items(scene)
@@ -490,6 +587,11 @@ def _guard_items(scene: Any) -> list[_SceneTuple]:
         for text, kind, _state, _box in items
     ):
         items = sanitize_rental_picker_passive_gacha_items(items)
+    if any(
+        kind == "text" and _YARUKI_ISHI_OCR_RE.search(unicodedata.normalize("NFKC", text))
+        for text, kind, _state, _box in items
+    ):
+        items = sanitize_passive_yaruki_ishi_items(items)
     return items
 
 

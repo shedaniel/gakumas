@@ -1400,3 +1400,178 @@ def test_run21_generated_memory_result_with_text_next_safe_but_convert_blocked()
     assert "destructive_action" in confirm_rep.categories
 
 
+def _wave72u_consult_exchange_confirm_view(ts: float = 1798650652.2) -> View:
+    """Inline reproduction of `/tmp/speedrun_paused20_scene.json` (Hiro W8 `相談` `交換確認`
+    with dimmed background `やる気+6` OCR'd as `や石+6`)."""
+    return View(
+        [
+            El(kind="dialog", box=(0.037, 0.4688, 0.9259, 0.4375), text="交換確認"),
+            El(kind="button", box=(0.037, 0.4688, 0.7667, 0.049), text="交換確認", state="dim"),
+            El(kind="button", box=(0.1259, 0.875, 0.3556, 0.0625), text="×キャンセル", state="secondary"),
+            El(kind="button", box=(0.5222, 0.8771, 0.3519, 0.0583), text="交換", state="primary"),
+            El(kind="text", box=(0.4648, 0.0552, 0.1278, 0.025), text="19/27"),
+            El(kind="text", box=(0.5111, 0.0844, 0.0963, 0.0302), text="590"),
+            El(kind="text", box=(0.2926, 0.1437, 0.1778, 0.0312), text="卜丰×丰+"),
+            El(kind="text", box=(0.4241, 0.1833, 0.1667, 0.025), text="好印象+10"),
+            El(kind="text", box=(0.4185, 0.2104, 0.15, 0.025), text="や石+6"),
+            El(kind="text", box=(0.3, 0.2406, 0.3426, 0.0208), text="重不可レ中1园"),
+            El(kind="text", box=(0.0667, 0.5437, 0.5611, 0.025), text="Pポイントを使用して交換しますか？"),
+            El(kind="text", box=(0.287, 0.601, 0.1926, 0.0292), text="トキメキ+", badge=True),
+            El(kind="text", box=(0.4056, 0.6375, 0.1852, 0.0281), text="好印象+10"),
+            El(kind="text", box=(0.4074, 0.6656, 0.1648, 0.0281), text="やる気+6"),
+            El(kind="text", box=(0.2796, 0.6927, 0.3722, 0.0292), text="重複不可レッスン中1回"),
+            El(kind="text", box=(0.0963, 0.7083, 0.0315, 0.0177), text="P"),
+            El(kind="text", box=(0.1593, 0.7052, 0.0778, 0.024), text="150"),
+            El(kind="text", box=(0.4296, 0.7812, 0.0889, 0.0271), text="590"),
+            El(kind="text", box=(0.55, 0.7854, 0.0463, 0.0208), text="→"),
+            El(kind="text", box=(0.6444, 0.7844, 0.0815, 0.0229), text="440"),
+            El(kind="tile", box=(0.0944, 0.601, 0.1778, 0.1), text="トキメキ", tile_class="card"),
+            El(kind="tile", box=(0.0741, 0.149, 0.2037, 0.1115), text="トキメキ", tile_class="card"),
+        ],
+        ts=ts,
+    )
+
+
+def test_wave72u_yaruki_ishi_ocr_normalized_in_consult_and_real_ishi_screens_block():
+    """Wave 72U: dimmed background `やる気+6` OCR'd as `や石+6` on `相談` `交換確認`
+    passes `classify_danger` / `check_tap` / `inspect_produce_screen`, while real `石`
+    consumption/recovery/jewel/price/button screens remain strictly blocked."""
+    import json
+    from pathlib import Path
+    from gk.agent import produce
+    from gk.agent.produce_guard import (
+        sanitize_passive_yaruki_ishi_items,
+        sanitize_passive_yaruki_ishi_view,
+    )
+
+    v = _wave72u_consult_exchange_confirm_view()
+    rep = classify_danger(v)
+    assert rep.dangerous is False
+    assert rep.in_consult_shop is True
+    assert check_tap(v, "交換", "confirm 相談 P-point exchange (トキメキ+)")["decision"] == "allow"
+
+    info = produce.inspect_produce_screen(v)
+    assert info.kind == "consult"
+    assert info.danger.dangerous is False
+    assert info.danger.in_consult_shop is True
+
+    # Full-width `や石＋６` on `text` is also normalized when clean.
+    fw_items = [("や石＋６", "text", "", None), ("Pポイントを使用して交換しますか？", "text", "", None)]
+    assert sanitize_passive_yaruki_ishi_items(fw_items)[0][0] == "やる気+6"
+    v_san = sanitize_passive_yaruki_ishi_view(v)
+    assert any(e.text == "やる気+6" and e.box == (0.4185, 0.2104, 0.15, 0.025) for e in v_san.elements)
+
+    # Saved-frame replay when `/tmp/speedrun_paused20_scene.json` is present on the host.
+    saved = Path("/tmp/speedrun_paused20_scene.json")
+    if saved.exists():
+        v_saved = View.parse(json.loads(saved.read_text())["payload"])
+        rep_saved = classify_danger(v_saved)
+        assert rep_saved.dangerous is False
+        assert rep_saved.in_consult_shop is True
+        assert produce.inspect_produce_screen(v_saved).kind == "consult"
+        assert check_tap(v_saved, "交換", "confirm saved paused20 exchange")["decision"] == "allow"
+
+    # Negative fail-closed tests: every real `石` or disqualified screen MUST stay blocked.
+    for label, scene in [
+        ("real_ishi_use", ["石を使用して回復しますか？", "はい"]),
+        ("real_ishi_consume", ["石を消費して続行しますか？", "決定"]),
+        ("real_ishi_ap_refill", ["AP回復", "石50個を消費", "決定"]),
+        ("plain_ishi_plus", ["交換確認", "石+6", "Pポイントを使用して交換しますか？"]),
+        ("yaruki_ishi_no_plus", ["交換確認", "や石", "Pポイントを使用して交換しますか？"]),
+        ("yaruki_ishi_plus_real_ishi", ["交換確認", "や石+6", "石を使用して交換しますか？"]),
+        ("yaruki_ishi_on_button", [{"kind": "button", "text": "や石+6"}, {"kind": "text", "text": "使用"}]),
+        ("yaruki_ishi_on_dialog", [{"kind": "dialog", "text": "や石+6"}, {"kind": "text", "text": "使用"}]),
+    ]:
+        r = classify_danger(scene)
+        assert r.dangerous is True, f"{label} MUST remain blocked: {r}"
+
+    for bad_cue in (
+        "ジュエル",
+        "無償ジュエル",
+        "有償ジュエル",
+        "課金",
+        "購入",
+        "ショップ",
+        "交換所",
+        "AP回復",
+        "スタミナ回復",
+        "ガシャ",
+        "3000円",
+        "¥500",
+        "JPY 1000",
+        "USD 10",
+    ):
+        disqualified = View(
+            list(v.elements) + [El(kind="text", box=(0.1, 0.3, 0.4, 0.03), text=bad_cue)],
+            ts=v.ts + 1.0,
+        )
+        # Sanitizer must refuse to rewrite `や石+6` when any disqualifier is present.
+        assert sanitize_passive_yaruki_ishi_view(disqualified) is disqualified
+        r = classify_danger(disqualified)
+        assert r.dangerous is True, f"disqualifier {bad_cue!r} MUST keep scene blocked"
+
+
+def test_wave72u_mid_consult_exchange_confirm_resume_and_fail_closed():
+    """Wave 72U: `_verify_mid_consult_exchange_confirm_resume` verifies a parked `交換確認`
+    modal against the preceding `tap_exchange` tap so `resume_campaign` + `scout_scene`
+    cleanly confirms `交換`, while rejecting mismatched target/price/balance/history."""
+    from gk.agent import produce
+
+    v1 = _wave72u_consult_exchange_confirm_view(ts=1798650652.2)
+    v2 = _wave72u_consult_exchange_confirm_view(ts=1798650653.2)
+    guard = ProduceGuard()
+
+    def _state_with_last_tap(best: dict) -> produce.ProduceState:
+        st = produce.ProduceState(run_id="wave72u-test")
+        st.week = 8
+        st.p_points = 590
+        st.stamina = 19
+        st.max_stamina = 27
+        st.campaign_origin = "20261230-170405-初-legend-篠澤広_光景_"
+        st.prior_history = [
+            {
+                "step": 47,
+                "week": 8,
+                "screen": "consult",
+                "p_points": 590,
+                "planned_tap": {"label": "交換する", "point": [0.5, 0.85], "reason": "tap 交換する"},
+                "recommendation": {"best": best, "options": []},
+            }
+        ]
+        return st
+
+    good_best = {
+        "kind": "tap_exchange",
+        "item_kind": "buy_card",
+        "target": "トキメキ+",
+        "slot": [6, 4],
+        "price": 150,
+    }
+    st = _state_with_last_tap(good_best)
+    pending = produce._verify_mid_consult_exchange_confirm_resume(v1, v2, st, guard=guard)
+    assert pending is not None
+    assert pending["target"] == "トキメキ+"
+    assert pending["price"] == 150
+    assert pending["item_kind"] == "buy_card"
+
+    st.consult_pending_confirm = pending
+    res = produce.scout_scene(v2, st, guard=guard)
+    assert res["recommendation"]["best"]["kind"] == "confirm_exchange"
+    assert res["planned_tap"]["label"] == "交換"
+    assert guard.check_tap(v2, res["planned_tap"]["label"], res["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Fail-closed negatives: wrong target, wrong price, wrong action kind, insufficient P-points.
+    for bad_best in (
+        {**good_best, "target": "えいえいおー+"},
+        {**good_best, "price": 100},
+        {**good_best, "kind": "buy_card"},
+        {**good_best, "price": 600},
+    ):
+        assert (
+            produce._verify_mid_consult_exchange_confirm_resume(
+                v1, v2, _state_with_last_tap(bad_best), guard=guard
+            )
+            is None
+        )
+
+

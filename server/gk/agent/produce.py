@@ -47,6 +47,7 @@ from gk.agent.produce_guard import (
     card_reroll_allowed,
     classify_danger,
     is_forbidden_tap_label,
+    sanitize_passive_yaruki_ishi_view,
     sanitize_rental_picker_passive_gacha_view,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
@@ -3293,8 +3294,10 @@ def inspect_produce_screen(
     _ = guard  # `gk_produce::inspect_produce_screen` invokes `classify_danger` directly in Rust.
     v = _as_view(scene)
     from gk.agent import slot20
-    v_guard = sanitize_rental_picker_passive_gacha_view(
-        slot20.sanitize_challenge_badge_view(v)
+    v_guard = sanitize_passive_yaruki_ishi_view(
+        sanitize_rental_picker_passive_gacha_view(
+            slot20.sanitize_challenge_badge_view(v)
+        )
     )
     raw = _rust.load().inspect_produce_screen(
         v_guard,
@@ -19311,6 +19314,94 @@ def _verify_mid_consult_hub_resume(
             raise ValueError("last consult event stamina disagrees with checkpoint")
 
 
+def _verify_mid_consult_exchange_confirm_resume(
+    first_view: View,
+    later_view: View,
+    state: ProduceState,
+    *,
+    guard: ProduceGuard,
+) -> dict[str, Any] | None:
+    """Verify a parked `交換確認` modal in `相談` against the immediately preceding `tap_exchange` tap."""
+    if not state.prior_history:
+        return None
+    last_tap = next((ev for ev in reversed(state.prior_history) if ev.get("planned_tap")), None)
+    if not last_tap or last_tap.get("week") != state.week or last_tap.get("screen") != "consult":
+        return None
+    best = (last_tap.get("recommendation") or {}).get("best") or {}
+    item_kind = str(best.get("item_kind") or "")
+    target = str(best.get("target") or "").strip()
+    price = best.get("price")
+    if (
+        best.get("kind") != "tap_exchange"
+        or item_kind not in ("buy_card", "buy_drink")
+        or not target
+        or not isinstance(price, int)
+        or price <= 0
+        or state.p_points is None
+        or price > state.p_points
+    ):
+        return None
+    expected_after = state.p_points - price
+    target_clean = _clean(target)
+
+    for v in (first_view, later_view):
+        info = inspect_produce_screen(v, guard=guard)
+        if (
+            info.kind != "consult"
+            or info.danger.dangerous
+            or not info.danger.in_consult_shop
+            or v.dialog is None
+            or "交換確認" not in _clean(v.dialog.text)
+        ):
+            return None
+        cs = parse_consult_screen(
+            v,
+            upgrade_count=state.consult_upgrade_count,
+            delete_count=state.consult_delete_count,
+        )
+        if (
+            not cs.is_exchange_confirm
+            or cs.is_tokubetsu_shido
+            or cs.is_custom_picker
+            or cs.is_customize_confirm
+            or cs.is_exit_confirm
+            or cs.confirm_el is None
+            or cs.confirm_el.state != "primary"
+            or cs.p_points != state.p_points
+        ):
+            return None
+        ws = parse_week_status(v)
+        if ws.p_points is not None and ws.p_points != state.p_points:
+            return None
+        if state.stamina is not None and state.max_stamina is not None:
+            if ws.stamina != state.stamina or ws.max_stamina != state.max_stamina:
+                return None
+        dx, dy, dw, dh = v.dialog.box
+        dlg_texts = [
+            _clean(e.text)
+            for e in v.elements
+            if e.kind == "text"
+            and dx <= e.centre[0] <= dx + dw
+            and dy <= e.centre[1] <= dy + dh
+        ]
+        if not any("Pポイント" in t and "交換しますか" in t for t in dlg_texts):
+            return None
+        if not any(target_clean == t or target_clean in t for t in dlg_texts):
+            return None
+        if str(price) not in dlg_texts or str(state.p_points) not in dlg_texts or str(expected_after) not in dlg_texts:
+            return None
+
+    return {
+        **_replacement(best),
+        "kind": item_kind,
+        "item_kind": item_kind,
+        "target": target,
+        "slot": best.get("slot"),
+        "price": price,
+        "ts": float(later_view.ts),
+    }
+
+
 def _verify_mid_consult_drink_reveal_resume(
     first_view: View,
     later_view: View,
@@ -20180,6 +20271,15 @@ async def produce_play(r: Run) -> str:
                     elif _verify_mid_consult_drink_reveal_resume(first_view, later, state, guard=guard) is not None:
                         _replay_consult_bookkeeping(state)
                         state.consult_pending_confirm = None
+                        state.consult_upgrade_request = None
+                        first_view, opening = later, "recovered_shop"
+                    elif (
+                        pending_exchange := _verify_mid_consult_exchange_confirm_resume(
+                            first_view, later, state, guard=guard,
+                        )
+                    ) is not None:
+                        _replay_consult_bookkeeping(state)
+                        state.consult_pending_confirm = pending_exchange
                         state.consult_upgrade_request = None
                         first_view, opening = later, "recovered_shop"
                     else:
