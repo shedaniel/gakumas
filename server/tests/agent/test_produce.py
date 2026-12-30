@@ -28550,3 +28550,177 @@ def test_wave73f_paused31_saved_frame_replay(tmp_path):
     assert abs(tap["point"][0] - 0.50365) < 1e-4
     assert abs(tap["point"][1] - 0.9531) < 1e-4
     assert guard.check_tap(sc, tap["label"], tap.get("reason", ""))["decision"] == "allow"
+
+
+def test_wave73g_mid_row_log_matches_exam_ranking_next_and_fail_closed(monkeypatch):
+    """Wave 73G: `final_retry._log_elements` matches mid-row `ログ` (both spaced and spaceless
+    before the score) so `produce._ranking_next` recovers a dropped orange `次へ` pill via HSV +
+    cropped OCR while staying strictly fail-closed on non-log words, ambiguity, dialogs, or bad OCR."""
+    import cv2
+    import numpy as np
+    from types import SimpleNamespace
+    from gk.agent import final_retry
+
+    # Positive matches for `_log_elements`:
+    for label in (
+        "nd 十王星南 ログ 19,264pt",
+        "2nd 十王星南 ログ 19,264Pt",
+        "nd十王星南ログ19,264pt",
+        "1st 葛城リーリヤ 418,105Pt ログ",
+        "1st 葛城リーリヤ 418,105Ptログ",
+        "ログ",
+    ):
+        v = _view(_el("button", label, 0.037, 0.3177, 0.9259, 0.1052, state="dim"))
+        assert len(final_retry._log_elements(v)) == 1, f"expected match for {label!r}"
+
+    # Negative fail-closed checks for `_log_elements`:
+    for label in (
+        "ログインボーナス",
+        "ログアウト",
+        "プログレス",
+        "バトルログ",
+        "2nd 十王星南 19,264pt",
+    ):
+        v = _view(_el("button", label, 0.037, 0.3177, 0.9259, 0.1052, state="dim"))
+        assert final_retry._log_elements(v) == [], f"unexpected match for {label!r}"
+
+    # Build a synthetic mid-row `ログ` exam_ranking scene with `次へ` dropped by 1x OCR.
+    base_els = [
+        _el("button", "nd 十王星南 ログ 19,264pt", 0.037, 0.3177, 0.9259, 0.1052, state="dim"),
+        _el("button", "3rd", 0.037, 0.425, 0.2074, 0.1094, state="dim"),
+        _el("button", "姫崎 莉波 15,506Pt", 0.2444, 0.425, 0.7185, 0.1094, state="dim"),
+        _el("button", "赤羽カオリ Ith 8,356Pt", 0.037, 0.5427, 0.9259, 0.1042, state="dim"),
+        _el("button", "5th 前原まりな 6,483Pt", 0.037, 0.649, 0.9259, 0.1104, state="dim"),
+        _el("button", "再挑戦", 0.0278, 0.8615, 0.2556, 0.0448, state="secondary"),
+        _el("text", "1st", 0.0426, 0.2302, 0.1481, 0.0604),
+        _el("text", "有村麻央", 0.2944, 0.224, 0.1741, 0.0323),
+        _el("text", "23,842pt", 0.2926, 0.2615, 0.1778, 0.0281),
+        _el("text", "あと3回", 0.0241, 0.8354, 0.1296, 0.0292),
+    ]
+    v_ok = _view(*base_els, ts=200.0)
+    frame_one = np.zeros((960, 540, 3), dtype=np.uint8)
+    cv2.rectangle(frame_one, (174, 820), (366, 880), (66, 109, 255), -1)
+
+    async def _fake_frame_one():
+        return frame_one
+
+    async def _ocr_next(r, img, boxes):
+        return {"next": [{"text": "次へ"}]}
+
+    monkeypatch.setattr(produce.road, "ocr_regions", _ocr_next)
+    recovered = asyncio.run(produce._ranking_next(SimpleNamespace(frame=_fake_frame_one), v_ok))
+    assert recovered is not None
+    assert recovered.text == "次へ" and recovered.state == "primary"
+    guard = ProduceGuard()
+    assert guard.check_tap(v_ok, recovered, "advance exam ranking via verified 次へ")["decision"] == "allow"
+
+    # Negative: dialog open -> fail closed.
+    v_dlg = _view(*base_els, _el("dialog", "再挑戦確認", 0.08, 0.30, 0.84, 0.40), ts=201.0)
+    assert asyncio.run(produce._ranking_next(SimpleNamespace(frame=_fake_frame_one), v_dlg)) is None
+
+    # Negative: duplicate `ログ` rows -> ambiguous anchor -> fail closed.
+    v_dup = _view(
+        *base_els,
+        _el("button", "3rd 姫崎莉波 ログ 15,506pt", 0.037, 0.425, 0.9259, 0.1094, state="dim"),
+        ts=202.0,
+    )
+    assert asyncio.run(produce._ranking_next(SimpleNamespace(frame=_fake_frame_one), v_dup)) is None
+
+    # Negative: cropped OCR does not read exact `次へ` (e.g. `再挑戦` or empty) -> fail closed.
+    async def _ocr_retry(r, img, boxes):
+        return {"next": [{"text": "再挑戦"}]}
+
+    monkeypatch.setattr(produce.road, "ocr_regions", _ocr_retry)
+    assert asyncio.run(produce._ranking_next(SimpleNamespace(frame=_fake_frame_one), v_ok)) is None
+
+    # Negative: two orange pills below `ログ` -> ambiguous -> fail closed.
+    monkeypatch.setattr(produce.road, "ocr_regions", _ocr_next)
+    frame_two = frame_one.copy()
+    cv2.rectangle(frame_two, (174, 700), (366, 760), (66, 109, 255), -1)
+
+    async def _fake_frame_two():
+        return frame_two
+
+    assert asyncio.run(produce._ranking_next(SimpleNamespace(frame=_fake_frame_two), v_ok)) is None
+
+    # Negative: orange pill overlapping `再挑戦` element -> fail closed.
+    v_overlap = _view(
+        *base_els,
+        _el("button", "再挑戦", 0.35, 0.86, 0.25, 0.05, state="primary"),
+        ts=203.0,
+    )
+    assert asyncio.run(produce._ranking_next(SimpleNamespace(frame=_fake_frame_one), v_overlap)) is None
+
+
+def test_wave73g_paused32_saved_frame_replay(tmp_path, monkeypatch):
+    """Wave 73G: isolated saved-frame replay of `/tmp/speedrun_paused32.{jpg,json}` with
+    `campaign_state.restore` confirms `_scout_live_scene` recovers `次へ` on Sena W10 Midterm
+    `exam_ranking` (`nd 十王星南 ログ 19,264pt`), passes `ProduceGuard`, and `final_retry._ranking`
+    verifies rank=2 (19,264pt)."""
+    scene_path = Path("/tmp/speedrun_paused32_scene.json")
+    frame_path = Path("/tmp/speedrun_paused32.jpg")
+    run_id = "20261230-195451-初-legend-十王星南_赤裸々_"
+    runs_dir = Path("/media/gakumas/data/produce/runs")
+    json_path = runs_dir / f"{run_id}.json"
+    jsonl_path = runs_dir / f"{run_id}.jsonl"
+    if not (scene_path.exists() and frame_path.exists() and json_path.exists() and jsonl_path.exists()):
+        return
+
+    import cv2
+    import shutil
+    from types import SimpleNamespace
+    from gk.agent import campaign_state, final_retry
+
+    isolated_runs = tmp_path / "produce" / "runs"
+    isolated_runs.mkdir(parents=True)
+    cur_id: str | None = run_id
+    seen_ids: set[str] = set()
+    while cur_id and cur_id not in seen_ids:
+        seen_ids.add(cur_id)
+        cur_json = runs_dir / f"{cur_id}.json"
+        if not cur_json.exists():
+            return
+        shutil.copy2(cur_json, isolated_runs / cur_json.name)
+        cur_jsonl = runs_dir / f"{cur_id}.jsonl"
+        if cur_jsonl.exists():
+            shutil.copy2(cur_jsonl, isolated_runs / cur_jsonl.name)
+        rec = json.loads(cur_json.read_text(encoding="utf-8"))
+        cur_id = rec.get("campaign_parent")
+
+    raw = json.loads(scene_path.read_text(encoding="utf-8"))
+    sc = raw.get("payload", raw)
+    v = produce._as_view(sc)
+    frame = cv2.imread(str(frame_path))
+    assert frame is not None
+
+    obs = final_retry._ranking(v, {"character": "十王星南", "outcome": "合格", "stats": [294, 723, 813]})
+    assert obs is not None
+    assert obs["rank"] == 2
+    assert obs["score"] == 19264
+    assert obs["rivals"] == [23842, 15506, 8356, 6483]
+
+    st = produce.ProduceState("w73g-replay", scenario="初", difficulty="legend", idol="十王星南【赤裸々】")
+    st.dry_run = False
+    campaign_state.restore(tmp_path, st, expected_id=run_id)
+    assert not produce._ranking_advanced(st)
+
+    async def _fake_frame():
+        return frame
+
+    async def _fake_ocr(r, img, regions):
+        assert "next" in regions
+        return {"next": [{"text": "次へ"}]}
+
+    monkeypatch.setattr(produce.road, "ocr_regions", _fake_ocr)
+    guard = produce.ProduceGuard()
+    r = SimpleNamespace(frame=_fake_frame, service=SimpleNamespace(data_dir=tmp_path))
+    rep = asyncio.run(produce._scout_live_scene(r, v, st, 0, guard))
+    assert rep["screen"] == "exam_ranking"
+    assert rep["recommendation"]["action"] == "advance_exam_ranking"
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == "次へ"
+    assert abs(tap["point"][0] - 0.5) < 0.01
+    assert abs(tap["point"][1] - 0.8854) < 0.01
+    btn = next(e for e in v.all("button") if e.text == "次へ")
+    assert guard.check_tap(v, btn, tap["reason"])["decision"] == "allow"

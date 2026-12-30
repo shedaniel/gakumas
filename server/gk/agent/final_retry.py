@@ -334,7 +334,8 @@ def _sixth_below_rivals(view, names, log, rivals):
     return {1, 5}.issubset(places)
 
 
-_LOG_ROW = re.compile(r"(?:^|\s|pt)ログ$", re.IGNORECASE)
+_LOG_ROW = re.compile(r"(?:^|\s|pt)ログ(?=$|\s)", re.IGNORECASE)
+_LOG_BEFORE_SCORE = re.compile(r"ログ[0-9]")
 _ORDINAL_RE = re.compile(r"(?<![0-9a-z])(1st|2nd|3rd|4th|5th)(?![a-z])", re.IGNORECASE)
 _ORDINAL_SUFFIX = {1: "st", 2: "nd", 3: "rd", 4: "th", 5: "th"}
 _ORDINAL_SUFFIX_RE = {
@@ -357,7 +358,11 @@ def _log_elements(view: View):
     for e in view.elements:
         raw = (e.text or "").strip()
         nt = norm(raw)
-        if _LOG_ROW.search(nt) or _LOG_ROW.search(raw) or (nt.endswith("ログ") and road.PT.search(nt)):
+        if (
+            _LOG_ROW.search(nt)
+            or _LOG_ROW.search(raw)
+            or (road.PT.search(nt) and (nt.endswith("ログ") or _LOG_BEFORE_SCORE.search(nt)))
+        ):
             out.append(e)
     return out
 
