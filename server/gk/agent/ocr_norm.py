@@ -14,6 +14,22 @@ import unicodedata
 from gk.exam import _rust
 
 WEEK_SCHEDULE_LESSON_LABEL_RE = re.compile(r"^(VO|DA|VI)[.・。,:･]?レツスン?$")
+_TRAILING_CHOICE_CHEVRON_RE = re.compile(r"\s+(?:[+＋]|>{1,2}|＞{1,2}|[»≫])$")
+
+
+def strip_trailing_choice_chevron(text: str) -> str:
+    """Strip a whitespace-separated trailing confirm-chevron OCR artifact (` +`, ` >>`, ` »`) on a choice label.
+
+    Requires at least 2 non-whitespace characters before the whitespace so attached upgrade/sign
+    suffixes (`カード強化+`, `体力回復-`) and short fragments (`A +`) stay intact.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    stripped = _TRAILING_CHOICE_CHEVRON_RE.sub("", raw)
+    if stripped != raw and len(re.sub(r"\s+", "", stripped)) >= 2:
+        return stripped
+    return raw
 
 
 def strip_icon_glyphs(text: str, *, strip_p: bool = True) -> str:

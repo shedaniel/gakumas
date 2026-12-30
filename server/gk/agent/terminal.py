@@ -332,8 +332,10 @@ def _strip_leading_choice_icons(text: str) -> str:
 
 
 def _event_choice_labels_equivalent(a: str, b: str) -> bool:
-    """Return True when two event_choice labels match up to icon-glyph, diacritic, or 1-char trailing truncation OCR jitter."""
-    na, nb = _norm_tap_label(a), _norm_tap_label(b)
+    """Return True when two event_choice labels match up to icon-glyph, confirm-chevron, diacritic, or 1-char trailing truncation OCR jitter."""
+    ca = ocr_norm.strip_trailing_choice_chevron(a)
+    cb = ocr_norm.strip_trailing_choice_chevron(b)
+    na, nb = _norm_tap_label(ca), _norm_tap_label(cb)
     if na == nb:
         return True
     if not na or not nb:
@@ -341,7 +343,7 @@ def _event_choice_labels_equivalent(a: str, b: str) -> bool:
     from gk.agent import produce
 
     if (
-        produce._converge_choice_icon_prefix(a, b) is not None
+        produce._converge_choice_icon_prefix(ca, cb) is not None
         or produce._converge_choice_icon_prefix(na, nb) is not None
     ):
         return True
@@ -354,8 +356,8 @@ def _event_choice_labels_equivalent(a: str, b: str) -> bool:
     # (`1位を目指す` vs `2位を目指す`, `3回挑戦する` vs `挑戦する`, `選択肢1` vs `選択肢10`),
     # and upgrade/tier suffixes (`カード強化` vs `カード強化+` / `プラン選択` vs `プラン選択A`)
     # still fail closed.
-    raw_a = ocr_norm.fold_latin_diacritics(ocr_norm.strip_icon_glyphs(a))
-    raw_b = ocr_norm.fold_latin_diacritics(ocr_norm.strip_icon_glyphs(b))
+    raw_a = ocr_norm.fold_latin_diacritics(ocr_norm.strip_icon_glyphs(ca))
+    raw_b = ocr_norm.fold_latin_diacritics(ocr_norm.strip_icon_glyphs(cb))
     sa = _norm_tap_label(_strip_leading_choice_icons(raw_a))
     sb = _norm_tap_label(_strip_leading_choice_icons(raw_b))
     if sa == sb and len(sa) >= 2:

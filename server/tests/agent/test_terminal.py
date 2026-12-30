@@ -4297,3 +4297,284 @@ def test_hydrate_state_from_loadout_populates_terminal_setup_only_for_explicit_p
     st_wrong.run_data_dir = tmp_path
     assert produce._hydrate_state_from_loadout(st_wrong, str(wrong_file), tmp_path) is False
     assert st_wrong.terminal_setup is None
+
+
+def test_wave73i_strip_trailing_choice_chevron_and_equivalence():
+    """Wave 73I: whitespace-separated trailing confirm-chevron glyphs (` +`, ` >>`, ` »`) on selected
+    event_choice buttons converge cleanly while attached upgrade/sign suffixes and semantic changes fail closed."""
+    from gk.agent import ocr_norm, produce
+
+    # Positive unit cases: whitespace-separated confirm chevron on >=2-char core.
+    for raw, clean in (
+        ("スポーツ +", "スポーツ"),
+        ("スポーツ ＋", "スポーツ"),
+        ("スポーツ >>", "スポーツ"),
+        ("スポーツ >", "スポーツ"),
+        ("スポーツ ＞＞", "スポーツ"),
+        ("スポーツ ＞", "スポーツ"),
+        ("スポーツ ≫", "スポーツ"),
+        ("スポーツ »", "スポーツ"),
+        ("演劇 +", "演劇"),
+        ("日 スポーツ +", "日 スポーツ"),
+    ):
+        assert ocr_norm.strip_trailing_choice_chevron(raw) == clean, raw
+
+    for a, b in (
+        ("スポーツ +", "スポーツ"),
+        ("スポーツ ＋", "スポーツ"),
+        ("スポーツ >>", "スポーツ"),
+        ("スポーツ >", "スポーツ"),
+        ("スポーツ ≫", "スポーツ"),
+        ("スポーツ »", "スポーツ"),
+        ("演劇 +", "演劇"),
+        ("日 スポーツ +", "スポーツ"),
+        ("スポーツ +", "スポーツ >>"),
+    ):
+        assert terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert terminal._event_choice_labels_equivalent(b, a), (b, a)
+        assert produce._converge_choice_icon_prefix(a, b) is not None, (a, b)
+        assert produce._converge_choice_icon_prefix(b, a) is not None, (b, a)
+
+    # Strictly fail-closed negative cases: attached upgrade/sign suffixes, non-chevron tokens,
+    # 1-char stems, numeric diffs, and semantic swaps.
+    for unchanged in (
+        "カード強化+",
+        "カード強化＋",
+        "体力回復-",
+        "体力回復 -",
+        "プラン選択 A",
+        "選択肢 1",
+        "体力 +10",
+        "A +",
+        "+",
+    ):
+        assert ocr_norm.strip_trailing_choice_chevron(unchanged) == unchanged, unchanged
+
+    for a, b in (
+        ("カード強化", "カード強化+"),
+        ("カード強化", "カード強化＋"),
+        ("体力回復", "体力回復-"),
+        ("体力回復", "体力回復 -"),
+        ("プラン選択", "プラン選択 A"),
+        ("選択肢", "選択肢 1"),
+        ("体力", "体力 +10"),
+        ("A", "A +"),
+        ("スポーツ +", "演劇"),
+        ("スポーツ +", "水泳"),
+        ("赤にする +", "青にする"),
+    ):
+        assert not terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert not terminal._event_choice_labels_equivalent(b, a), (b, a)
+
+
+def test_wave73i_event_choice_trailing_chevron_scout_replay_and_fail_closed(monkeypatch, tmp_path):
+    """Wave 73I: `tmp_path`-isolated replay of W13 おでかけ (`スポーツ +` pre-sim -> `スポーツ` post-sim)
+    passes `terminal.scout` with a cache hit and `ProduceGuard == allow`, while genuine offer/label changes fail closed."""
+    import asyncio
+    import time
+    import pytest
+    from gk.agent import produce
+    from gk.agent.actions import Failed
+    from gk.agent.produce_guard import ProduceGuard
+    from gk.agent.scene import El, View
+
+    def make_w13_outing_view(
+        ts: float,
+        *,
+        choice1_text: str = "スポーツ",
+        cost1_text: str = "P -80",
+        trouble_text: str = "回トラプル追加",
+    ) -> View:
+        return View(
+            [
+                El("button", (0.0444, 0.0292, 0.2222, 0.0917), "おでかけ", state="secondary"),
+                El("button", (0.7333, 0.0292, 0.2222, 0.0917), "審查基准 950", state="secondary"),
+                El("button", (0.2593, 0.049, 0.1519, 0.0292), "+12", state="secondary"),
+                El("button", (0.2352, 0.0854, 0.1519, 0.0292), "-80", state="secondary"),
+                El("icon", (0.2389, 0.201, 0.1222, 0.0906), "414"),
+                El("icon", (0.4333, 0.1865, 0.1481, 0.1052), "886"),
+                El("icon", (0.6556, 0.1865, 0.163, 0.1042), "1328"),
+                El(
+                    "button",
+                    (0.1407, 0.374, 0.7815, 0.125),
+                    "最大体力の60%分回復 Pドリンク(SR以上）を選択して獲得 やる気関係のスキルカードを選択して獲得",
+                    state="secondary",
+                ),
+                El("button", (0.0741, 0.5167, 0.8519, 0.0583), "演劇", state="secondary"),
+                El("button", (0.7741, 0.5771, 0.1722, 0.0344), cost1_text, state="dim"),
+                El("button", (0.0556, 0.5958, 0.8889, 0.0583), choice1_text, state="primary"),
+                El("button", (0.0741, 0.675, 0.8519, 0.0583), "キャンプ", state="secondary"),
+                El("button", (0.7907, 0.9187, 0.1722, 0.0375), "Ⅷ早送り", state="primary"),
+                El("text", (0.4481, 0.051, 0.1519, 0.0281), "19/31"),
+                El("text", (0.5093, 0.0823, 0.1037, 0.0302), "230"),
+                El("text", (0.2352, 0.2875, 0.1074, 0.025), "/3000"),
+                El("text", (0.4537, 0.2865, 0.1093, 0.025), "/3000"),
+                El("text", (0.6704, 0.2865, 0.1148, 0.025), "/3000"),
+                El("text", (0.8037, 0.5042, 0.0407, 0.0229), "P"),
+                El("text", (0.8685, 0.5083, 0.0463, 0.0156), "80"),
+                El("text", (0.6926, 0.6615, 0.2241, 0.024), trouble_text),
+                El("text", (0.1056, 0.7646, 0.5981, 0.024), "身体を動かすもので運動会じゃない"),
+                El("text", (0.1056, 0.7937, 0.4815, 0.024), "イベントに心当たりはある？"),
+            ],
+            ts,
+        )
+
+    def make_state():
+        st = produce.ProduceState(
+            run_id="wave73i-replay",
+            scenario="初",
+            difficulty="legend",
+            idol="十王星南【赤裸々】",
+            plan="ロジック",
+            specialty="やる気",
+            family="card_play_aggressive",
+            dry_run=False,
+            week=13,
+            total_weeks=18,
+            midterm_week=10,
+            stamina=19,
+            max_stamina=31,
+            p_points=230,
+            stats={"vo": 414, "da": 886, "vi": 1328},
+            stat_weights={"vo": 0.9603, "da": 0.7497, "vi": 1.29},
+            growth_reading={"source": "week_schedule", "idol_id": "i_card-jsna-3-015", "growth_pct": {"vo": 15.4, "da": 9.5, "vi": 35.9}},
+            deck=["リズミカル+", "やる気は満点+", "ひなたぼっこ", "イメトレ"],
+            items=["最初の鳥"],
+            drinks=["ブーストエキス", "厳選初星ブレンド"],
+            history=[
+                {
+                    "screen": "event_choice",
+                    "week": 13,
+                    "recommendation": {
+                        "action": "preview_choice",
+                        "choice_index": 1,
+                        "review": {
+                            "enabled": [True, True, True],
+                            "expected": 1,
+                            "labels": ["演劇", "スポーツ", "キャンプ"],
+                            "plan": "ロジック",
+                            "previews": [
+                                "最大体力の60%分回復Pドリンク(SR以上)を選択して獲得好印象関係のスキルカードを選択して獲得",
+                                "最大体力の60%分回復Pドリンク(SR以上)を選択して獲得やる気関係のスキルカードを選択して獲得",
+                                "最大体力の60%分回復Pドリンク(SR以上)を選択して獲得トラブルカード以外のスキルカードを選択して異なるやる気関係のスキルカードにチェンジ",
+                            ],
+                            "week": 13,
+                        },
+                    },
+                }
+            ],
+            campaign_origin="origin-wave73i",
+            terminal_version=2,
+            terminal_setup={
+                "idol": "十王星南【赤裸々】",
+                "plan": "ロジック",
+                "supports": [],
+                "memories": [],
+                "challenge": [],
+                "producer_level": 65,
+            },
+        )
+        st.run_data_dir = tmp_path
+        return st
+
+    class _ReplayRun:
+        def __init__(self, views: list[View]):
+            self._views = list(views)
+            self.steps: list[str] = []
+
+        async def step(self, msg: str, *a, **kw):
+            self.steps.append(msg)
+
+        async def scene(self, pred, desc: str) -> View:
+            while self._views:
+                v = self._views.pop(0)
+                if pred(v):
+                    return v
+            raise RuntimeError(f"out of views waiting for {desc}")
+
+        async def frame_jpeg(self):
+            return None
+
+    rust_calls = {"n": 0}
+    real_rust = terminal._rust.load()
+
+    class _FakeRust:
+        def __getattr__(self, name):
+            return getattr(real_rust, name)
+
+        def produce_terminal(self, master_dir, rules_dir, req, *extra):
+            rust_calls["n"] += 1
+            req_d = json.loads(req) if isinstance(req, str) else req
+            choices = req_d["choices"]
+            return {
+                "best_index": 1,
+                "choices": choices,
+                "ranked": [
+                    {"index": 1, "mean_grade": 11466.88, "delta_vs_base": 202.62, "p10": 10707.0, "p90": 12158.5, "paired_se_vs_base": 173.28, "win_rate_vs_base": 0.5938, "seeds_evaluated": 16},
+                    {"index": 0, "mean_grade": 11264.25, "delta_vs_base": 0.0, "p10": 10726.5, "p90": 11879.5, "paired_se_vs_base": 0.0, "win_rate_vs_base": 0.5, "seeds_evaluated": 16},
+                    {"index": 2, "mean_grade": 10802.75, "delta_vs_base": -814.0, "p10": 10224.1, "p90": 11534.0, "paired_se_vs_base": 278.26, "win_rate_vs_base": 0.125, "seeds_evaluated": 8},
+                ],
+                "effort": "semifast",
+            }
+
+    monkeypatch.setattr(terminal._rust, "load", lambda: _FakeRust())
+    monkeypatch.setattr(terminal, "setup_for", lambda state: {
+        "idol": "十王星南【赤裸々】",
+        "plan": "ロジック",
+        "supports": [],
+        "memories": [],
+        "challenge": [],
+        "producer_level": 65,
+    })
+
+    guard = ProduceGuard()
+    now = time.time()
+
+    # 1. Exact incident replay: pre-sim `スポーツ +` -> post-sim `スポーツ` (cache hit, guard allow).
+    v_pre = make_w13_outing_view(now, choice1_text="スポーツ +", trouble_text="トラプル追加")
+    v_post = make_w13_outing_view(now + 10.0, choice1_text="スポーツ", trouble_text="回トラプル追加")
+    run = _ReplayRun([v_post])
+    fresh_v, report = asyncio.run(terminal.scout(run, v_pre, make_state(), 8, guard))
+    assert report["screen"] == "event_choice"
+    assert report["planned_tap"] is not None
+    assert report["planned_tap"]["label"] == "スポーツ"
+    assert report["planned_tap"]["reason"] == "confirm event choice (2nd tap)"
+    assert rust_calls["n"] == 1
+    assert guard.check_tap(fresh_v, report["planned_tap"]["point"])["decision"] == "allow"
+
+    # 2. Negative fail-closed: genuine attached upgrade suffix mismatch (`スポーツ+` vs `スポーツ`)
+    #    must still fail closed on `terminal.scout`.
+    def make_specs(label1: str, *, points1: int = -80) -> list[dict]:
+        return [
+            {"kind": "event", "label": "演劇", "stamina_pct": 60.0, "points": -80, "add_random_drink": True, "drink_sr_plus": True, "add_random_card": True, "card_family": "review", "event_kind": "activity"},
+            {"kind": "event", "label": label1, "stamina_pct": 60.0, "points": points1, "add_random_drink": True, "drink_sr_plus": True, "add_random_card": True, "card_family": "card_play_aggressive", "event_kind": "activity"},
+            {"kind": "event", "label": "キャンプ", "stamina_pct": 60.0, "add_trouble": "眠気", "add_random_drink": True, "drink_sr_plus": True, "card_change": True, "card_change_family": "card_play_aggressive", "event_kind": "activity"},
+        ]
+
+    for bad_label, bad_points in (("スポーツ+", -80), ("水泳", -80), ("スポーツ", -50)):
+        bad_specs = make_specs(bad_label, points1=bad_points)
+        st_neg = make_state()
+        _, _, bad_key = terminal.comparison_inputs(st_neg, bad_specs, 8)
+        pre_cache = {
+            bad_key: _FakeRust().produce_terminal("", "", json.dumps({"choices": bad_specs})),
+        }
+        seq = [make_specs("スポーツ +"), bad_specs, bad_specs]
+        idx = {"i": 0}
+
+        async def fake_scout_live(run_arg, view_arg, state_arg, deals_arg, guard_arg):
+            specs = seq[min(idx["i"], len(seq) - 1)]
+            idx["i"] += 1
+            rep = terminal.evaluate(state_arg, specs, deals_arg)
+            best = specs[rep["best_index"]]
+            return {
+                "screen": "event_choice",
+                "recommendation": {"action": "confirm_choice", "choice": best["label"]},
+                "planned_tap": {"label": best["label"], "point": [0.5, 0.625], "reason": "confirm event choice (2nd tap)"},
+            }
+
+        monkeypatch.setattr(produce, "_scout_live_scene", fake_scout_live)
+        t_neg = time.time()
+        neg_run = _ReplayRun([make_w13_outing_view(t_neg + 10.0), make_w13_outing_view(t_neg + 20.0)])
+        neg_run.campaign_estimates = pre_cache
+        with pytest.raises(Failed, match="campaign offer changed during calculation"):
+            asyncio.run(terminal.scout(neg_run, make_w13_outing_view(t_neg), st_neg, 8, guard))
