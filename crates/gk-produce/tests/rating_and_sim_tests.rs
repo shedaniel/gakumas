@@ -1,8 +1,8 @@
 mod common;
 
-use common::{find_master_dir, find_q_v2_npz, rules_dir};
+use common::{find_master_dir, rules_dir};
 use gk_exam::{
-    DistillModel, LEGEND_FINAL_RANK1_EVAL, LEGEND_FINAL_RANK2_EVAL, LEGEND_FINAL_RANK3_EVAL,
+    LEGEND_FINAL_RANK1_EVAL, LEGEND_FINAL_RANK2_EVAL, LEGEND_FINAL_RANK3_EVAL,
     LEGEND_MIDTERM_RANK1_STAT_EVAL, LEGEND_MIDTERM_RANK2_STAT_EVAL,
     LEGEND_MIDTERM_RANK3_STAT_EVAL, ScoreCurve,
 };
@@ -263,7 +263,6 @@ fn sim_crn_reproducibility_and_smoke() {
         return;
     };
     let env = ProduceSimEnv::load(&master_dir, rules_dir()).expect("load ProduceSimEnv");
-    let model = find_q_v2_npz().and_then(|p| DistillModel::load(p).ok());
 
     let cfg = ProduceSimConfig {
         idol: "葛城リーリヤ【Agitato】".to_string(),
@@ -272,8 +271,8 @@ fn sim_crn_reproducibility_and_smoke() {
         ..ProduceSimConfig::default()
     };
 
-    let r1 = simulate_produce_run(&env, &cfg, model.as_ref(), 42).expect("sim run 1");
-    let r2 = simulate_produce_run(&env, &cfg, model.as_ref(), 42).expect("sim run 2");
+    let r1 = simulate_produce_run(&env, &cfg, None, 42).expect("sim run 1");
+    let r2 = simulate_produce_run(&env, &cfg, None, 42).expect("sim run 2");
     assert_eq!(r1, r2, "same seed must yield bit-identical ProduceRunResult");
 
     assert!(!r1.trace.is_empty());
@@ -284,7 +283,7 @@ fn sim_crn_reproducibility_and_smoke() {
 
     // 5-run batch smoke test
     let (batch, summary) =
-        run_batch(&env, &cfg, model.as_ref(), 5, 100, 0).expect("5-run batch");
+        run_batch(&env, &cfg, None, 5, 100, 0).expect("5-run batch");
     assert_eq!(batch.len(), 5);
     assert_eq!(summary.count, 5);
     assert!(summary.mean_eval > 0.0);
@@ -297,7 +296,7 @@ fn sim_crn_reproducibility_and_smoke() {
         ..ProduceSimConfig::default()
     };
     let r_no_chal =
-        simulate_produce_run(&env, &cfg_no_chal, model.as_ref(), 42).expect("no-chal run");
+        simulate_produce_run(&env, &cfg_no_chal, None, 42).expect("no-chal run");
     assert!(r_no_chal.eval_score > 0);
 
     // `--no-hp-opt` baseline arm and the `agitato-live` support preset both run.
@@ -307,7 +306,7 @@ fn sim_crn_reproducibility_and_smoke() {
         deals: 4,
         ..ProduceSimConfig::default()
     };
-    let r_base = simulate_produce_run(&env, &cfg_base, model.as_ref(), 42).expect("baseline run");
+    let r_base = simulate_produce_run(&env, &cfg_base, None, 42).expect("baseline run");
     assert!(r_base.eval_score > 0);
 }
 

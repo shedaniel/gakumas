@@ -56,30 +56,6 @@ pub fn find_real_master_json() -> Option<PathBuf> {
     find_master_dir().map(|p| p.join("produce_hajime_legend.json"))
 }
 
-pub fn find_q_v2_npz() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("GK_DATA") {
-        let p = Path::new(&d).join("models/q_v2.npz");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let local = repo_root().join("data/models/q_v2.npz");
-    if local.is_file() {
-        return Some(local);
-    }
-    let proj = PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data/models/q_v2.npz");
-    if proj.is_file() {
-        return Some(proj);
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let p = Path::new(&home).join(".cache/gk-research/q_v2.npz");
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
-}
-
 pub fn load_env() -> Option<ProduceSimEnv> {
     let master = find_master_dir()?;
     let rules = rules_dir();
@@ -99,8 +75,7 @@ pub fn load_env_with_supports() -> Option<ProduceSimEnv> {
 }
 
 pub fn load_model() -> Option<DistillModel> {
-    let p = data_dir().join("models/q_v2.npz");
-    p.is_file().then(|| DistillModel::load(p).unwrap())
+    None
 }
 
 pub fn first_idol_for_plan(env: &ProduceSimEnv, plan: &str) -> String {

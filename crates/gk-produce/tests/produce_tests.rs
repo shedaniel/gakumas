@@ -1,7 +1,6 @@
 mod common;
 
-use common::{find_q_v2_npz, find_real_master_json, rules_dir};
-use gk_exam::DistillModel;
+use common::{find_real_master_json, rules_dir};
 use gk_produce::master::{challenge_p_item_r_fallback, recommend_challenge_p_items};
 use gk_produce::pick::rank_customs;
 use gk_produce::{
@@ -605,28 +604,6 @@ fn rank_cards_upgrades_deletes_drinks_and_eval_deck() {
 }
 
 #[test]
-fn rank_cards_with_real_q_v2_model_if_present() {
-    let Some(model_path) = find_q_v2_npz() else {
-        return;
-    };
-    let model = DistillModel::load(&model_path).unwrap();
-    let cards = load_cards(&rules_dir()).unwrap();
-    let drinks = load_drinks(&rules_dir()).unwrap();
-    let spec = sense_stage_spec(vec!["初星水".to_string()]);
-    let cands = vec!["国民的アイドル+".to_string(), "アピールの基本".to_string()];
-    let opts = RolloutOptions {
-        deals: 12,
-        seed0: 5000,
-        workers: 2,
-    };
-    let ranked = rank_cards(&spec, &cands, true, &cards, &drinks, None, opts, Some(&model)).unwrap();
-    assert_eq!(ranked.len(), 3);
-    let ssr = ranked.iter().find(|r| r.candidate.as_deref() == Some("国民的アイドル+")).unwrap();
-    let basic = ranked.iter().find(|r| r.candidate.as_deref() == Some("アピールの基本")).unwrap();
-    assert!(ssr.delta_vs_base > basic.delta_vs_base);
-}
-
-#[test]
 fn recommend_week_action_and_event_choices() {
     let m = ProduceMaster::from_json(SYNTHETIC_MASTER_JSON).unwrap();
 
@@ -1225,7 +1202,7 @@ fn rank_customs_coupled_deals_deterministic_and_prefers_strong_customizations() 
     );
     assert!(matches!(missing, Err(ProduceError::CardNotInDeck(_))));
 
-    // Also works with P-drinks (multi-threaded pure-Rust path) and distilled q_v2 model if present.
+    // Also works with P-drinks (multi-threaded pure-Rust path).
     let spec_drinks = sense_stage_spec(vec!["初星水".to_string()]);
     let r_dr = rank_customs(
         &spec_drinks,
@@ -1245,36 +1222,6 @@ fn rank_customs_coupled_deals_deterministic_and_prefers_strong_customizations() 
     .unwrap();
     assert_eq!(r_dr.len(), 3);
     assert!(r_dr[0].delta_vs_base > 0.0);
-
-    if let Some(model_path) = find_q_v2_npz() {
-        let model = DistillModel::load(&model_path).unwrap();
-        let r_m = rank_customs(
-            &spec_drinks,
-            "ファンサ",
-            &variants[..3],
-            true,
-            &cards,
-            &drinks,
-            None,
-            RolloutOptions {
-                deals: 12,
-                seed0: 5000,
-                workers: 2,
-            },
-            Some(&model),
-        )
-        .unwrap();
-        assert_eq!(r_m.len(), 4);
-        let p_m = r_m
-            .iter()
-            .find(|r| r.candidate.as_deref() == Some("パラメータ+"))
-            .unwrap();
-        assert!(
-            p_m.delta_vs_base > 0.0,
-            "expected パラメータ+ delta > 0 with q_v2 model, got {:.2}",
-            p_m.delta_vs_base
-        );
-    }
 }
 
 #[test]

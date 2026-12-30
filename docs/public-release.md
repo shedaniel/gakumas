@@ -264,11 +264,11 @@ cd site && pnpm install && npm test && npm run typecheck
 # Generate offline CRN wiki datasets into site/public/data/ (gitignored)
 python3 tools/build_computed_wiki.py --quick --out-dir site/public/data
 
-# Optional: compile crates/gk-wasm + export bundle.json & q_v2.npz into site/public/wasm/
+# Optional: compile crates/gk-wasm + export bundle.json into site/public/wasm/
 # (requires wasm-pack or wasm-bindgen-cli; set SKIP_WASM_BUNDLE=1 to skip bundle export)
 bash site/scripts/build_wasm.sh
 
-# Or export only the masterdata + Q-model browser bundle (stdlib-only)
+# Or export only the masterdata browser bundle (stdlib-only)
 python3 tools/export_wasm_bundle.py --data-dir "$GK_DATA" --out-dir site/public/wasm
 
 # Local dev server or static production build (deploy site/dist/ to GitHub Pages / Cloudflare Pages)

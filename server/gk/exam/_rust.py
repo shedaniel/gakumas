@@ -6,8 +6,8 @@ Controlled by environment variables:
   When both are unset, `target/release/` is checked first and `target/dev-release/` is used
   only as a fallback if `target/release/libgk_py.so` does not exist.
 - `GK_RUST_WORKERS=N` sets the default worker thread count for Rust search (default: 2).
-- `GK_DISTILL_POLICY=/path/to/q_v2.npz` overrides the distilled rollout policy path (`none`/`0` disables it).
-- `GK_DISTILL_PLANS=アノマリー|all|none` overrides which plans use the distilled policy in timed search.
+- `GK_DISTILL_POLICY=/path/to/model.npz` opts into an explicit distilled rollout policy (`none`/`0` disables it; unset uses pure heuristic).
+- `GK_DISTILL_PLANS=アノマリー|all|none` overrides which plans use an explicit distilled policy.
 """
 from __future__ import annotations
 
@@ -31,8 +31,7 @@ log = logging.getLogger("gk.exam._rust")
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SO_CANDIDATES = ("libgk_py.so", "gk_py.so", "libgk_py.dylib")
 _VALID_PROFILES = frozenset(("release", "dev-release"))
-_DEFAULT_POLICY_NAME = "q_v2.npz"
-# POLICY[BATTLE-12] Switch rollout policy by time budget and plan.
+# POLICY[BATTLE-12] Pure heuristic is default across all plans; explicit distilled policy is opt-in only.
 _HYBRID_BUDGET_THRESHOLD = 0.5
 _DEFAULT_HYBRID_PLANS = frozenset(("アノマリー",))
 _ALL_PLANS = frozenset(PLANS)
@@ -213,35 +212,17 @@ def _canonical_plan(plan: str | None) -> str:
     return _PLAN_ALIASES.get(raw, _PLAN_ALIASES.get(raw.lower(), raw))
 
 
-def _data_dir() -> Path:
-    raw = os.environ.get("GK_DATA", "").strip()
-    return Path(raw).expanduser() if raw else _REPO_ROOT / "data"
-
-
 def default_policy_path() -> Path | None:
-    """Resolve the default distilled rollout policy path with `GK_DISTILL_POLICY` override.
+    """Resolve an explicitly configured distilled rollout policy via `GK_DISTILL_POLICY`.
 
-    Discovery order when `GK_DISTILL_POLICY` is unset:
-    1. `$GK_DATA/models/q_v2.npz`
-    2. `~/.cache/gk-research/q_v2.npz`
-    3. `None` (graceful fallback to heuristic when absent)
-
-    Setting `GK_DISTILL_POLICY=none` or `0` disables the distilled policy.
+    When `GK_DISTILL_POLICY` is unset (or set to `none`/`0`/`off`/`false`), returns `None`
+    so all plans run pure Rust heuristic rollouts by default.
     """
     override = os.environ.get("GK_DISTILL_POLICY", "").strip()
-    if override:
-        if override.lower() in _DISABLE_VALUES:
-            return None
-        p = Path(override).expanduser()
-        return p.resolve() if p.is_file() else None
-
-    for cand in (
-        _data_dir() / "models" / _DEFAULT_POLICY_NAME,
-        Path.home() / ".cache" / "gk-research" / _DEFAULT_POLICY_NAME,
-    ):
-        if cand.is_file():
-            return cand.resolve()
-    return None
+    if not override or override.lower() in _DISABLE_VALUES:
+        return None
+    p = Path(override).expanduser()
+    return p.resolve() if p.is_file() else None
 
 
 def policy_for_plan(
@@ -252,12 +233,9 @@ def policy_for_plan(
 ) -> Path | None:
     """Return the distilled policy path to use for `plan` and `budget`, or `None` for heuristic.
 
-    - `budget is None` (greedy rollouts / `rollout_deck` / fixed `max_rollouts`) or `budget >= 0.5`:
-      uses `default_policy_path()` for all 3 plans (`アノマリー`, `センス`, `ロジック`, or `plan=None`),
-      except when `prefer_heuristic=True` (e.g. Logic `ロジック` and Sense `センス` decks classified by
-      Rust `should_use_heuristic_for_state`, where heuristic playouts match/beat `q_v2.npz` faster).
-    - `budget < 0.5` (tight timed battle search): hybrid mode (`アノマリー` uses `q_v2`; `センス` and
-      `ロジック` fall back to heuristic where tuned heuristic playouts win).
+    Returns `None` by default unless `GK_DISTILL_POLICY` is explicitly set to a model file.
+    When an explicit model is configured:
+    - `prefer_heuristic=True` uses pure heuristic unless overridden by `GK_DISTILL_PLANS`.
     - `GK_DISTILL_PLANS` overrides both `prefer_heuristic` and the timed-search plan set
       (`"all"`, `"none"`/`"0"`, or a comma-separated list such as `"アノマリー,センス"`).
     """

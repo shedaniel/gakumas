@@ -67,7 +67,6 @@ export function useEngineWorker() {
       type: "init",
       wasmJsUrl: new URL("./wasm/gk_wasm.js", base).href,
       bundleUrl: new URL("./wasm/bundle.json", base).href,
-      modelUrl: new URL("./wasm/q_v2.npz", base).href,
     } satisfies WorkerRequest);
   }, []);
 

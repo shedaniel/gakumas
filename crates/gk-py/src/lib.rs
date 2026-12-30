@@ -1701,8 +1701,8 @@ impl PyExam {
         infer_logic_specialty_for_state(&self.state).as_str()
     }
 
-    /// True when this battle is a Logic (`ロジック`) or Sense (`センス`) deck that should
-    /// bypass `q_v2.npz` in favor of heuristic rollouts (`weights_for`).
+    /// True when this battle defaults to pure-heuristic rollouts (`weights_for`)
+    /// rather than an optional distilled model.
     fn should_use_heuristic(&self) -> bool {
         should_use_heuristic_for_state(&self.state)
     }

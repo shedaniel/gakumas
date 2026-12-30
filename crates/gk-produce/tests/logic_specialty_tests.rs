@@ -384,7 +384,7 @@ fn select_logic_mature_proxies_for_deck_avoids_finisher_saturation() {
 }
 
 #[test]
-fn should_use_heuristic_for_deck_targets_logic_and_sense_decks() {
+fn should_use_heuristic_for_deck_defaults_to_heuristic_for_all_plans() {
     let lib = load_cards(rules_dir()).expect("load cards");
     let custom = BTreeMap::new();
 
@@ -416,13 +416,13 @@ fn should_use_heuristic_for_deck_targets_logic_and_sense_decks() {
         &lib,
         &custom
     ));
-    assert!(!should_use_heuristic_for_deck(
+    assert!(should_use_heuristic_for_deck(
         Some("アノマリー"),
         &imp_deck,
         &lib,
         &custom
     ));
-    assert!(!should_use_heuristic_for_deck(
+    assert!(should_use_heuristic_for_deck(
         None,
         &imp_deck,
         &lib,
@@ -443,15 +443,7 @@ fn wave18d_matched_produce_benchmark() {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data"));
     let env = ProduceSimEnv::load(data_dir.join("master"), rules_dir()).expect("load ProduceSimEnv");
-    let model_path = data_dir.join("models/q_v2.npz");
-    let use_model = std::env::var("WAVE18D_NO_MODEL").is_err();
-    let model = if use_model {
-        let m = DistillModel::load(&model_path).ok();
-        assert!(m.is_some(), "expected q_v2.npz at {}", model_path.display());
-        m
-    } else {
-        None
-    };
+    let model: Option<DistillModel> = None;
 
     let inv_dir = data_dir.join("inventory");
     let inv = Inventory::load(&inv_dir).expect("load inventory");

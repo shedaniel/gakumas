@@ -666,8 +666,8 @@ def rollout_decks(cfg: dict, decks: list[list[str]], *, n_deals: int = 16, seed0
                   policy_path: str | Path | None = None) -> list[dict]:
     """Evaluate candidate decks on a shared compiled stage config using Rust `gk_py.rollout_deck`.
 
-    Uses the auto-discovered distilled policy (`q_v2.npz`) across all 3 plans by default
-    (respecting `GK_DISTILL_POLICY` and explicit `policy_path`).
+    Uses pure heuristic rollouts by default across all 3 plans
+    (respecting explicit `GK_DISTILL_POLICY` and `policy_path` overrides).
     Returns one `{mean, p10, p50, p90, sd, scores}` dict per deck.
     """
     if not decks:

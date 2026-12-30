@@ -2,7 +2,6 @@
 //! Run from the repository root. See docs/setup.md for inputs and limits.
 use std::{env, path::PathBuf, time::Instant};
 
-use gk_exam::DistillModel;
 use gk_produce::loadout::{build_loadout, resolve_support, InvSupport, LoadoutSpec};
 use gk_produce::sim::{simulate_produce_run, ChallengeLoadout, ProduceSimConfig, ProduceSimEnv};
 
@@ -22,7 +21,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| "data".into());
     let game = ProduceSimEnv::load(data.join("master"), "server/gk/exam/rules")?;
-    let model = DistillModel::load(data.join("models/q_v2.npz"))?;
     let catalogs = game
         .catalogs
         .as_ref()
@@ -134,7 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 for i in 0..n {
                     let mut reports = vec![];
                     for policy in [Policy::Current, Policy::Cheapest, Policy::Forecast] {
-                        let report = run(&game, &cfg, Some(&model), seed + i, policy, i % 4 == 3)?;
+                        let report = run(&game, &cfg, None, seed + i, policy, i % 4 == 3)?;
                         eprintln!(
                             "seed={} {policy:?} grade={} {:.2}s",
                             seed + i,
@@ -171,7 +169,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 std::thread::scope(|scope| {
                     for worker in 0..jobs.min(pairs) {
-                        let (game, cfg, model) = (&game, &cfg, &model);
+                        let (game, cfg) = (&game, &cfg);
                         scope.spawn(move || {
                             for i in (worker..pairs).step_by(jobs as usize) {
                                 let start = Instant::now();
@@ -180,7 +178,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         offer_rerolls,
                                         ..cfg.clone()
                                     };
-                                    simulate_produce_run(game, &scenario, Some(model), seed + i)
+                                    simulate_produce_run(game, &scenario, None, seed + i)
                                         .unwrap()
                                 });
                                 let seconds = start.elapsed().as_secs_f64();
@@ -198,7 +196,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             let start = Instant::now();
-            let run = simulate_produce_run(&game, &cfg, Some(&model), seed)?;
+            let run = simulate_produce_run(&game, &cfg, None, seed)?;
             eprintln!(
                 "seed={seed} level={level} {:?} evaluation={}",
                 start.elapsed(),
@@ -238,7 +236,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..config.clone()
         };
         let start = Instant::now();
-        let run = simulate_produce_run(&game, &cfg, Some(&model), seed)?;
+        let run = simulate_produce_run(&game, &cfg, None, seed)?;
         let observed = (run.midterm_score, run.midterm_rank);
         if let Some(baseline) = mid {
             assert_eq!(

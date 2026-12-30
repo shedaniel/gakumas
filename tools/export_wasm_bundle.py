@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Export `$GK_DATA/master/*.json` + `rules/*.json` + `q_v2.npz` for `crates/gk-wasm`.
+"""Export `$GK_DATA/master/*.json` + `rules/*.json` for `crates/gk-wasm`.
 
 Stdlib-only script that packages the exact `BundleJson` schema expected by
 `crates/gk-wasm`'s `GkEngine::new(bundle_json, q_model_npz)` into `<out-dir>/bundle.json`
-and copies `q_v2.npz` alongside it (e.g. `site/public/wasm/`).
+(and optionally copies an explicit `--model` file alongside it).
 
 Usage:
   python3 tools/export_wasm_bundle.py --out-dir site/public/wasm
@@ -77,7 +77,7 @@ def export_wasm_bundle(
     model_path: Path | None = None,
     include_model: bool = True,
 ) -> dict[str, Any]:
-    """Write `bundle.json` (and optional `q_v2.npz`) into `out_dir` and return size metrics."""
+    """Write `bundle.json` (and optional explicit model) into `out_dir` and return size metrics."""
     bundle = build_wasm_bundle_dict(data_dir, rules_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -88,20 +88,15 @@ def export_wasm_bundle(
     bundle_gz_bytes = len(gzip.compress(bundle_bytes, compresslevel=9))
 
     resolved_model: Path | None = None
-    if include_model:
-        if model_path is not None:
-            if not model_path.is_file():
-                raise FileNotFoundError(f"--model not found: {model_path}")
-            resolved_model = model_path
-        else:
-            candidate = data_dir / "models/q_v2.npz"
-            if candidate.is_file():
-                resolved_model = candidate
+    if include_model and model_path is not None:
+        if not model_path.is_file():
+            raise FileNotFoundError(f"--model not found: {model_path}")
+        resolved_model = model_path
 
     model_out_path: Path | None = None
     model_bytes = 0
     if resolved_model is not None:
-        model_out_path = out_dir / "q_v2.npz"
+        model_out_path = out_dir / resolved_model.name
         shutil.copy2(resolved_model, model_out_path)
         model_bytes = model_out_path.stat().st_size
 
@@ -122,13 +117,13 @@ def _default_data_dir() -> Path:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
-        description="Package $GK_DATA/master + rules + q_v2.npz into a gk-wasm browser bundle."
+        description="Package $GK_DATA/master + rules into a gk-wasm browser bundle."
     )
     ap.add_argument(
         "--data-dir",
         type=Path,
         default=_default_data_dir(),
-        help="Path to GK_DATA directory containing master/ and models/ (default: $GK_DATA or /media/gakumas/data)",
+        help="Path to GK_DATA directory containing master/ (default: $GK_DATA or /media/gakumas/data)",
     )
     ap.add_argument(
         "--rules-dir",
@@ -140,18 +135,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--out-dir",
         type=Path,
         default=REPO_ROOT / "site/public/wasm",
-        help="Output directory for bundle.json and q_v2.npz (default: site/public/wasm)",
+        help="Output directory for bundle.json (default: site/public/wasm)",
     )
     ap.add_argument(
         "--model",
         type=Path,
         default=None,
-        help="Optional explicit path to q_v2.npz (default: <data-dir>/models/q_v2.npz if present)",
+        help="Optional explicit path to a distilled .npz/.json model to copy alongside bundle.json",
     )
     ap.add_argument(
         "--no-model",
         action="store_true",
-        help="Skip copying q_v2.npz even if present under <data-dir>/models/",
+        help="Skip copying any model even if --model is passed",
     )
     return ap.parse_args(argv)
 
@@ -179,8 +174,6 @@ def main(argv: list[str] | None = None) -> int:
             f"[wasm-bundle] Copied {summary['model_path']} "
             f"({summary['model_bytes']:,} B / {model_kb:.1f} KiB)"
         )
-    else:
-        print("[wasm-bundle] Note: q_v2.npz not copied (not found or --no-model)", file=sys.stderr)
     return 0
 
 

@@ -107,7 +107,7 @@ def load(data, selector, unknown):
     for p in sorted(rulelang.rules_dir().glob("*.json")):
         add(p,"engine/"+p.name)
     for k,p in (("master",CONFIG.data/"master/produce_hajime_legend.json"),
-                ("policy",CONFIG.data/"models/q_v2.npz"),("grader",ROOT/"target/debug/examples/grade_observation")):
+                ("grader",ROOT/"target/debug/examples/grade_observation")):
         if p.is_file():
             add(p,"engine/"+k)
     for path in [*sorted((ROOT/"server/gk/exam").glob("*.py")),

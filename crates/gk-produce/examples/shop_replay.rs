@@ -1,5 +1,4 @@
 //! Read an archived W5 checkpoint from stdin. No game, network or account input.
-use gk_exam::DistillModel;
 use gk_produce::loadout::InvSupport;
 use gk_produce::sim::ProduceSimEnv;
 use gk_produce::sim::shop_replay::{Checkpoint, Pricing, replay};
@@ -10,7 +9,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| "data".into());
     let game = ProduceSimEnv::load(data.join("master"), "server/gk/exam/rules")?;
-    let model = DistillModel::load(data.join("models/q_v2.npz"))?;
     let capture: Checkpoint = serde_json::from_reader(std::io::stdin())?;
     let deals = env::args()
         .nth(1)
@@ -45,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Pricing::ExchangeOnly,
             Pricing::ExchangeAndAcquisition,
         ] {
-            let receipt = replay(&game, &capture, &supports, mode, deals, seed, Some(&model))?;
+            let receipt = replay(&game, &capture, &supports, mode, deals, seed, None)?;
             println!(
                 "{}",
                 serde_json::json!({"case":label,"seed":seed,"deals":deals,"receipt":receipt})

@@ -3173,7 +3173,7 @@ def test_w17_consult_prunes_exam_excluded_basics_when_remove_basic_active():
 
 
 def test_terminal_evaluate_allows_missing_or_disabled_model_with_heuristic_fallback(monkeypatch, tmp_path):
-    """Wave 37A: missing q_v2.npz or GK_DISTILL_POLICY=none falls back to pure Heuristic cleanly."""
+    """Unset/disabled distilled policy falls back to pure Heuristic cleanly."""
     st = ProduceState(
         "case",
         week=8,
@@ -3198,7 +3198,7 @@ def test_terminal_evaluate_allows_missing_or_disabled_model_with_heuristic_fallb
     assert seen_models == [None]
     assert rep_none["policy"] == "heuristic"
 
-    # 2. Absent q_v2.npz (resolve_policy_model -> None) also falls back cleanly instead of raising.
+    # 2. Unset distilled policy (resolve_policy_model -> None) falls back cleanly instead of raising.
     monkeypatch.delenv("GK_DISTILL_POLICY", raising=False)
     with (
         patch.object(terminal, "setup_for", return_value={}),

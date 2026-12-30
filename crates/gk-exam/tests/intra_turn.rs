@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use gk_exam::{
@@ -14,22 +13,6 @@ use gk_rules::{
 mod common;
 
 use common::{mk_card_full, rules_dir, score_eff_focus as score_eff};
-
-fn load_real_qv2() -> Option<DistillModel> {
-    let mut candidates = Vec::new();
-    if let Ok(gk_data) = std::env::var("GK_DATA") {
-        candidates.push(PathBuf::from(gk_data).join("models/q_v2.npz"));
-    }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/models/q_v2.npz"));
-    candidates.push(PathBuf::from("/media/gakumas/data/models/q_v2.npz"));
-    if let Ok(home) = std::env::var("HOME") {
-        candidates.push(PathBuf::from(home).join(".cache/gk-research/q_v2.npz"));
-    }
-    candidates
-        .into_iter()
-        .find(|p| p.is_file())
-        .and_then(|p| DistillModel::load(&p).ok())
-}
 
 fn mk_card(name: &str, plan: &str, card_type: CardType, cost: i32, effects: Vec<Effect>) -> Card {
     mk_card_full(name, plan, card_type, "SR", cost, effects)
@@ -148,8 +131,8 @@ fn intra_turn_expand_false_is_bit_exact_with_default_search() {
     let default_cfg = SearchConfig::default();
     assert!(!default_cfg.intra_turn_expand, "intra_turn_expand must default to false");
 
-    let qv2 = load_real_qv2();
-    let models: [Option<&DistillModel>; 2] = [None, qv2.as_ref()];
+    let synth_model = make_misplaying_distill_model("ステップの基本", "ハイタッチ+");
+    let models: [Option<&DistillModel>; 2] = [None, Some(&synth_model)];
 
     for model in models {
         for objective in [
@@ -432,42 +415,37 @@ fn agitato_final_t1_and_t3_ice_coffee_no_longer_penalized() {
     );
     assert!(legal_actions(&s_t1).contains(&r1_on.best_action));
 
-    // 2. With real q_v2.npz (present under GK_DATA=/media/gakumas/data) on Agitato T1 & T3!
-    if let Some(qv2) = load_real_qv2() {
-        let q1_off = evaluate(&s_t1, &cfg_off, Some(&qv2));
-        let q1_on = evaluate(&s_t1, &cfg_on, Some(&qv2));
-        assert!(legal_actions(&s_t1).contains(&q1_on.best_action));
-        let q1_coffee_off = q1_off.action(Action::Drink(0)).unwrap().mean;
-        let q1_coffee_on = q1_on.action(Action::Drink(0)).unwrap().mean;
-        assert!(
-            q1_coffee_on >= q1_coffee_off - 150.0,
-            "q_v2 Agitato T1 アイスコーヒー must not regress: on={q1_coffee_on:.1} vs off={q1_coffee_off:.1}"
-        );
-        // On T1 with 至高のエンタメ+ unlocked only by アイスコーヒー, Drink(0) or Drink(1) (which
-        // can combo with Drink(0) -> 至高のエンタメ+) should beat playing ステップの基本 directly!
-        let q1_step_on = q1_on.action(Action::Play(1)).unwrap().mean;
-        assert!(
-            q1_coffee_on > q1_step_on,
-            "q_v2 Agitato T1 アイスコーヒー ({q1_coffee_on:.1}) should beat ステップの基本 ({q1_step_on:.1})"
-        );
+    // 2. With heuristic playouts on Agitato T1 & T3!
+    let h1_off = evaluate(&s_t1, &cfg_off, None);
+    let h1_on = evaluate(&s_t1, &cfg_on, None);
+    assert!(legal_actions(&s_t1).contains(&h1_on.best_action));
+    let h1_coffee_off = h1_off.action(Action::Drink(0)).unwrap().mean;
+    let h1_coffee_on = h1_on.action(Action::Drink(0)).unwrap().mean;
+    assert!(
+        h1_coffee_on >= h1_coffee_off - 150.0,
+        "heuristic Agitato T1 アイスコーヒー must not regress: on={h1_coffee_on:.1} vs off={h1_coffee_off:.1}"
+    );
+    let h1_step_on = h1_on.action(Action::Play(1)).unwrap().mean;
+    assert!(
+        h1_coffee_on > h1_step_on,
+        "heuristic Agitato T1 アイスコーヒー ({h1_coffee_on:.1}) should beat ステップの基本 ({h1_step_on:.1})"
+    );
 
-        // Turn 3 Agitato final (high-multiplier turn, focus=2, good=4, ハイタッチ+ in hand + アイスコーヒー)
-        let s_t3 = build_agitato_final_state(
-            3,
-            &["ハイタッチ+", "至高のエンタメ+", "ステップの基本", "楽観的+"],
-            2,
-            4,
-            &["アイスコーヒー"],
-        );
-        let q3_on = evaluate(&s_t3, &cfg_on, Some(&qv2));
-        assert!(legal_actions(&s_t3).contains(&q3_on.best_action));
-        let q3_coffee_on = q3_on.action(Action::Drink(0)).unwrap().mean;
-        let q3_step_on = q3_on.action(Action::Play(2)).unwrap().mean;
-        assert!(
-            q3_coffee_on > q3_step_on,
-            "q_v2 Agitato T3 アイスコーヒー ({q3_coffee_on:.1}) should beat ステップの基本 ({q3_step_on:.1})"
-        );
-    }
+    let s_t3 = build_agitato_final_state(
+        3,
+        &["ハイタッチ+", "至高のエンタメ+", "ステップの基本", "楽観的+"],
+        2,
+        4,
+        &["アイスコーヒー"],
+    );
+    let h3_on = evaluate(&s_t3, &cfg_on, None);
+    assert!(legal_actions(&s_t3).contains(&h3_on.best_action));
+    let h3_coffee_on = h3_on.action(Action::Drink(0)).unwrap().mean;
+    let h3_step_on = h3_on.action(Action::Play(2)).unwrap().mean;
+    assert!(
+        h3_coffee_on > h3_step_on,
+        "heuristic Agitato T3 アイスコーヒー ({h3_coffee_on:.1}) should beat ステップの基本 ({h3_step_on:.1})"
+    );
 
     // Turn 3 Agitato with adversarial DistillModel preferring ステップの基本 over ハイタッチ+
     let s_t3_adv = build_agitato_final_state(
@@ -545,7 +523,6 @@ fn chance_boundaries_stop_cleanly_and_evaluate_concrete_drawn_hands() {
         replay_self: false,
     });
 
-    let qv2 = load_real_qv2();
     for workers in [1usize, 2usize] {
         let cfg = SearchConfig {
             max_rollouts: Some(120),
@@ -554,7 +531,7 @@ fn chance_boundaries_stop_cleanly_and_evaluate_concrete_drawn_hands() {
             intra_turn_expand: true,
             ..Default::default()
         };
-        let res = evaluate(&s, &cfg, qv2.as_ref());
+        let res = evaluate(&s, &cfg, None);
         let legal = legal_actions(&s);
         assert!(
             legal.contains(&res.best_action),
@@ -566,7 +543,7 @@ fn chance_boundaries_stop_cleanly_and_evaluate_concrete_drawn_hands() {
         // Every legal root action is accounted for in ActionStats
         assert_eq!(res.actions.len(), legal.len());
         // Spread wrapper also stays consistent
-        let sp = evaluate_spread(&s, &cfg, qv2.as_ref());
+        let sp = evaluate_spread(&s, &cfg, None);
         assert_eq!(sp.best_action, res.best_action);
     }
 

@@ -816,7 +816,7 @@ fn load_live_dec15_case(
 }
 
 /// Matched release-mode benchmark (`Lossless` vs `Balanced` vs `SemiFast` vs `Fast` vs `TurboFast`)
-/// on realistic wide W13 and W17 `相談` shop menus with `q_v2.npz`, reporting wall/CPU time,
+/// on realistic wide W13 and W17 `相談` shop menus, reporting wall/CPU time,
 /// Stage-1/Stage-2 breakdown, speedup, and true lossless EV regret.
 /// Run with:
 /// `GK_DATA=/media/gakumas/data cargo test --release --offline --locked -p gk-produce --test wave10d_schedule bench_wave10d_matched_lossless_balanced_fast -- --ignored --nocapture`
@@ -928,7 +928,7 @@ fn bench_wave10d_matched_lossless_balanced_fast() {
 }
 
 /// Full matched release benchmark suite comparing `balanced` vs `semifast` vs `fast` vs `turbofast`
-/// (12 workers, `q_v2.npz`) across Wave 4 baselines (`w17_venue`, `w8_shop`, `w17_shop`) and
+/// (12 workers, pure heuristic) across Wave 4 baselines (`w17_venue`, `w8_shop`, `w17_shop`) and
 /// reconstructed live Dec 15 `相談` wide-shop snapshots.
 /// Set `GK_BENCH_FILTER=<substr>` to subset cases, or `GK_BENCH_REF=high|lossless` to also run
 /// an exact reference tier on matching cases.

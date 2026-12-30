@@ -5063,7 +5063,7 @@ fn play_greedy_battle(
             break;
         }
         // Conserve P-drinks in lessons and positive-drink-weight exams (matches RolloutPolicy::Distilled)
-        // when at least one non-drink action is legal, because q_v2 scores immediate exam score only.
+        // when at least one non-drink action is legal, because distilled Q-models score immediate exam score only.
         let conserve_drinks = s.is_lesson || s.utility().is_some_and(|u| u.drink_weight > 0.0);
         if conserve_drinks && acts.len() > 1 {
             let has_non_drink = acts.iter().any(|a| !matches!(a, ExamAction::Drink(_)));
@@ -6684,14 +6684,11 @@ mod offer_tests {
     }
 
     #[test]
-    #[ignore = "offline replay requiring local master data and q_v2.npz"]
+    #[ignore = "offline replay requiring local master data"]
     fn final_visit_agitato_paired_receipts() {
         let env = load_env().expect("masterdata");
-        let data = std::env::var_os("GK_DATA").map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data"));
-        let model = DistillModel::load(data.join("models/q_v2.npz")).unwrap();
         let config = ProduceSimConfig { deals: 4, ..Default::default() };
-        let mut state = initial_state(&env, &config, Some(&model), 12180000).unwrap();
+        let mut state = initial_state(&env, &config, None, 12180000).unwrap();
         state.begin_week(17);
         state.stats = [1361, 928, 2422];
         state.stamina = 32;
@@ -7112,11 +7109,7 @@ mod offer_tests {
             eprintln!("skipping: no masterdata");
             return;
         };
-        let data_dir = std::env::var_os("GK_DATA")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data"));
-        let model_path = data_dir.join("models/q_v2.npz");
-        let model = model_path.is_file().then(|| DistillModel::load(&model_path).unwrap());
+        let model: Option<DistillModel> = None;
 
         let runs: usize = std::env::var("CRN_RUNS")
             .ok()

@@ -40,8 +40,7 @@ def digest(path):
 
 
 def inputs(binary):
-    files = [DATA / "models/q_v2.npz"]
-    files += [DATA / f"master/{x}.json" for x in ("produce_hajime_legend", "cards", "supports", "memories", "customs")]
+    files = [DATA / f"master/{x}.json" for x in ("produce_hajime_legend", "cards", "supports", "memories", "customs")]
     files += sorted((ROOT / "server/gk/exam/rules").glob("*.json"))
     return {"executable": digest(binary), **{f"{p.parent.name}/{p.name}": digest(p) for p in files}}
 

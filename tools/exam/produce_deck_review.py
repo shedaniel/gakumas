@@ -78,7 +78,7 @@ def policy_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
     and policy stay identical for both rankers and the fresh, independent final deals.
     """
     mod, lib = _rust.load(), _rust.library()
-    model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
+    model = _rust.resolve_policy_model("none")
     # Check the desktop bridge against the explicit +8 Focus, +15% boost
     # observed in the first turn instead of trusting reset resume counters.
     expanded = dict(stage, deck=deck)
@@ -203,7 +203,7 @@ def grade_replay(deck: list[str], stage: dict, deals: int, seed: int) -> None:
     print("Score thresholds", thresholds, "estimated recorded grade", grade(175135),
           "at first place boundary", grade(rivals[0]), grade(rivals[0] + 1), flush=True)
     mod, lib = _rust.load(), _rust.library()
-    model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
+    model = _rust.resolve_policy_model("none")
     for extra in ([], ["眠気"]):
         variants = {"as played": deck + extra}
         alt = deck + extra
@@ -247,7 +247,7 @@ def textbook_field(deck: list[str], stage: dict, deals: int, seed: int) -> None:
     from gk.agent.slot20 import challenge_lesson_limit
 
     mod, lib = _rust.load(), _rust.library()
-    model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
+    model = _rust.resolve_policy_model("none")
     rows = json.loads(next((DATA / "produce/runs").glob("20261212-092213-*Agitato*.json")).read_text())
     setup = json.loads(next((DATA / "produce/runs").glob("20261212-082537-*Agitato*.json")).read_text())
     observed = [rows["stats"][k] for k in ("vo", "da", "vi")]
@@ -310,7 +310,7 @@ def textbook_field(deck: list[str], stage: dict, deals: int, seed: int) -> None:
 
 def compare(deck: list[str], stage: dict, deals: int, seed: int, offers_only: bool, policy: bool, grades: bool, textbook: bool) -> None:
     mod, lib = _rust.load(), _rust.library()
-    model = _rust.resolve_policy_model(DATA / "models/q_v2.npz")
+    model = _rust.resolve_policy_model("none")
     spec = deepcopy(stage)
     # The two Challenge passives were unknown in the saved config. The live T1
     # mirror showed +13 focus and +15%. Preserve the existing +5 if >=21 R+

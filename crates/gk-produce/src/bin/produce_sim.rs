@@ -108,7 +108,7 @@ OPTIONS:
     --deals <N>              Coupled rollout deals per pick decision (default: 8)
     --seed <N>               Starting RNG seed (default: 42)
     --workers <N>            Worker threads, 0 = all CPUs (default: 0)
-    --model <PATH>           Path to q_v2.npz (auto-detected if omitted)
+    --model <PATH>           Optional path to a distilled .npz/.json model (heuristic if omitted)
     --data-dir <PATH>        Path to data/ or data/master/ containing produce_hajime_legend.json
     --rules-dir <PATH>       Path to rules/ containing cards.json/drinks.json/items.json
     --preset <NAME>          Support preset: default | agitato-live (default: default)
@@ -380,20 +380,7 @@ fn resolve_rules_dir(explicit: Option<&Path>, data_dir: Option<&Path>) -> Result
 }
 
 fn resolve_model_path(explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = explicit {
-        return Some(p.to_path_buf());
-    }
-    let mut cands: Vec<PathBuf> = Vec::new();
-    if let Ok(gk) = env::var("GK_DATA") {
-        cands.push(PathBuf::from(gk).join("models/q_v2.npz"));
-    }
-    cands.push(PathBuf::from("data/models/q_v2.npz"));
-    cands.push(PathBuf::from("/media/gakumas/data/models/q_v2.npz"));
-    cands.push(PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data/models/q_v2.npz"));
-    if let Ok(home) = env::var("HOME") {
-        cands.push(PathBuf::from(home).join(".cache/gk-research/q_v2.npz"));
-    }
-    cands.into_iter().find(|p| p.is_file())
+    explicit.map(Path::to_path_buf)
 }
 
 fn main() {

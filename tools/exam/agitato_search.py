@@ -17,8 +17,6 @@ from produce_deck_review import DATA, reconstruct
 from gk.exam import _rust, produce_pick, search, sim
 from gk.exam.stage import observed_turn_type
 
-MODEL = DATA / "models/q_v2.npz"
-
 
 def capture():
     trace = next((DATA / "road/traces").glob("*Agitato*1797067443.jsonl"))
@@ -68,7 +66,7 @@ def run(state, seed, n, utility, timing=None, chooser=None):
         sim.shuffle_pile(view, random.Random(f"hide:{seed}:{actions}"))
         tic = time.monotonic()
         ranked = search.evaluate(view, 1., random.Random(f"search:{seed}:{actions}"), max_rollouts=n,
-                                 objective="mean", workers=1, solver="race", policy_path=MODEL)
+                                 objective="mean", workers=1, solver="race", policy_path="none")
         action = search.best(ranked)
         forced = ranked.choices.get(action, ())
         if chooser is not None:
@@ -157,8 +155,7 @@ def main():
         return summarize(read_reports(args.reports))
     if args.pairs < 2 or args.rollouts < 1:
         parser.error("need >=2 pairs and positive rollout budget")
-    model = _rust.resolve_policy_model(MODEL)
-    assert model is not None
+    model = _rust.resolve_policy_model("none")
     stage = capture()
     rows = []
     start = time.monotonic()

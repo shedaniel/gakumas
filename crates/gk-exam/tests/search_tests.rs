@@ -605,21 +605,39 @@ fn distill_incremental_base_matches_raw_single_across_battles() {
         "generic raw_from_base diverged from raw_single: max_abs_diff = {tiny_max_diff:.3e}"
     );
 
-    // 2. Real q_v2.npz (128x64 AVX2+FMA fast path) parity + microbenchmark across all 3 plans
-    let qv2_candidates = [
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/models/q_v2.npz"),
-        PathBuf::from("/home/shedaniel/.t3/projects/gakumas/data/models/q_v2.npz"),
-        PathBuf::from(std::env::var("HOME").unwrap_or_default())
-            .join(".cache/gk-research/q_v2.npz"),
-    ];
-    let Some(qv2) = qv2_candidates.into_iter().find(|p| p.is_file()) else {
-        return;
-    };
-    let model = DistillModel::load(&qv2).expect("load q_v2.npz");
-    assert_eq!(model.hidden_dims(), (128, 64));
-
+    // 2. Synthetic 128x64 (AVX2+FMA fast path) parity + microbenchmark across all 3 plans
     let rules_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server/gk/exam/rules");
     let lib = load_cards(&rules_dir).expect("load real rules");
+    let mut names = vec!["?".to_string()];
+    let mut lib_keys: Vec<String> = lib.keys().cloned().collect();
+    lib_keys.sort();
+    names.extend(lib_keys);
+    let emb_dim = 16usize;
+    let in_dim = N_DENSE + 3 * emb_dim;
+    let synth_128 = DistillWeightsJson {
+        emb: (0..names.len() * emb_dim)
+            .map(|i| ((i % 17) as f32 - 8.0) * 0.015)
+            .collect(),
+        names,
+        emb_dim,
+        w1: (0..in_dim * 128)
+            .map(|i| ((i % 19) as f32 - 9.0) * 0.01)
+            .collect(),
+        b1: (0..128).map(|i| ((i % 7) as f32 - 3.0) * 0.02).collect(),
+        w2: (0..128 * 64)
+            .map(|i| ((i % 13) as f32 - 6.0) * 0.015)
+            .collect(),
+        b2: (0..64).map(|i| ((i % 5) as f32 - 2.0) * 0.02).collect(),
+        w3: (0..64).map(|i| ((i % 11) as f32 - 5.0) * 0.03).collect(),
+        b3: 0.1,
+        mu: vec![0.0; N_DENSE],
+        sd: vec![1.0; N_DENSE],
+        ymu: 0.0,
+        ysd: 1.0,
+        qmode: true,
+    };
+    let model = DistillModel::from_json_bytes(&serde_json::to_vec(&synth_128).unwrap()).unwrap();
+    assert_eq!(model.hidden_dims(), (128, 64));
 
     let decks: [&[&str]; 3] = [
         // センス (extra play, draw, triggers, focus/good)
@@ -721,7 +739,7 @@ fn distill_incremental_base_matches_raw_single_across_battles() {
     assert!(checked >= 50, "expected >= 50 checked transitions, got {checked}");
     assert!(
         max_diff < 1e-5,
-        "q_v2 raw_from_base diverged from raw_single: max_abs_diff = {max_diff:.3e}"
+        "128x64 raw_from_base diverged from raw_single: max_abs_diff = {max_diff:.3e}"
     );
 
     // Quick microbenchmark (visible with `cargo test --release -- --nocapture`)
@@ -754,7 +772,7 @@ fn distill_incremental_base_matches_raw_single_across_battles() {
         let dt_inc = t1.elapsed();
         assert!((sink - sink2).abs() / (total_evals as f64) < 1e-5);
         eprintln!(
-            "[q_v2 microbench] checked={checked} max_abs_diff={max_diff:.3e} | raw_single={:.0} ns/eval | prepare+from_base={:.0} ns/eval ({:.2}x)",
+            "[128x64 microbench] checked={checked} max_abs_diff={max_diff:.3e} | raw_single={:.0} ns/eval | prepare+from_base={:.0} ns/eval ({:.2}x)",
             dt_single.as_nanos() as f64 / total_evals as f64,
             dt_inc.as_nanos() as f64 / total_evals as f64,
             dt_single.as_secs_f64() / dt_inc.as_secs_f64().max(1e-9),
@@ -1013,7 +1031,7 @@ fn beam_respects_budget_and_handles_straddling_reshuffle_u() {
 }
 
 /// Synthetic Q-model that strongly rewards higher raw score (`dense[0]`) and ignores remaining
-/// drinks — mimicking exam-trained `q_v2.npz` inside rollouts.
+/// drinks — mimicking an exam-trained score-only Q-model inside rollouts.
 fn make_score_greedy_distill_model() -> DistillModel {
     let mut w1 = vec![0.0f32; (N_DENSE + 6) * 4];
     // dense[0] is score/1000; route it positively into hidden unit 0.

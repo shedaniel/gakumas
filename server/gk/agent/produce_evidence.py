@@ -232,7 +232,7 @@ class Recorder:
                 loaded_path = Path(mod_file)
         except Exception:  # noqa: BLE001
             loaded_path = None
-        paths = {"release": root/"target/release/libgk_py.so", "policy": self.base.parent/"models/q_v2.npz",
+        paths = {"release": root/"target/release/libgk_py.so",
                  "master": self.base.parent/"master/produce_hajime_legend.json"}
         if loaded_path is not None:
             paths["loaded_gk_py"] = loaded_path

@@ -568,14 +568,12 @@ pub fn infer_logic_specialty_for_state(s: &State) -> LogicSpecialty {
     classify_logic_specialty_signals(imp_signal, mot_signal)
 }
 
-/// Return `true` when `s` is a Logic (`ロジック`) or Sense (`センス`) battle, where
-/// `weights_for(s)` (schedule- and finisher-aware heuristic playout for Logic; Wave 51B
-/// SPSA-tuned `PlanWeights::sense()` for Sense) matches or outperforms `q_v2.npz`
-/// (Wave 18D/37A on Logic `好印象`, Wave 41A 50-run CRN on Logic `やる気`, and Wave 51B
-/// 50-run CRN on Sense) while avoiding neural inference overhead.
-// POLICY[BATTLE-12] Bypass distilled policy for Logic and Sense decks in live battle search.
-pub fn should_use_heuristic_for_state(s: &State) -> bool {
-    matches!(plan_of(s), "ロジック" | "センス")
+/// Return `true` to use pure-heuristic rollouts (`weights_for(s)`) by default across all plans
+/// (Logic `ロジック`, Sense `センス`, and Anomaly `アノマリー`). Explicit
+/// `BattlePolicyMode::Distilled` overrides still honor a supplied `DistillModel`.
+// POLICY[BATTLE-12] Default all battle plans to pure-heuristic rollouts unless explicitly overridden.
+pub fn should_use_heuristic_for_state(_s: &State) -> bool {
+    true
 }
 
 /// Deck- and schedule-derived mechanic profile computed once per battle/search in `weights_for`.
@@ -9468,7 +9466,7 @@ mod intra_turn_unit_tests {
     }
 
     #[test]
-    fn should_use_heuristic_for_state_targets_logic_and_sense_decks() {
+    fn should_use_heuristic_for_state_defaults_to_heuristic_for_all_plans() {
         let cards = load_cards(&rules_dir()).expect("load cards");
         let mut rng = Rng::seed_from_u64(42);
 
@@ -9496,7 +9494,7 @@ mod intra_turn_unit_tests {
         );
         assert!(should_use_heuristic_for_state(&imp_state));
 
-        // Logic Motivation (やる気) deck -> true (Wave 42A)
+        // Logic Motivation (やる気) deck -> true
         let mot_state = mk(
             &[
                 "笑顔の基本",
@@ -9514,7 +9512,7 @@ mod intra_turn_unit_tests {
         );
         assert!(should_use_heuristic_for_state(&mot_state));
 
-        // Logic basic-only (Mixed) deck -> true (Wave 42A)
+        // Logic basic-only (Mixed) deck -> true
         let mixed_state = mk(&["笑顔の基本", "セリフの基本", "ファンサの基本"], &mut rng);
         assert_eq!(plan_of(&mixed_state), "ロジック");
         assert_eq!(
@@ -9551,7 +9549,7 @@ mod intra_turn_unit_tests {
         );
         assert!(should_use_heuristic_for_state(&starmine_state));
 
-        // Sense deck -> true (Wave 54A)
+        // Sense deck -> true
         let sense_state = mk(
             &[
                 "表情の基本",
@@ -9565,7 +9563,7 @@ mod intra_turn_unit_tests {
         assert_eq!(plan_of(&sense_state), "センス");
         assert!(should_use_heuristic_for_state(&sense_state));
 
-        // Anomaly deck -> false
+        // Anomaly deck -> true (Wave 72A: all plans default to pure heuristic)
         let anomaly_cards: Vec<Card> = cards
             .values()
             .filter(|c| c.plan == "アノマリー" && !c.unique)
@@ -9574,7 +9572,7 @@ mod intra_turn_unit_tests {
             .collect();
         let anomaly_state = new_state(&anomaly_cards, &[3.0; 6], 30, &mut rng, None, Some(&cards), true);
         assert_eq!(plan_of(&anomaly_state), "アノマリー");
-        assert!(!should_use_heuristic_for_state(&anomaly_state));
+        assert!(should_use_heuristic_for_state(&anomaly_state));
     }
 
     #[test]

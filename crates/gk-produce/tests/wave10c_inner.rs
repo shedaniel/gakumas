@@ -1,7 +1,7 @@
 //! Wave 10C integration tests:
 //! - 100% bit-exact `Effort::Lossless` / `InnerPolicy::Full` parity against pre-Wave-10C goldens
 //!   (W8/W13/W17 terminal scenarios, greedy battle hoisting, shop `price_drinks_with_options(..., false)`,
-//!   `drink_reserve` dedup, and full Sense/Logic/Anomaly campaigns, both with and without `q_v2.npz`)
+//!   `drink_reserve` dedup, and full Sense/Logic/Anomaly campaigns)
 //! - `InnerPolicy::Screen` and `InnerPolicy::FastInner` determinism, multi-worker determinism,
 //!   idol-/plan-agnostic execution across Sense/Logic/Anomaly, and work reduction vs `Full`
 //! - `Memo` isolation between `InnerPolicy::Full`, `Screen`, and `FastInner`
@@ -30,7 +30,7 @@ fn w13_shop_request(env: &ProduceSimEnv, workers: usize) -> Value {
 
 /// Bit-exact parity of `Effort::Lossless` / `InnerPolicy::Full` against pre-Wave-10C goldens
 /// captured on `1232b6c8` across W8, W13 (guaranteed drink trigger shop), W17 (consult/training),
-/// and W17 greedy (`exam_rollouts = 0`, `lesson_rollouts = 0`), with and without `q_v2.npz`.
+/// and W17 greedy (`exam_rollouts = 0`, `lesson_rollouts = 0`).
 #[test]
 fn lossless_terminal_w8_w13_w17_and_greedy_bit_exact() {
     let Some(env) = load_env() else {

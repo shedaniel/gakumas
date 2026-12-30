@@ -19,7 +19,7 @@ export type WorkerRequest =
       type: "init";
       wasmJsUrl: string;
       bundleUrl: string;
-      modelUrl: string;
+      modelUrl?: string;
     }
   | {
       id: number;

@@ -418,11 +418,9 @@ def _eff_workers(workers: int | None) -> int:
 
 
 def _prefer_heuristic(s: State, exam=None) -> bool:
-    if plan_of(s) not in ("ロジック", "センス"):
-        return False
     ex = exam if exam is not None else _rust.state_to_exam(s, seed=0)
     fn = getattr(ex, "should_use_heuristic", None)
-    return bool(fn()) if fn is not None else False
+    return bool(fn()) if fn is not None else True
 
 
 _BATTLE_POLICY_MODES = frozenset({"auto", "heuristic", "distilled"})

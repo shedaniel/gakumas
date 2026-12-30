@@ -6,20 +6,20 @@ battle search core across all three plans (アノマリー, センス, ロジッ
 好印象) and the full 1,045-card master vocabulary, then trains a compact MLP exported as
 an uncompressed `.npz` archive directly loadable by `gk_py.PyDistillModel.load`.
 
-Example (Round 1 from Rust heuristic race -> q_v2_r1.npz):
-    GK_DATA=/home/shedaniel/.t3/projects/gakumas/data \
+Example (Round 1 from Rust heuristic race -> q_v3_r1.npz):
+    GK_DATA=/media/gakumas/data \
     server/.venv/bin/python tools/exam/train_distill.py \
-        --out ~/.cache/gk-research/q_v2_r1.npz \
-        --save-data ~/.cache/gk-research/d_v2_r1.npz \
+        --out ~/.cache/gk-research/q_v3_r1.npz \
+        --save-data ~/.cache/gk-research/d_v3_r1.npz \
         --games 900 --max-rollouts 256 --jobs 6 --epochs 35
 
-Example (Round 2 expert iteration pooling R1 + R2 -> q_v2.npz):
-    GK_DATA=/home/shedaniel/.t3/projects/gakumas/data \
+Example (Round 2 expert iteration pooling R1 + R2 -> q_v3.npz):
+    GK_DATA=/media/gakumas/data \
     server/.venv/bin/python tools/exam/train_distill.py \
-        --out ~/.cache/gk-research/q_v2.npz \
-        --rollout ~/.cache/gk-research/q_v2_r1.npz \
-        --save-data ~/.cache/gk-research/d_v2_r2.npz \
-        --pool-data ~/.cache/gk-research/d_v2_r1.npz \
+        --out ~/.cache/gk-research/q_v3.npz \
+        --rollout ~/.cache/gk-research/q_v3_r1.npz \
+        --save-data ~/.cache/gk-research/d_v3_r2.npz \
+        --pool-data ~/.cache/gk-research/d_v3_r1.npz \
         --games 600 --max-rollouts 256 --jobs 6 --epochs 40
 """
 from __future__ import annotations

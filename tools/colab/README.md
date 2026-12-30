@@ -24,8 +24,7 @@ GK_DATA=/media/gakumas/data \
     --out /tmp/exam_q_v3_data.npz \
     --games 2000 \
     --worlds 16 \
-    --sample 0.25 \
-    --rollout /media/gakumas/data/models/q_v2.npz
+    --sample 0.25
 ```
 
 To convert an existing `tools/exam/distill.py --save-data` JSON dump instead:
@@ -83,7 +82,6 @@ First, generate full-horizon Produce trajectories with `produce_sim --dump`:
 
 ```bash
 ./target/release/produce_sim \
-  --model /media/gakumas/data/models/q_v2.npz \
   --runs 500 \
   --dump /tmp/produce_runs.jsonl
 ```

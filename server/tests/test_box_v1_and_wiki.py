@@ -202,17 +202,25 @@ def test_export_wasm_bundle_schema_and_fail_closed(tmp_path: Path) -> None:
     (master_dir / "supports.json").write_text('{"supports": []}', encoding="utf-8")
     (rules_dir / "cards.json").write_text("[]", encoding="utf-8")
     (rules_dir / "drinks.json").write_text("[]", encoding="utf-8")
-    (models_dir / "q_v2.npz").write_bytes(b"PK\x03\x04dummy-npz")
+    custom_model = models_dir / "custom.npz"
+    custom_model.write_bytes(b"PK\x03\x04dummy-npz")
 
+    # Default export emits bundle.json only (no automatic distilled model copy).
     summary = wasm_bundle.export_wasm_bundle(
         data_dir=data_dir, rules_dir=rules_dir, out_dir=out_dir
     )
     bundle_path = out_dir / "bundle.json"
-    model_path = out_dir / "q_v2.npz"
     assert bundle_path.is_file()
-    assert model_path.is_file()
     assert summary["bundle_bytes"] == bundle_path.stat().st_size
-    assert summary["model_bytes"] == len(b"PK\x03\x04dummy-npz")
+    assert summary["model_bytes"] == 0
+
+    # Explicit --model copies the specified model alongside bundle.json.
+    summary_with_model = wasm_bundle.export_wasm_bundle(
+        data_dir=data_dir, rules_dir=rules_dir, out_dir=out_dir, model_path=custom_model
+    )
+    model_path = out_dir / "custom.npz"
+    assert model_path.is_file()
+    assert summary_with_model["model_bytes"] == len(b"PK\x03\x04dummy-npz")
 
     emitted = json.loads(bundle_path.read_text(encoding="utf-8"))
     assert set(emitted.keys()) == {"legend", "rules_cards", "rules_drinks", "master_supports"}

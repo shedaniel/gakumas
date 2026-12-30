@@ -5,7 +5,7 @@ import { WeeklyForecasts, weeklyScale, weeklySeries } from "../src/lib/produceWe
 
 const point = {
   week: 14, mean: 12299.1875, p10: 11351.5, p90: 13293.5, n: 16,
-  source: "replay", as_of: 1797093900, phase: "post_midterm", model: "q_v2",
+  source: "replay", as_of: 1797093900, phase: "post_midterm", model: "heuristic",
 };
 
 test("a bad week cannot drop the live feed or turn unrelated telemetry into an evaluation", () => {

@@ -46,7 +46,7 @@ async function initEngine(
   id: number,
   wasmJsUrl: string,
   bundleUrl: string,
-  modelUrl: string
+  modelUrl?: string
 ): Promise<void> {
   currentStatus = { phase: "loading", message: "Loading gk-wasm WebAssembly engine..." };
   post({ id, type: "status", status: currentStatus });
@@ -86,7 +86,7 @@ async function initEngine(
     return;
   }
 
-  const modelBytes = await fetchBytesIfPresent(modelUrl);
+  const modelBytes = modelUrl ? await fetchBytesIfPresent(modelUrl) : undefined;
 
   try {
     engine = new mod.GkEngine(bundleJson, modelBytes);

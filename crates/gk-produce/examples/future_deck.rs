@@ -1,5 +1,4 @@
 //! Second Agitato formation proxy. The forecast never sees the realized world seed.
-use gk_exam::DistillModel;
 use gk_produce::{
     formation,
     sim::early_shop::{run, Policy},
@@ -12,7 +11,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| "data".into());
     let game = ProduceSimEnv::load(data.join("master"), "server/gk/exam/rules")?;
-    let model = DistillModel::load(data.join("models/q_v2.npz"))?;
     let mut cfg = formation::second(&game)?;
     let deck = cfg.opening_deck.as_ref().ok_or("missing opening deck")?;
     if deck.len() != 7 || deck.iter().any(|c| c == "眠気") || cfg.legacy_mechanics {
@@ -32,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let comparison = evaluate(
             &game,
             &cfg,
-            Some(&model),
+            None,
             &obs,
             Design {
                 repeats,
@@ -52,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for seed in first..first.checked_add(starts).ok_or("seed overflow")? {
         let mut runs = vec![];
         for &policy in policies {
-            let report = run(&game, &cfg, Some(&model), seed, policy, seed % 4 == 3)?;
+            let report = run(&game, &cfg, None, seed, policy, seed % 4 == 3)?;
             eprintln!(
                 "{seed} {policy:?} {} {:.2}s",
                 report.run.eval_score, report.seconds

@@ -475,14 +475,12 @@ def test_recommend_week_action_no_rest_right_before_exam():
     assert rec.kind == "consult"
 
 
-# ───────────────────────────── distilled policy integration ─────────────────────────────
+# ───────────────────────────── heuristic policy integration ─────────────────────────────
 
-def test_produce_pick_uses_q_v2_on_all_plans_and_respects_overrides(monkeypatch, tmp_path):
-    policy_path = _rust.default_policy_path()
-    if policy_path is None:
-        pytest.skip("q_v2.npz not present on this box")
+def test_produce_pick_defaults_to_heuristic_and_respects_overrides(monkeypatch, tmp_path):
+    monkeypatch.delenv("GK_DISTILL_POLICY", raising=False)
+    monkeypatch.delenv("GK_DISTILL_PLANS", raising=False)
 
-    # Even on ロジック, produce_pick uses q_v2 by default (0s greedy q_v2 wins all 3 plans & is faster)
     cfg = _logic_produce_cfg()
     db = rulelang.card_db()
     strong_logic = next(c for c in ("ハートの合図+", "可愛い仕草+", "元気な挨拶+", "手拍子+") if c in db)
@@ -494,21 +492,20 @@ def test_produce_pick_uses_q_v2_on_all_plans_and_respects_overrides(monkeypatch,
     t0 = time.perf_counter()
     r_default = produce_pick.rank_card_picks(cfg, cands, deals=32, seed0=5000)
     elapsed = time.perf_counter() - t0
-    r_explicit = produce_pick.rank_card_picks(cfg, cands, deals=32, seed0=5000, policy_path=policy_path)
-    assert r_default == r_explicit
-    assert elapsed < 0.5, f"q_v2 rank_card_picks on ロジック took {elapsed:.3f}s (expected < 0.5s)"
+    r_heur_arg = produce_pick.rank_card_picks(cfg, cands, deals=32, seed0=5000, policy_path="none")
+    assert r_default == r_heur_arg
+    assert elapsed < 0.5, f"heuristic rank_card_picks on ロジック took {elapsed:.3f}s (expected < 0.5s)"
 
-    # Explicit policy_path="none" matches GK_DISTILL_POLICY=none (heuristic fallback)
-    r_heur_arg = produce_pick.rank_card_picks(cfg, cands, deals=16, seed0=5000, policy_path="none")
+    # Explicit GK_DISTILL_POLICY=none matches default heuristic
     monkeypatch.setenv("GK_DISTILL_POLICY", "none")
-    r_heur_env = produce_pick.rank_card_picks(cfg, cands, deals=16, seed0=5000)
+    r_heur_env = produce_pick.rank_card_picks(cfg, cands, deals=32, seed0=5000)
     assert r_heur_arg == r_heur_env
 
-    # Graceful fallback when model file is missing
+    # Empty GK_DATA/HOME matches default heuristic
     monkeypatch.delenv("GK_DISTILL_POLICY", raising=False)
     monkeypatch.setenv("GK_DATA", str(tmp_path / "empty_data"))
     monkeypatch.setenv("HOME", str(tmp_path / "empty_home"))
-    r_missing = produce_pick.rank_card_picks(cfg, cands, deals=16, seed0=5000)
+    r_missing = produce_pick.rank_card_picks(cfg, cands, deals=32, seed0=5000)
     assert r_missing == r_heur_arg
 
 

@@ -1390,18 +1390,17 @@ pub fn infer_logic_specialty_for_stage(
     }
 }
 
-/// Return `true` when `plan` is Logic (`ロジック`, covering both `好印象` and `やる気` plus `Mixed`)
-/// or Sense (`センス`), where `gk_exam::weights_for` (schedule- and finisher-aware Logic heuristic /
-/// Wave 51B SPSA-tuned `PlanWeights::sense()`) outperforms `q_v2.npz` (Wave 18D + Wave 41A + Wave 51B
-/// 50-run CRN evidence) while leaving Anomaly on `q_v2.npz`.
+/// Return `true` to use pure-heuristic playouts (`gk_exam::weights_for`) by default across all
+/// plans (Logic `ロジック`, Sense `センス`, and Anomaly `アノマリー`). Explicit
+/// `BattlePolicyMode::Distilled` overrides still honor a supplied `DistillModel`.
 // POLICY[PICK-03] See docs/decision-policy.md.
 pub fn should_use_heuristic_for_deck(
-    plan: Option<&str>,
+    _plan: Option<&str>,
     _deck: &[String],
     _cards: &BTreeMap<String, Card>,
     _custom_cards: &BTreeMap<String, Card>,
 ) -> bool {
-    matches!(plan, Some("ロジック" | "センス"))
+    true
 }
 
 /// Count specialty-matched finisher cards (`%好印象` for Impression, `%元気`/`%やる気` for Motivation)
@@ -3280,7 +3279,7 @@ pub fn battle_utility_for_week(
 
 /// Median exam score per unit of Σ_turns multiplier (`score ≈ K · Σ_t mult(type_t)`) at the 初 Legend midterm.
 ///
-/// Fitted on `produce_sim --runs 50 --deals 8 --seed 42` on `293f5f9` (masterdata offer model; `q_v2.npz`,
+/// Fitted on `produce_sim --runs 50 --deals 8 --seed 42` on `293f5f9` (masterdata offer model,
 /// 128 exam rollouts, both stat rules): default preset 246–263, agitato-live 308–320; this is the pooled
 /// median. Weighting later turns more (the score ramps up) fits no better than every turn alike.
 // POLICY[WEEK-03] See docs/decision-policy.md.

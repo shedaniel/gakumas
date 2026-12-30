@@ -1,5 +1,4 @@
 //! Offline, no-spend formation comparison. Emits one JSON row per arm and stage.
-use gk_exam::DistillModel;
 use gk_produce::{
     formation::{inferred_memories, second},
     loadout::{resolve_support, InvSupport, Inventory},
@@ -39,7 +38,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| "data".into());
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let game = ProduceSimEnv::load(data.join("master"), root.join("server/gk/exam/rules"))?;
-    let model = DistillModel::load(data.join("models/q_v2.npz"))?;
     let mut cfg = second(&game)?;
     cfg.record_trace = true;
     cfg.deals = 2;
@@ -115,7 +113,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let report = run(
                 &game,
                 &cfg,
-                Some(&model),
+                None,
                 request.parse()?,
                 Policy::Current,
                 false,
@@ -150,7 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if jobs.is_empty() {
             return Err("no threshold crossings to verify".into());
         }
-        for (run, score) in run_jobs(&game, &cfg, Some(&model), &jobs, 2)?
+        for (run, score) in run_jobs(&game, &cfg, None, &jobs, 2)?
             .iter()
             .zip(expected)
         {
@@ -176,7 +174,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let support = Arc::new(s);
             let jobs: Vec<_> = seeds.clone().map(|seed| (support.clone(), seed)).collect();
-            let runs = run_jobs(&game, &cfg, Some(&model), &jobs, 2)?;
+            let runs = run_jobs(&game, &cfg, None, &jobs, 2)?;
             let total = runs.iter().map(|r| i64::from(r.eval_score)).sum::<i64>();
             if stage == "screen" && i != 0 && total > best.0 {
                 best = (total, i);

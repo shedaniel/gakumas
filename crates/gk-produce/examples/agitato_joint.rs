@@ -1,5 +1,4 @@
 //! One offline Dance early neighborhood trial. The Python driver freezes the design.
-use gk_exam::DistillModel;
 use gk_produce::{
     formation::{inferred_memories, second},
     loadout::{resolve_support, InvSupport, Inventory},
@@ -90,11 +89,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if request == "config" {
         println!("{}", serde_json::to_string(&cfg)?);
     } else {
-        let model = DistillModel::load(data.join("models/q_v2.npz"))?;
         let report = run(
             &game,
             &cfg,
-            Some(&model),
+            None,
             request.parse()?,
             Policy::Current,
             false,

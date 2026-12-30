@@ -508,10 +508,6 @@ def generate_wiki(args: argparse.Namespace) -> dict[str, Any]:
 
     produce_sim = find_produce_sim(args.produce_sim)
     model_path = args.model
-    if model_path is None:
-        default_model = data_dir / "models/q_v2.npz"
-        if default_model.is_file():
-            model_path = default_model
 
     legend = json.loads((master_dir / "produce_hajime_legend.json").read_text(encoding="utf-8"))
     supports_file = json.loads((master_dir / "supports.json").read_text(encoding="utf-8"))
@@ -717,7 +713,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--workers", type=int, default=0, help="Worker threads passed to produce_sim (0 = all CPUs)")
     p.add_argument("--max-supports", type=int, default=None, help="Cap evaluated SSR supports per plan")
     p.add_argument("--produce-sim", type=Path, default=None, help="Explicit path to compiled produce_sim binary")
-    p.add_argument("--model", type=Path, default=None, help="Optional path to q_v2.npz model")
+    p.add_argument("--model", type=Path, default=None, help="Optional path to a distilled .npz/.json model")
     return p.parse_args(argv)
 
 

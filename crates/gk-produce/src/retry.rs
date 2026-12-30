@@ -538,17 +538,16 @@ mod tests {
             seed0: 42,
             workers: 1,
         };
-        // Sense and Logic route to heuristic playouts (`None`), so they succeed without q_v2.npz.
+        // All plans (Sense, Logic, Anomaly) route to heuristic playouts (`None`) by default.
         let sense_res =
             evaluate_final_retry(&make_spec("sense_card", "センス"), &observed(), &cards, &drinks, None, opts, None);
         assert!(sense_res.is_ok(), "Sense final retry should use heuristic: {sense_res:?}");
         let logic_res =
             evaluate_final_retry(&make_spec("logic_card", "ロジック"), &observed(), &cards, &drinks, None, opts, None);
         assert!(logic_res.is_ok(), "Logic final retry should use heuristic: {logic_res:?}");
-        // Anomaly retains q_v2.npz and still fails closed when model is None.
         let anom_res =
             evaluate_final_retry(&make_spec("anom_card", "アノマリー"), &observed(), &cards, &drinks, None, opts, None);
-        assert!(anom_res.is_err(), "Anomaly final retry must still require a distilled model");
+        assert!(anom_res.is_ok(), "Anomaly final retry should use heuristic: {anom_res:?}");
 
         // Per-loadout battle_policy overrides default routing cleanly.
         let mut anom_heur = make_spec("anom_card", "アノマリー");

@@ -1,5 +1,4 @@
 //! One second-formation decision. Sample independently of the observed world.
-use gk_exam::DistillModel;
 use gk_produce::{formation, sim::activity, ProduceSimEnv};
 use std::{env, path::PathBuf, time::Instant};
 
@@ -8,7 +7,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(PathBuf::from)
         .unwrap_or_else(|| "data".into());
     let game = ProduceSimEnv::load(data.join("master"), "server/gk/exam/rules")?;
-    let model = DistillModel::load(data.join("models/q_v2.npz"))?;
     let mut args = env::args().skip(1);
     let week = args.next().ok_or("missing week")?.parse()?;
     let run_seed = args.next().ok_or("missing run seed")?.parse()?;
@@ -29,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let result = activity::audit(
         &game,
         &cfg,
-        Some(&model),
+        None,
         run_seed,
         week,
         sample_seed,

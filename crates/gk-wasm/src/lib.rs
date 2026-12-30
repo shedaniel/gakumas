@@ -592,12 +592,11 @@ mod tests {
         }
     }
 
-    fn load_real_bundle_and_model() -> Option<(String, Vec<u8>, PathBuf, PathBuf)> {
+    fn load_real_bundle() -> Option<(String, PathBuf, PathBuf)> {
         let data = gk_data_dir()?;
         let master = data.join("master");
         let rules = repo_root().join("server/gk/exam/rules");
-        let model_path = data.join("models/q_v2.npz");
-        if !rules.join("cards.json").is_file() || !model_path.is_file() {
+        if !rules.join("cards.json").is_file() {
             return None;
         }
         let read_opt = |p: PathBuf| fs::read_to_string(p).ok();
@@ -614,19 +613,17 @@ mod tests {
             "master_supports": read_opt(master.join("supports.json")),
             "master_memories": read_opt(master.join("memories.json")),
         });
-        let model_bytes = fs::read(&model_path).unwrap();
-        Some((bundle.to_string(), model_bytes, master, rules))
+        Some((bundle.to_string(), master, rules))
     }
 
     #[test]
     fn engine_loads_from_real_slices_and_matches_native_parity() {
-        let Some((bundle_json, model_bytes, master_dir, rules_dir)) = load_real_bundle_and_model()
-        else {
+        let Some((bundle_json, master_dir, rules_dir)) = load_real_bundle() else {
             eprintln!("skipping real-data parity test (GK_DATA or rules/ unavailable)");
             return;
         };
 
-        let engine = GkEngine::from_bundle_json(&bundle_json, Some(&model_bytes))
+        let engine = GkEngine::from_bundle_json(&bundle_json, None)
             .expect("GkEngine::from_bundle_json");
         assert_eq!(engine.version(), env!("CARGO_PKG_VERSION"));
 
@@ -714,7 +711,7 @@ mod tests {
         .unwrap();
         assert_eq!(wasm_week, native_week);
 
-        // 4. Exam turn search parity (bit-exact with native DistillModel::load + evaluate)
+        // 4. Exam turn search parity (bit-exact with native pure-heuristic evaluate)
         let exam_req = serde_json::json!({
             "stage": {
                 "idol": "花海咲季",
@@ -733,7 +730,7 @@ mod tests {
             },
             "seed": 42,
             "max_rollouts": 32,
-            "use_model": true,
+            "use_model": false,
             "use_endgame": false
         });
         let wasm_exam_json = engine
@@ -741,8 +738,6 @@ mod tests {
             .unwrap();
         let wasm_exam: ExamTurnResponse = serde_json::from_str(&wasm_exam_json).unwrap();
 
-        let native_model =
-            DistillModel::load(master_dir.parent().unwrap().join("models/q_v2.npz")).unwrap();
         let parsed_exam: ExamTurnRequest = serde_json::from_value(exam_req).unwrap();
         let norm =
             normalize_stage_spec(&parsed_exam.stage, Some(&native_env.master)).unwrap();
@@ -767,15 +762,18 @@ mod tests {
                 workers: 1,
                 ..Default::default()
             },
-            Some(&native_model),
+            None,
         );
-        let native_exam = summarize_search_result(&state, &native_res, false);
+        let native_exam: ExamTurnResponse = serde_json::from_str(
+            &serde_json::to_string(&summarize_search_result(&state, &native_res, false)).unwrap(),
+        )
+        .unwrap();
         assert_eq!(wasm_exam, native_exam);
     }
 
     #[test]
     fn reject_unknown_catalog_kind() {
-        let Some((bundle_json, _, _, _)) = load_real_bundle_and_model() else {
+        let Some((bundle_json, _, _)) = load_real_bundle() else {
             return;
         };
         let engine = GkEngine::from_bundle_json(&bundle_json, None).unwrap();
@@ -784,7 +782,7 @@ mod tests {
 
     #[test]
     fn validate_box_v1_and_search_guards() {
-        let Some((bundle_json, _, master_dir, _)) = load_real_bundle_and_model() else {
+        let Some((bundle_json, master_dir, _)) = load_real_bundle() else {
             return;
         };
         let engine = GkEngine::from_bundle_json(&bundle_json, None).unwrap();
@@ -853,7 +851,7 @@ mod tests {
     #[test]
     #[ignore = "runs full 18-week produce_sim; run with --profile dev-release -- --ignored"]
     fn search_loadout_box_v1_end_to_end() {
-        let Some((bundle_json, _, master_dir, _)) = load_real_bundle_and_model() else {
+        let Some((bundle_json, master_dir, _)) = load_real_bundle() else {
             return;
         };
         let inv_dir = master_dir.parent().unwrap().join("inventory");
@@ -916,13 +914,7 @@ mod tests {
             bundle_path.display()
         );
         let bundle_json = fs::read_to_string(&bundle_path).expect("read exported bundle.json");
-        let model_path = bundle_dir.join("q_v2.npz");
-        let model_bytes = if model_path.is_file() {
-            Some(fs::read(&model_path).expect("read exported q_v2.npz"))
-        } else {
-            None
-        };
-        let engine = GkEngine::from_bundle_json(&bundle_json, model_bytes.as_deref())
+        let engine = GkEngine::from_bundle_json(&bundle_json, None)
             .expect("GkEngine::from_bundle_json on exported bundle");
         assert_eq!(engine.version(), env!("CARGO_PKG_VERSION"));
         let res_json = engine

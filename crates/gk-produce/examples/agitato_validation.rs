@@ -1,5 +1,4 @@
 //! One independent second-formation start, or its exact configuration. See docs/setup.md.
-use gk_exam::DistillModel;
 use gk_produce::{
     formation,
     sim::{
@@ -50,11 +49,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{}", serde_json::to_string(&config)?);
         return Ok(());
     }
-    let model = DistillModel::load(data.join("models/q_v2.npz"))?;
     let report = run(
         &game,
         &config,
-        Some(&model),
+        None,
         request.parse()?,
         policy,
         false,
