@@ -6536,6 +6536,15 @@ def _disambiguate_similar_event_choices(
     return tagged_v, tagged_prior, tags
 
 
+def _event_choice_label_matches(prev_s: str, cur_s: str) -> bool:
+    """True when two event choice labels match directly, via JP OCR folding, or via icon-prefix convergence."""
+    return (
+        _clean(prev_s) == _clean(cur_s)
+        or ocr_norm.fold_jp_ocr(_clean(prev_s)) == ocr_norm.fold_jp_ocr(_clean(cur_s))
+        or _converge_choice_icon_prefix(prev_s, cur_s) is not None
+    )
+
+
 _SHORT_CHOICE_EXCLUDED_CHARS = frozenset(">»》<×✕+-/|()[]「」『』")
 
 
@@ -6619,11 +6628,7 @@ def _reconcile_short_primary_choice(
             continue
         prev_s = str(labels[idx])
         cur_s = choice.text
-        if (
-            _clean(prev_s) != _clean(cur_s)
-            and ocr_norm.fold_jp_ocr(_clean(prev_s)) != ocr_norm.fold_jp_ocr(_clean(cur_s))
-            and _converge_choice_icon_prefix(prev_s, cur_s) is None
-        ):
+        if not _event_choice_label_matches(prev_s, cur_s):
             return v, ev, None
 
     missing_label = _clean(str(labels[slot_idx]))
@@ -6651,6 +6656,202 @@ def _reconcile_short_primary_choice(
     return reconciled_v, reconciled_ev, combined
 
 
+_DIM_ACTIVITY_COST_RE = re.compile(r"^[Pp]?[-−]?(\d{1,3})[Pp]?$")
+_DIM_ACTIVITY_LABEL_PREFIX = "不足選択肢"
+
+
+def _reconcile_dim_activity_choices(
+    v: View,
+    ev: EventScreen,
+    st: ProduceState,
+    prior: Mapping[str, Any] | None = None,
+) -> tuple[View, EventScreen]:
+    """Recover dimmed unaffordable `-P` choice pills dropped by OCR on a scheduled `おでかけ` event.
+
+    Fail-closed: requires a scheduled `activity` week in masterdata, `1 <= len(ev.choices) < 3`,
+    wide left-aligned parsed choice pills, a fast-forward control, and either:
+    1. Exact masterdata-valid unaffordable (`cost > st.p_points`) right-aligned cost badges whose
+       vertical spacing matches the 3-choice stack, OR
+    2. On a selected preview frame (`ev.selected_choice is not None`) where the preview tooltip
+       occludes the dimmed cost badges above it, an immediately preceding `prior` review whose
+       disabled slots were reconciled by (1) and whose enabled slot(s) match `ev.choices`.
+    Synthesized pills are strictly `state="dim"` so they can never be tapped.
+    """
+    if (
+        not (1 <= len(ev.choices) < 3)
+        or ev.fast_forward_el is None
+        or st.p_points is None
+        or not (st.scenario == DEFAULT_SCENARIO and st.difficulty == DEFAULT_DIFFICULTY)
+        or not any(_clean(e.text) in ("おでかけ", "お出かけ") for e in v.elements)
+    ):
+        return v, ev
+    if not all(c.kind == "button" and c.box[0] < 0.18 and c.box[2] >= 0.50 for c in ev.choices):
+        return v, ev
+    master = produce_master.load_hajime_legend()
+    if not isinstance(master, Mapping):
+        return v, ev
+    week_row = next(
+        (w for w in master.get("schedule", []) if isinstance(w, Mapping) and w.get("week") == st.week),
+        None,
+    )
+    if not week_row or "activity" not in (week_row.get("steps") or ()):
+        return v, ev
+    valid_costs = {
+        int(row["p_point_cost"])
+        for row in (master.get("events") or {}).get("suggestions", [])
+        if isinstance(row, Mapping)
+        and row.get("kind") == "activity"
+        and isinstance(row.get("p_point_cost"), int)
+        and row["p_point_cost"] > 0
+    }
+    if not valid_costs:
+        return v, ev
+
+    ref = ev.choices[0]
+    pill_x, _, pill_w, pill_h = ref.box
+    rx_min = pill_x + pill_w * 0.65
+    rx_max = pill_x + pill_w + 0.04
+    excluded_ids = {id(c) for c in ev.choices} | {
+        id(el) for el in (ev.skip_el, ev.fast_forward_el, ev.advance_el) if el is not None
+    }
+    p_markers = [
+        el for el in v.elements
+        if el.kind == "text"
+        and _clean(el.text) in ("P", "p")
+        and rx_min <= el.centre[0] <= rx_max
+        and 0.46 <= el.centre[1] <= 0.78
+    ]
+    raw_badges: list[tuple[El, int]] = []
+    for el in v.elements:
+        if id(el) in excluded_ids or el.kind not in ("button", "text"):
+            continue
+        cx, cy = el.centre
+        if not (rx_min <= cx <= rx_max and 0.46 <= cy <= 0.78):
+            continue
+        if any(c.box[1] - 0.030 <= cy <= c.box[1] + c.box[3] for c in ev.choices):
+            continue
+        ct = _clean(el.text)
+        m = _DIM_ACTIVITY_COST_RE.fullmatch(ct)
+        if not m:
+            continue
+        cost = int(m.group(1))
+        if cost not in valid_costs or cost <= st.p_points:
+            continue
+        if el.kind == "button":
+            if el.state != "dim":
+                continue
+        else:
+            has_sign = "-" in ct or "−" in ct
+            has_p_pair = any(
+                abs(p.centre[1] - cy) <= 0.02 and 0.0 < cx - p.centre[0] <= 0.12
+                for p in p_markers
+            )
+            if not (has_sign or has_p_pair):
+                continue
+        raw_badges.append((el, cost))
+
+    raw_badges.sort(key=lambda item: item[0].centre[1])
+    badge_rows: list[tuple[El, int]] = []
+    for el, cost in raw_badges:
+        if badge_rows and abs(el.centre[1] - badge_rows[-1][0].centre[1]) <= 0.035:
+            if badge_rows[-1][0].kind != "button" and el.kind == "button":
+                badge_rows[-1] = (el, cost)
+        else:
+            badge_rows.append((el, cost))
+
+    synth_els: list[El] = []
+    if len(ev.choices) + len(badge_rows) == 3:
+        combined_slots: list[tuple[float, El | None, int | None]] = [
+            (c.centre[1], c, None) for c in ev.choices
+        ] + [
+            (b.centre[1] + pill_h * 0.5, None, cost) for b, cost in badge_rows
+        ]
+        combined_slots.sort(key=lambda row: row[0])
+        if all(
+            0.060 <= combined_slots[i + 1][0] - combined_slots[i][0] <= 0.110
+            for i in range(len(combined_slots) - 1)
+        ):
+            for slot_idx, (cy, real_el, cost) in enumerate(combined_slots):
+                if real_el is not None:
+                    continue
+                pill_y = cy - pill_h * 0.5
+                synth_els.append(
+                    El(
+                        kind="button",
+                        text=f"{_DIM_ACTIVITY_LABEL_PREFIX}{slot_idx + 1}(-{cost}P)",
+                        box=(pill_x, pill_y, pill_w, pill_h),
+                        score=1.0,
+                        state="dim",
+                    )
+                )
+
+    if not synth_els and ev.selected_choice is not None and isinstance(prior, Mapping):
+        prior_labels = prior.get("labels")
+        prior_enabled = prior.get("enabled")
+        prior_expected = prior.get("expected")
+        if (
+            prior.get("week") == st.week
+            and isinstance(prior_labels, list)
+            and isinstance(prior_enabled, list)
+            and len(prior_labels) == 3
+            and len(prior_enabled) == 3
+            and isinstance(prior_expected, int)
+            and 0 <= prior_expected < 3
+            and prior_enabled[prior_expected]
+        ):
+            enabled_slots = [i for i, en in enumerate(prior_enabled) if en]
+            disabled_slots = [i for i, en in enumerate(prior_enabled) if not en]
+            if (
+                len(enabled_slots) == len(ev.choices)
+                and disabled_slots
+                and all(str(prior_labels[i]).startswith(_DIM_ACTIVITY_LABEL_PREFIX) for i in disabled_slots)
+            ):
+                matched = True
+                for slot_idx, choice in zip(enabled_slots, ev.choices):
+                    prev_s = str(prior_labels[slot_idx])
+                    cur_s = choice.text
+                    if not _event_choice_label_matches(prev_s, cur_s):
+                        matched = False
+                        break
+                sel_pos = ev.choices.index(ev.selected_choice) if ev.selected_choice in ev.choices else -1
+                if matched and sel_pos >= 0 and enabled_slots[sel_pos] == prior_expected:
+                    anchor_slot = enabled_slots[0]
+                    anchor_y = ev.choices[0].box[1]
+                    pitch = (
+                        (ev.choices[-1].box[1] - ev.choices[0].box[1]) / (enabled_slots[-1] - enabled_slots[0])
+                        if len(ev.choices) >= 2 and enabled_slots[-1] != enabled_slots[0]
+                        else 0.080
+                    )
+                    for slot_idx in disabled_slots:
+                        pill_y = anchor_y + (slot_idx - anchor_slot) * pitch
+                        if 0.44 <= pill_y + pill_h * 0.5 <= 0.78:
+                            synth_els.append(
+                                El(
+                                    kind="button",
+                                    text=str(prior_labels[slot_idx]),
+                                    box=(pill_x, pill_y, pill_w, pill_h),
+                                    score=1.0,
+                                    state="dim",
+                                )
+                            )
+                    if len(synth_els) != len(disabled_slots):
+                        synth_els.clear()
+
+    if not synth_els:
+        return v, ev
+
+    reconciled_v = View([*v.elements, *synth_els], v.ts)
+    reconciled_ev = parse_event_screen(reconciled_v)
+    if (
+        len(reconciled_ev.choices) != 3
+        or reconciled_ev.selected_choice != ev.selected_choice
+        or any(c not in reconciled_ev.choices for c in ev.choices)
+        or any(c.state != "dim" for c in reconciled_ev.choices if c not in ev.choices)
+    ):
+        return v, ev
+    return reconciled_v, reconciled_ev
+
+
 def _review_event(
     v: View,
     ev: EventScreen,
@@ -6662,6 +6863,7 @@ def _review_event(
     """Only the immediately preceding event step can supply preview evidence."""
     previous = st.history[-1] if st.history else (st.prior_history[-1] if st.prior_history else {})
     prior = (previous.get("recommendation") or {}).get("review") if previous.get("screen") == "event_choice" else None
+    v, ev = _reconcile_dim_activity_choices(v, ev, st, prior)
     v, ev, orig_choices = _reconcile_short_primary_choice(v, ev, prior)
     if orig_choices is not None:
         result["parsed"] = ev.to_dict()

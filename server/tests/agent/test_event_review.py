@@ -822,3 +822,148 @@ def test_w1_class_preview_scores_and_advances_when_known_plan_blank(monkeypatch)
     assert row0["score"] is not None
     assert report["planned_tap"] is not None
     assert "ストレス解消に付き合う" in report["planned_tap"]["label"]
+
+
+def _wave72v_outing_view(
+    *,
+    p_points_text: str = "0",
+    badge0_text: str = "80",
+    badge0_state: str = "dim",
+    badge0_y: float = 0.500,
+    badge1_text: str = "-80",
+    include_badge1: bool = True,
+    choice_state: str = "secondary",
+    tooltip: str | None = None,
+    occlude_badges: bool = False,
+) -> View:
+    els = [
+        El("button", (0.0444, 0.0292, 0.2222, 0.0917), "おでかけ", "secondary"),
+        El("button", (0.7333, 0.0292, 0.2222, 0.0917), "審查基準 950", "secondary"),
+        El("button", (0.3926, 0.0823, 0.213, 0.0365), p_points_text, "dim"),
+        El("button", (0.687, 0.6583, 0.2389, 0.0333), "トラプル追加", "dim"),
+        El("button", (0.0741, 0.675, 0.8519, 0.0583), "ハチミツ色", choice_state),
+        El("button", (0.7889, 0.9187, 0.1741, 0.0375), "早送り", "primary"),
+        El("text", (0.4444, 0.05, 0.1481, 0.0271), "11/27"),
+        El("text", (0.1056, 0.7896, 0.4463, 0.0302), "どんな色が好きだと思う？"),
+    ]
+    if not occlude_badges:
+        els.append(El("button", (0.7907, badge0_y, 0.137, 0.0344), badge0_text, badge0_state))
+        if include_badge1:
+            els.append(El("text", (0.1241, 0.6062, 0.063, 0.0365), "青"))
+            els.append(El("text", (0.8111, 0.5865, 0.0278, 0.0146), "P"))
+            els.append(El("text", (0.8481, 0.5813, 0.0759, 0.0271), badge1_text))
+    if tooltip is not None:
+        els.append(El("button", (0.26, 0.56, 0.66, 0.09), tooltip, "secondary"))
+    return View(els, ts=1.0)
+
+
+def test_wave72v_outing_dim_unaffordable_choices_reconciled_and_confirmed(monkeypatch):
+    """W11 おでかけ with p_points=0 reconciles 2 dimmed -80P slots and confirms the free choice even when tooltips occlude badges."""
+    data = CONFIG.data
+    if not (data / "master/produce_hajime_legend.json").exists():
+        pytest.skip("requires produce-006 extract")
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    st = produce.ProduceState(
+        run_id="wave72v-outing",
+        week=11,
+        idol="篠澤広【光景】",
+        plan="ロジック",
+        stamina=11,
+        max_stamina=27,
+        p_points=0,
+        stats={"vo": 671, "da": 843, "vi": 722},
+    )
+    r1 = produce.scout_scene(_wave72v_outing_view(), st)
+    assert r1["screen"] == "event_choice"
+    rec1 = r1["recommendation"]
+    assert rec1["action"] == "preview_choice"
+    assert rec1["choice_index"] == 2
+    assert rec1["review"]["enabled"] == [False, False, True]
+    assert r1["planned_tap"] is not None
+    assert r1["planned_tap"]["label"] == "ハチミツ色"
+
+    # Frame 2: selected choice shows tooltip that occludes both dimmed -80P badges above it.
+    st.history.append(r1)
+    tooltip = (
+        "最大体力の60%分回復"
+        "Pドリンク（SR以上）を選択して獲得"
+        "トラブルカード以外のスキルカードを選択して異なるやる気関係のスキルカードにチェンジ"
+    )
+    r2 = produce.scout_scene(
+        _wave72v_outing_view(choice_state="primary", tooltip=tooltip, occlude_badges=True),
+        st,
+    )
+    rec2 = r2["recommendation"]
+    assert rec2["action"] == "confirm_choice"
+    assert rec2["choice_index"] == 2
+    assert r2["planned_tap"] is not None
+    assert r2["planned_tap"]["label"] == "ハチミツ色"
+
+
+@pytest.mark.parametrize(
+    "name,week,p_points,view_kwargs",
+    [
+        ("affordable_p_points", 11, 100, {"p_points_text": "100"}),
+        ("non_activity_week", 1, 0, {}),
+        ("non_masterdata_cost", 11, 0, {"badge0_text": "50", "badge1_text": "-50"}),
+        ("only_one_badge_total_two", 11, 0, {"include_badge1": False}),
+        ("bad_vertical_spacing", 11, 0, {"badge0_y": 0.450}),
+        ("non_dim_cost_button", 11, 0, {"badge0_state": "secondary"}),
+    ],
+)
+def test_wave72v_outing_dim_choices_fail_closed_negatives(monkeypatch, name, week, p_points, view_kwargs):
+    """Fail-closed negatives must never synthesize dimmed choices or tap on mismatched outing menus."""
+    data = CONFIG.data
+    if not (data / "master/produce_hajime_legend.json").exists():
+        pytest.skip("requires produce-006 extract")
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    st = produce.ProduceState(
+        run_id=f"wave72v-neg-{name}",
+        week=week,
+        idol="篠澤広【光景】",
+        plan="ロジック",
+        stamina=11,
+        max_stamina=27,
+        p_points=p_points,
+        stats={"vo": 671, "da": 843, "vi": 722},
+    )
+    report = produce.scout_scene(_wave72v_outing_view(**view_kwargs), st)
+    assert report["screen"] == "event_choice"
+    assert report["recommendation"]["action"] == "wait_event_effects"
+    assert report["recommendation"]["reason"] == "Event does not match the scheduled activity"
+    assert report["planned_tap"] is None
+
+
+def test_wave72v_saved_frame_paused21_replay(monkeypatch, tmp_path):
+    """Replay live paused21 W11 おでかけ scene + restored Hiro campaign state (tmp_path-isolated)."""
+    import shutil
+    from pathlib import Path
+    from gk.agent import campaign_state
+
+    scene_path = Path("/tmp/speedrun_paused21_scene.json")
+    run_id = "20261230-171805-初-legend-篠澤広_光景_"
+    data = CONFIG.data
+    src_runs = data / "produce/runs"
+    if not scene_path.is_file() or not (src_runs / f"{run_id}.json").is_file():
+        pytest.skip("requires live paused21 evidence and campaign snapshot")
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    iso_runs = tmp_path / "produce/runs"
+    iso_runs.mkdir(parents=True)
+    for path in sorted(src_runs.glob("*.json")):
+        if path.stem <= run_id and "篠澤広_光景_" in path.stem:
+            shutil.copy2(path, iso_runs / path.name)
+
+    st = produce.ProduceState("wave72v-replay", idol="篠澤広【光景】", dry_run=False)
+    campaign_state.restore(tmp_path, st, expected_id=run_id)
+    raw = json.loads(scene_path.read_text())
+    v = View.parse(raw["payload"])
+    r1 = produce.scout_scene(v, st)
+    assert r1["screen"] == "event_choice"
+    assert r1["recommendation"]["action"] == "preview_choice"
+    assert r1["recommendation"]["choice_index"] == 2
+    assert r1["recommendation"]["review"]["enabled"] == [False, False, True]
+    assert r1["planned_tap"] is not None
+    assert r1["planned_tap"]["label"] == "ハチミツ色"
