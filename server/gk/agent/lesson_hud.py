@@ -36,8 +36,10 @@ def lesson_boxes(frame: np.ndarray) -> dict[str, tuple[int, ...]]:
     def box(left, top, w, h, *ocr):
         return (round(x + left*d), round(y + top*d), round(w*d), round(h*d), *ocr)
 
-    genki_x = round(x + 2.24*d)
-    genki_w = min(width - genki_x, round(.40*d))
+    # The cyan genki shield sits at the right end of the stamina bar, which shifts left when max
+    # stamina is low (e.g. 31); start at 2.08*d so multi-digit values (e.g. 89) are never clipped.
+    genki_x = round(x + 2.08*d)
+    genki_w = min(width - genki_x, round(.56*d))
     if genki_w < round(.20*d):
         return {}
     regions = {

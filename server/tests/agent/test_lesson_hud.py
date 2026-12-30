@@ -937,3 +937,93 @@ def test_lesson_hud_fail_closed_on_selected_lifted_or_partial_four_card_hand(mon
     monkeypatch.setattr(road, "card_bands", lambda *a: [])
     hud_overlap = asyncio.run(road.read_hud(r, deck))
     assert hud_overlap["exact_slots"] is False
+
+
+def test_wave73j_lesson_boxes_genki_box_covers_short_stamina_bar_shield():
+    """Wave 73J: lesson `genki` ROI must include shifted-left 2-digit shields on short stamina bars
+    while failing closed when the dial is missing or clipped off the right edge."""
+    frame = np.zeros((960, 540, 3), np.uint8)
+    cv2.circle(frame, (270, 95), 66, (255, 255, 255), -1)
+    cv2.ellipse(frame, (270, 95), (60, 60), 0, -80, 260, (40, 40, 40), 2)
+    cv2.ellipse(frame, (416, 141), (11, 9), 0, 0, 360, (0, 255, 40), -1)
+    boxes = lesson_boxes(frame)
+    assert boxes and "genki" in boxes
+    gx, gy, gw, gh, scale, mode = boxes["genki"]
+    assert (scale, mode) == (3, 2)
+    # A max_stamina=31 bar shifts the cyan shield left to ~476..512 on a 540px frame;
+    # the crop must start at or left of 476 and cover past 512 without overflowing width.
+    assert gx <= 476 and gx + gw >= 512 and gx + gw <= frame.shape[1]
+    assert gy > 0 and gh >= 20
+
+    # Translation preserves relative genki offset.
+    moved = lesson_boxes(np.roll(frame, (16, -7), axis=(0, 1)))
+    assert moved["genki"][:2] == (gx - 7, gy + 16)
+
+    # Negative fail-closed: shifting the dial too far right makes genki_w < 0.20*d -> {}.
+    far_right = np.roll(frame, 80, axis=1)
+    assert lesson_boxes(far_right) == {}
+
+
+def test_wave73j_lesson_genki_fail_closed_guards():
+    """Wave 73J negative fail-closed guards: missing or flickering `genki` must still fail closed
+    in `same_battle_decision`, `unchanged_unselected_hand`, and `settled_preview_decision`."""
+    frame = np.zeros((960, 540, 3), np.uint8)
+    base = {
+        "turns_left": 4, "hp": 27, "genki": 89, "score": 112,
+        "type": None, "mult": None, "select": False, "skip": True,
+        "hand_partial": False, "lesson_dial": True, "exact_slots": True,
+        "hand": [("アイコンタクトの基本+", 108.0), ("眠気", 270.0), ("ありがとうの言葉+", 432.0)],
+        "frame": frame,
+    }
+    genki_none = {**base, "genki": None}
+    genki_clipped = {**base, "genki": 9}
+
+    assert road.same_battle_decision(base, base) is True
+    assert road.same_battle_decision(base, genki_none) is False
+    assert road.same_battle_decision(base, genki_clipped) is False
+    assert road.unchanged_unselected_hand(base, base, "アイコンタクトの基本+") == pytest.approx(108.0)
+    assert road.unchanged_unselected_hand(genki_none, base, "アイコンタクトの基本+") is None
+    assert road.unchanged_unselected_hand(base, genki_clipped, "アイコンタクトの基本+") is None
+    assert road.settled_preview_decision(base, base, base, "アイコンタクトの基本+") == "refuse"
+    assert road.settled_preview_decision(genki_none, base, base, "アイコンタクトの基本+") is None
+    assert road.settled_preview_decision(base, genki_clipped, genki_clipped, "アイコンタクトの基本+") is None
+
+
+def test_wave73j_saved_short_stamina_lesson_lift_replay(tmp_path):
+    """Wave 73J `tmp_path`-isolated saved-frame replay: W14 Viレッスン Turn 5 (`max_stamina=31`,
+    `genki=89`) reads `genki=89` cleanly and passes stability + swallowed-tap retry checks."""
+    traces_dir = CONFIG.data / "road" / "traces"
+    src_jpg = traces_dir / "十王星南【赤裸々】-produce-lesson-1798663003.lift-1798663104447786358.jpg"
+    src_state = traces_dir / "十王星南【赤裸々】-produce-lesson-1798663003.state.json"
+    if not (src_jpg.exists() and src_state.exists()):
+        pytest.skip("saved Wave 73J lesson trace frame unavailable")
+
+    iso_jpg = tmp_path / src_jpg.name
+    iso_state = tmp_path / src_state.name
+    iso_jpg.write_bytes(src_jpg.read_bytes())
+    iso_state.write_bytes(src_state.read_bytes())
+
+    from gk.agent.reader import Reader
+
+    state = json.loads(iso_state.read_text())
+    names = state["state"]["card_names"]
+    spec = {
+        "clear_score": state["state"]["clear_score"],
+        "perfect_score": state["state"]["perfect_score"],
+    }
+    frame = cv2.imread(str(iso_jpg))
+    assert frame is not None
+    r = SimpleNamespace(service=SimpleNamespace(reader=Reader()), road_lesson=spec)
+    hud = asyncio.run(road._read_lesson_hud(r, frame, names, spec))
+
+    assert hud["turns_left"] == 4
+    assert hud["hp"] == 27
+    assert hud["genki"] == 89
+    assert hud["score"] == 112
+    assert hud["exact_slots"] is True
+    assert hud["select"] is False and hud["skip"] is True
+    assert [n for n, _ in hud["hand"]] == ["アイコンタクトの基本+", "眠気", "ありがとうの言葉+"]
+    assert road.same_battle_decision(hud, hud) is True
+    assert road.corroborated_hud(hud, hud) is True
+    retry_x = road.unchanged_unselected_hand(hud, hud, "アイコンタクトの基本+")
+    assert retry_x is not None and abs(retry_x - 108.0) < 3.0
