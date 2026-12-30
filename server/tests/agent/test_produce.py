@@ -28724,3 +28724,197 @@ def test_wave73g_paused32_saved_frame_replay(tmp_path, monkeypatch):
     assert abs(tap["point"][1] - 0.8854) < 0.01
     btn = next(e for e in v.all("button") if e.text == "次へ")
     assert guard.check_tap(v, btn, tap["reason"])["decision"] == "allow"
+
+
+def _wave73l_clipped_overflow_fixture(*, confirm_state: str = "primary", remaining_text: str = "あと0個選択"):
+    """Synthetic `Pドリンク所持上限` modal + BGR frame with Row 3 scroll-clipped below viewport."""
+    import numpy as np
+
+    els = [
+        _el("button", "Pドリンク所持上限", 0.037, 0.0625, 0.7667, 0.049, state="dim"),
+        _el("button", "パラメータ上昇量増加", 0.2685, 0.6312, 0.3611, 0.0229, state="primary"),
+        _el("button", "残す", 0.3259, 0.8771, 0.3519, 0.0583, state=confirm_state),
+        _el("text", "Pドリンク所持数が上限に達しています。", 0.0704, 0.1406, 0.6019, 0.0208),
+        _el("text", "保持しておくドリンクを選んでください。", 0.0704, 0.1656, 0.6167, 0.025),
+        _el("text", "受け取ったドリンク", 0.0815, 0.2333, 0.3907, 0.0271),
+        _el("text", "手札をすべて入れ替える", 0.2241, 0.3021, 0.3741, 0.024),
+        _el("text", "体力回復2", 0.2889, 0.3302, 0.1648, 0.025),
+        _el("text", "手持ちのドリンク", 0.0815, 0.401, 0.3463, 0.0281),
+        _el("text", "次に使用するAアクティブスキル", 0.2259, 0.4615, 0.5407, 0.024),
+        _el("text", "カードの効果をもう1回発動（1回・", 0.2241, 0.4896, 0.5389, 0.0229),
+        _el("text", "1ターン)", 0.2241, 0.5167, 0.1444, 0.025),
+        _el("text", "固定体力消費2", 0.2889, 0.5448, 0.2315, 0.024),
+        _el("text", "消費体力増加1ターン", 0.2926, 0.574, 0.3222, 0.024),
+        _el("text", "10% (5ターン)", 0.2241, 0.6583, 0.2519, 0.024),
+        _el("text", "スキルカードを2枚引く", 0.2259, 0.6865, 0.3574, 0.024),
+        _el("text", "固定体力消費2", 0.2889, 0.7146, 0.2315, 0.024),
+        _el("text", "以降の5ターンの間、ターン開始後、ス", 0.2259, 0.7427, 0.5926, 0.024),
+        _el("text", "キルカードを引く", 0.2241, 0.7688, 0.2741, 0.0271),
+        _el("text", remaining_text, 0.4074, 0.9333, 0.1907, 0.024),
+        produce.El("tile", (0.0833, 0.2958, 0.1185, 0.0667), "ミックススムージー", tile_class="drink"),
+        produce.El("tile", (0.0833, 0.4969, 0.1167, 0.0667), "特製ハツボシエキス", tile_class="drink"),
+        produce.El("tile", (0.0833, 0.6802, 0.1185, 0.0667), "センブリソーダ", tile_class="drink"),
+        # Background HUD drink tile below modal footer (must not be mistaken for Row 3).
+        produce.El("tile", (0.0556, 0.9083, 0.0889, 0.0531), "特製ハツボシエキス", tile_class="drink"),
+    ]
+    v = _view(*els, ts=500.0)
+    # 960x540 BGR frame: neutral cream background with orange checkboxes on Row 1 and Row 2 only.
+    frame = np.full((960, 540, 3), (235, 245, 250), dtype=np.uint8)
+    cb_x = int(round(0.8718 * 540))
+    for cy_norm in (0.5302, 0.7136):
+        cy = int(round(cy_norm * 960))
+        frame[cy - 12:cy + 12, cb_x - 12:cb_x + 12] = (30, 120, 245)  # BGR orange
+    return v, frame
+
+
+def test_wave73l_scroll_clipped_trailing_overflow_row_confirms_and_toggles(monkeypatch):
+    """Wave 73L: a single scroll-clipped textless trailing held row reconciles against tracked
+    `st.drinks`, confirms `残す` when held drinks win, and prefers toggling a visible duplicate row
+    over the clipped row when swapping in the received drink."""
+    from types import SimpleNamespace
+
+    v, frame = _wave73l_clipped_overflow_fixture()
+    guard = ProduceGuard()
+
+    # 1. Keeping existing 3 held drinks (with duplicate `特製ハツボシエキス`) confirms `残す`.
+    st = produce.ProduceState(run_id="w73l-confirm", scenario="初", difficulty="legend", week=12)
+    st.drinks = ["特製ハツボシエキス", "センブリソーダ", "特製ハツボシエキス"]
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_drink_picks",
+        lambda *a, **kw: [SimpleNamespace(resulting_drinks=("特製ハツボシエキス", "センブリソーダ", "特製ハツボシエキス"))],
+    )
+    rep = produce.scout_scene(v, st, deals=8, guard=guard, training_frame=frame)
+    assert rep["screen"] == "drink_pick"
+    assert rep["recommendation"]["action"] == "confirm_overflow"
+    assert rep["recommendation"]["resulting_drinks"] == ["特製ハツボシエキス", "センブリソーダ", "特製ハツボシエキス"]
+    assert rep["planned_tap"]["label"] == "残す"
+    assert guard.check_tap(v, rep["planned_tap"], rep["screen"])["decision"] == "allow"
+
+    # 2. Swapping in `ミックススムージー` by dropping one copy of duplicate `特製ハツボシエキス`
+    #    must deselect visible Row 1 (index=1), NOT clipped Row 3 (index=3), and pass `_anchored_tap`.
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_drink_picks",
+        lambda *a, **kw: [SimpleNamespace(resulting_drinks=("ミックススムージー", "センブリソーダ", "特製ハツボシエキス"))],
+    )
+    rep_swap = produce.scout_scene(v, st, deals=8, guard=guard, training_frame=frame)
+    assert rep_swap["recommendation"]["action"] == "select_overflow_drink"
+    assert rep_swap["recommendation"]["row_index"] == 1
+    assert rep_swap["recommendation"]["deselect"] is True
+    assert rep_swap["planned_tap"] is not None
+    assert rep_swap["planned_tap"]["overflow_row"] == 1
+    assert produce._anchored_tap(v, rep_swap["planned_tap"]) is True
+
+
+def test_wave73l_scroll_clipped_overflow_fail_closed_negatives(monkeypatch):
+    """Wave 73L: strict fail-closed guards when the clipped row itself must be tapped, when
+    tracked drinks disagree, when `残す`/`あと0個選択` signals are absent, when multiple rows are
+    textless, or when no frame is supplied."""
+    from types import SimpleNamespace
+
+    v, frame = _wave73l_clipped_overflow_fixture()
+    guard = ProduceGuard()
+
+    # 1. If the clipped row holds a unique drink (`初星水`) that ranking wants to deselect,
+    #    must fail closed and NEVER tap Row 3's synthetic placeholder coordinate.
+    st_unique = produce.ProduceState(run_id="w73l-unique", scenario="初", difficulty="legend", week=12)
+    st_unique.drinks = ["特製ハツボシエキス", "センブリソーダ", "初星水"]
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_drink_picks",
+        lambda *a, **kw: [SimpleNamespace(resulting_drinks=("ミックススムージー", "特製ハツボシエキス", "センブリソーダ"))],
+    )
+    rep_unique = produce.scout_scene(v, st_unique, deals=8, guard=guard, training_frame=frame)
+    assert rep_unique["recommendation"]["action"] == "wait_drink"
+    assert rep_unique["planned_tap"] is None
+    assert produce._anchored_tap(v, {"label": "初星水", "point": [0.8718, 0.785], "overflow_row": 3}) is False
+
+    # 2. Mismatched tracked `st.drinks` cannot resolve Row 3 -> incomplete overflow identities.
+    st_bad = produce.ProduceState(run_id="w73l-bad", scenario="初", difficulty="legend", week=12)
+    st_bad.drinks = ["初星水", "初星水", "初星水"]
+    rep_bad = produce.scout_scene(v, st_bad, deals=8, guard=guard, training_frame=frame)
+    assert rep_bad["recommendation"] == {"action": "wait_drink", "reason": "incomplete overflow identities"}
+    assert rep_bad["planned_tap"] is None
+
+    # 3. Dimmed `残す` or `あと1個選択` must NOT deduce Row 3 is checked -> unverified selection.
+    st_ok = produce.ProduceState(run_id="w73l-ok", scenario="初", difficulty="legend", week=12)
+    st_ok.drinks = ["特製ハツボシエキス", "センブリソーダ", "特製ハツボシエキス"]
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_drink_picks",
+        lambda *a, **kw: [SimpleNamespace(resulting_drinks=("特製ハツボシエキス", "センブリソーダ", "特製ハツボシエキス"))],
+    )
+    v_dim, _ = _wave73l_clipped_overflow_fixture(confirm_state="dim", remaining_text="あと0個選択")
+    rep_dim = produce.scout_scene(v_dim, st_ok, deals=8, guard=guard, training_frame=frame)
+    assert rep_dim["recommendation"]["action"] == "wait_drink"
+    assert rep_dim["planned_tap"] is None
+
+    v_rem1, _ = _wave73l_clipped_overflow_fixture(confirm_state="primary", remaining_text="あと1個選択")
+    rep_rem1 = produce.scout_scene(v_rem1, st_ok, deals=8, guard=guard, training_frame=frame)
+    assert rep_rem1["recommendation"]["action"] == "wait_drink"
+    assert rep_rem1["planned_tap"] is None
+
+    # 4. Missing frame (`training_frame=None`) cannot verify checkboxes -> fail closed.
+    rep_noframe = produce.scout_scene(v, st_ok, deals=8, guard=guard, training_frame=None)
+    assert rep_noframe["recommendation"]["action"] == "wait_drink"
+    assert rep_noframe["planned_tap"] is None
+
+    # 5. Multiple textless rows fail `_is_clipped_trailing_overflow_row` and wipe `overflow_rows`.
+    dp_two_blank = produce.parse_drink_offers(v)
+    dp_two_blank.overflow_rows[2].text = ""
+    produce._bind_overflow_rows(v, dp_two_blank, frame=frame)
+    assert dp_two_blank.overflow_rows == []
+
+
+def test_wave73l_paused37_saved_frame_replay(tmp_path):
+    """Wave 73L: `tmp_path`-isolated saved-frame replay of `/tmp/speedrun_paused37.{jpg,json}`
+    with `campaign_state.restore` confirms `scout_scene` plans `confirm_overflow` (`残す`) on
+    Misuzu W12 `Pドリンク所持上限` and passes `ProduceGuard().check_tap == 'allow'`."""
+    scene_path = Path("/tmp/speedrun_paused37_scene.json")
+    frame_path = Path("/tmp/speedrun_paused37.jpg")
+    run_id = "20261230-212607-初-legend-秦谷美鈴_ENDLESS_DANCE_"
+    runs_dir = Path("/media/gakumas/data/produce/runs")
+    json_path = runs_dir / f"{run_id}.json"
+    jsonl_path = runs_dir / f"{run_id}.jsonl"
+    if not (scene_path.exists() and frame_path.exists() and json_path.exists() and jsonl_path.exists()):
+        return
+
+    import cv2
+    import shutil
+    from gk.agent import campaign_state
+
+    isolated_runs = tmp_path / "produce" / "runs"
+    isolated_runs.mkdir(parents=True)
+    cur_id: str | None = run_id
+    seen_ids: set[str] = set()
+    while cur_id and cur_id not in seen_ids:
+        seen_ids.add(cur_id)
+        cur_json = runs_dir / f"{cur_id}.json"
+        if not cur_json.exists():
+            return
+        shutil.copy2(cur_json, isolated_runs / cur_json.name)
+        cur_jsonl = runs_dir / f"{cur_id}.jsonl"
+        if cur_jsonl.exists():
+            shutil.copy2(cur_jsonl, isolated_runs / cur_jsonl.name)
+        rec = json.loads(cur_json.read_text(encoding="utf-8"))
+        cur_id = rec.get("campaign_parent")
+
+    raw = json.loads(scene_path.read_text(encoding="utf-8"))
+    v = produce._as_view(raw.get("payload", raw))
+    frame = cv2.imread(str(frame_path))
+    assert frame is not None
+
+    st = produce.ProduceState("w73l-replay", scenario="初", difficulty="legend", idol="秦谷美鈴【ENDLESS DANCE】")
+    st.dry_run = False
+    campaign_state.restore(tmp_path, st, expected_id=run_id)
+    assert st.drinks == ["特製ハツボシエキス", "センブリソーダ", "特製ハツボシエキス"]
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, st, deals=8, guard=guard, training_frame=frame)
+    assert rep["screen"] == "drink_pick"
+    assert rep["recommendation"]["action"] == "confirm_overflow"
+    assert rep["recommendation"]["resulting_drinks"] == ["特製ハツボシエキス", "センブリソーダ", "特製ハツボシエキス"]
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "残す"
+    assert guard.check_tap(v, rep["planned_tap"], rep["screen"])["decision"] == "allow"

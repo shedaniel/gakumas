@@ -4454,6 +4454,16 @@ def _overflow_confirm_primary(dp: DrinkPickScreen) -> bool:
     return el.kind == "text" and el.state != "dim" and dp.remaining_select == 0
 
 
+def _is_clipped_trailing_overflow_row(rows: Sequence[OverflowDrinkRow], limit: int) -> bool:
+    """Whether only the final held row is textless (scroll-clipped below the modal viewport)."""
+    return (
+        len(rows) == limit + 1
+        and all(bool(row.text) for row in rows[:-1])
+        and rows[-1].section == "held"
+        and not rows[-1].text
+    )
+
+
 def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> None:
     """Bind checkbox positions to the current frame before planning or verifying a tap."""
     overflow_rows = dp.overflow_rows
@@ -4590,9 +4600,10 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
         width = 2 * (footer.centre[0] - left)
     else:
         left = width = 0
+    clipped_trailing = _is_clipped_trailing_overflow_row(overflow_rows, limit)
     if (not footer or not 0 <= left < left + width <= 1 or width <= footer.box[2]
             or len(overflow_rows) != limit + 1
-            or not all(row.text for row in overflow_rows)):
+            or (not all(row.text for row in overflow_rows) and not clipped_trailing)):
         dp.overflow_rows = []
         return
 
@@ -4605,6 +4616,8 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
         row_matches: list[list[int]] = [[] for _ in overflow_rows]
         tile_matches: list[list[int]] = [[] for _ in modal_tiles]
         for r_idx, row in enumerate(overflow_rows):
+            if clipped_trailing and r_idx == limit:
+                continue
             ry = row.point[1]
             btn_band = row_button_bands[r_idx] if r_idx < len(row_button_bands) else None
             for t_idx, (tile, _) in enumerate(modal_tiles):
@@ -4634,7 +4647,11 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
         ry = max(4, int(round(0.010 * fh)))
         checked: list[bool] = []
         fully_clipped: list[bool] = []
-        for row in overflow_rows:
+        for r_idx, row in enumerate(overflow_rows):
+            if clipped_trailing and r_idx == limit:
+                checked.append(False)
+                fully_clipped.append(True)
+                continue
             cx = int(round(row.point[0] * fw))
             cy = int(round(row.point[1] * fh))
             y0, y1 = max(0, cy - ry), min(fh, cy + ry)
@@ -8928,10 +8945,14 @@ def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
         dp = parse_drink_offers(v)
         _bind_overflow_rows(v, dp)
         _resolve_overflow_names(dp.overflow_rows)
-        return bool(dp.is_overflow and "retry_point" not in tap and len(dp.overflow_rows) == produce_pick.DEFAULT_MAX_DRINK_SLOTS + 1
-                    and all(row.drink_name for row in dp.overflow_rows)
-                    and sum(row.index == tap["overflow_row"] and _clean(row.drink_name) == label and list(row.point) == point
-                            for row in dp.overflow_rows) == 1)
+        limit = produce_pick.DEFAULT_MAX_DRINK_SLOTS
+        clipped_trailing = _is_clipped_trailing_overflow_row(dp.overflow_rows, limit)
+        identifiable_rows = dp.overflow_rows[:-1] if clipped_trailing else dp.overflow_rows
+        return bool(dp.is_overflow and "retry_point" not in tap and len(dp.overflow_rows) == limit + 1
+                    and all(row.drink_name for row in identifiable_rows)
+                    and sum(row.index == tap["overflow_row"] and bool(row.text)
+                            and _clean(row.drink_name) == label and list(row.point) == point
+                            for row in identifiable_rows) == 1)
     for e in v.elements:
         if not e.text or _clean(e.text) != label:
             continue
@@ -11918,11 +11939,12 @@ def _overflow_plan(dp, st, deals, result):
     raw_names = [r.drink_name for r in rows]
     _resolve_overflow_names(rows, held_drinks=st.drinks)
     result["parsed"] = dp.to_dict()
-    if not (st.terminal_version or st.pending_drink_replace or all(r.drink_name for r in rows)):
+    limit = produce_pick.DEFAULT_MAX_DRINK_SLOTS
+    if not (st.terminal_version or st.pending_drink_replace or all(r.drink_name for r in rows)
+            or _is_clipped_trailing_overflow_row(rows, limit)):
         return None
     held = [r.drink_name for r in rows if r.section == "held"]
     new = [r.drink_name for r in rows if r.section == "received"]
-    limit = produce_pick.DEFAULT_MAX_DRINK_SLOTS
     if len(held) != limit or len(new) != 1 or len(rows) != limit + 1 or not all(held + new):
         result["recommendation"] = {"action": "wait_drink", "reason": "incomplete overflow identities"}
         return result
@@ -11965,7 +11987,9 @@ def _overflow_plan(dp, st, deals, result):
     if dp.remaining_select not in (None, limit - len(selected)):
         return result
     change = None
-    for row in selected:
+    # Keep scroll-clipped (textless) rows first when satisfying `remaining` so
+    # duplicates prefer toggling a visible, anchored row instead of a clipped one.
+    for row in sorted(selected, key=lambda r: (bool(r.text), r.index)):
         if not remaining[row.drink_name]:
             change = row
             break
@@ -11973,6 +11997,8 @@ def _overflow_plan(dp, st, deals, result):
     if not change:
         change = next((r for r in rows if not r.selected and remaining[r.drink_name]), None)
     if change:
+        if not change.text:
+            return result
         tap_label = (
             raw_names[change.index]
             if 0 <= change.index < len(raw_names) and raw_names[change.index]
@@ -12839,7 +12865,7 @@ def scout_scene(
             if _overflow_plan(dp, st, deals, result) is not None:
                 return result
             selected_rows = [row for row in dp.overflow_rows if row.selected]
-            unselected_rows = [row for row in dp.overflow_rows if not row.selected]
+            unselected_rows = [row for row in dp.overflow_rows if not row.selected and row.text]
             can_confirm = (
                 dp.confirm_el is not None
                 and dp.confirm_el.state != "dim"
