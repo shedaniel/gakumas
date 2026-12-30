@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from gk.agent import produce
-from gk.agent.produce_guard import ProduceGuard
+from gk.agent.produce_guard import GuardBlocked, ProduceGuard
 from gk.agent.scene import El, View
 
 
@@ -2213,3 +2213,188 @@ def test_wave71h_run30_paused5_and_step45_replay(tmp_path: Path):
         assert rep45["screen"] == "setup_wizard"
         assert rep45["recommendation"]["action"] in ("scroll_rental_picker", "refresh_rental_picker", "select_rental_card")
         assert guard.check_tap(v_step45, rep45["planned_tap"]["label"], rep45["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_wave71i_sort_filter_modal_cancels_and_fresh_entry_recovers(tmp_path: Path, monkeypatch):
+    """Wave 71I (Run #30 `/tmp/run30_kotone_paused7_scene.json`): unexpected `ソート・フィルタ`
+    dialog is dismissed with `キャンセル` (`allow_cancel=True`) instead of `決定`, fresh
+    `produce_play` (no `resume_campaign`) starting directly on `dialog 「ソート・フィルタ」`
+    dismisses it and proceeds to `rental_picker`, and `ProduceGuard` + fail-closed entry checks
+    remain intact."""
+    monkeypatch.setenv("GK_DATA", str(tmp_path))
+    paused7_path = Path("/tmp/run30_kotone_paused7_scene.json")
+    if paused7_path.is_file():
+        v_sort = View.parse(json.loads(paused7_path.read_text(encoding="utf-8"))["payload"])
+    else:
+        v_sort = View(
+            [
+                _el("dialog", "ソート・フィルタ", 0.037, 0.2604, 0.9259, 0.6458),
+                _el("button", "ソート・フィルタ", 0.037, 0.2604, 0.7667, 0.05, state="dim"),
+                _el("text", "表示順", 0.063, 0.3375, 0.1574, 0.0375),
+                _el("button", ")LV", 0.0741, 0.3854, 0.4148, 0.0458, state="secondary"),
+                _el("button", "フィルタ", 0.0759, 0.776, 0.85, 0.0573, state="secondary"),
+                _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+                _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            ],
+            1798602497.0,
+        )
+
+    guard = ProduceGuard()
+    st = _make_state(tmp_path)
+
+    # 1. `scout_scene()` plans `キャンセル` (NOT `決定`) with `allow_cancel=True`, passing guard.
+    rep = produce.scout_scene(v_sort, state=st, guard=guard)
+    assert rep["screen"] == "setup_modal"
+    assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "ソート・フィルタ"}
+    planned = rep["planned_tap"]
+    assert planned is not None
+    assert "キャンセル" in planned["label"]
+    assert "決定" not in planned["label"]
+    assert planned.get("allow_cancel") is True
+    assert guard.check_tap(v_sort, planned["label"], planned["reason"], allow_cancel=True)["decision"] == "allow"
+
+    # 2. Negative fail-closed: `決定` on `ソート・フィルタ` STILL blocks as `unexpected_popup`.
+    with pytest.raises(GuardBlocked) as exc_confirm:
+        guard.check_tap(v_sort, "決定", "confirm setup modal (confirm_dialog)")
+    assert exc_confirm.value.category == "unexpected_popup"
+
+    # 3. Negative fail-closed: real spend/jewel/destructive dialog STILL blocks.
+    v_jewel = View(
+        [
+            _el("dialog", "ソート・フィルタ", 0.037, 0.2604, 0.9259, 0.6458),
+            _el("text", "ジュエルを100消費して解放しますか？", 0.1, 0.45, 0.8, 0.05),
+            _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        ],
+        1798602498.0,
+    )
+    assert guard.classify(v_jewel).dangerous
+    with pytest.raises(GuardBlocked):
+        guard.check_tap(v_jewel, "決定", "confirm jewel dialog")
+
+    # 4. Fresh `produce_play` (no `resume_campaign`, with `idol` arg + prior run file so
+    #    `verify_entry=True`) starting directly on `dialog 「ソート・フィルタ」` dismisses it
+    #    via `×キャンセル` and proceeds to `rental_picker`.
+    _write_master_supports(tmp_path)
+    (tmp_path / "produce" / "runs").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "produce" / "runs" / "prior.json").write_text("{}", encoding="utf-8")
+
+    paused6_path = Path("/tmp/run30_kotone_paused6_scene.json")
+    if paused6_path.is_file():
+        v_rental = View.parse(json.loads(paused6_path.read_text(encoding="utf-8"))["payload"])
+        v_rental = View(v_rental.elements, v_sort.ts + 2.0, v_rental.size)
+    else:
+        v_rental = _make_rental_picker_scene(
+            header_name="王子様のひと呼吸",
+            rows=[("瀬波", "PLv60", 0.46), ("レイ", "PLv63", 0.61)],
+            ts=v_sort.ts + 2.0,
+        )
+
+    class _FakePlayRun:
+        def __init__(self, screens: list[View], args: dict[str, str]):
+            self._screens = list(screens)
+            self._idx = 0
+            self.args = dict(args)
+            self.data_dir = tmp_path
+            self.taps: list[tuple[str, tuple[float, float]]] = []
+            self.drags: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
+            self.steps: list[tuple[str, str]] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, pred=None, what="", *, timeout=20.0):
+            while self._idx < len(self._screens):
+                v = self._screens[self._idx]
+                self._idx += 1
+                if pred is None or pred(v):
+                    return v
+            return self._screens[-1]
+
+        async def tap(self, el: El, reason: str = "", *, point=None, **_kw):
+            pt = tuple(point) if point is not None else el.centre
+            self.taps.append((el.text, pt))
+            self.tapped_at = self._screens[min(self._idx, len(self._screens) - 1)].ts - 0.1
+
+        async def drag(self, start, end, reason: str = "", *, label: str = "", **_kw):
+            self.drags.append((label or reason, tuple(start), tuple(end)))
+            self.tapped_at = self._screens[min(self._idx, len(self._screens) - 1)].ts - 0.1
+
+        async def step(self, msg: str, kind: str = "info"):
+            self.steps.append((kind, msg))
+
+        async def emit(self, *_a, **_kw):
+            pass
+
+        async def sleep(self, *_a, **_kw):
+            pass
+
+    run_ok = _FakePlayRun(
+        [v_sort, v_rental],
+        args={"dry_run": "0", "max_steps": "2", "idol": "藤田ことね【ガラクタロード】"},
+    )
+    summary = asyncio.run(produce.produce_play(run_ok))
+    assert "ambiguous entry" not in summary
+    assert "guard_blocked" not in summary.lower()
+    assert len(run_ok.taps) >= 1
+    assert "キャンセル" in run_ok.taps[0][0]
+    assert "決定" not in run_ok.taps[0][0]
+    saved_runs = sorted(
+        p for p in (tmp_path / "produce" / "runs").glob("*.json") if p.name != "prior.json"
+    )
+    assert len(saved_runs) == 1
+    saved = json.loads(saved_runs[0].read_text(encoding="utf-8"))
+    assert len(saved["history"]) >= 2
+    assert saved["history"][0]["screen"] == "setup_modal"
+    assert saved["history"][0]["recommendation"] == {
+        "action": "dismiss_setup_modal",
+        "modal": "ソート・フィルタ",
+    }
+    assert saved["history"][1]["screen"] == "setup_wizard"
+    assert saved["history"][1]["recommendation"]["step"] == "rental_picker"
+
+    # 5. Negative fail-closed: an unknown non-sort-filter `setup_modal` on fresh entry STILL stops.
+    v_other_modal = View(
+        [
+            _el("dialog", "不明な確認", 0.05, 0.30, 0.90, 0.45),
+            _el("button", "キャンセル", 0.12, 0.87, 0.35, 0.06, state="secondary"),
+            _el("button", "決定", 0.52, 0.87, 0.35, 0.06, state="primary"),
+        ],
+        1798602505.0,
+    )
+    run_other = _FakePlayRun(
+        [v_other_modal],
+        args={"dry_run": "0", "max_steps": "2", "idol": "藤田ことね【ガラクタロード】"},
+    )
+    other_summary = asyncio.run(produce.produce_play(run_other))
+    assert "ambiguous entry" in other_summary
+    assert run_other.taps == []
+
+
+def test_wave71i_run30_paused6_split_lv_funnel_refresh_point():
+    """Wave 71I root-cause fix: when OCR splits `[funnel] Lv` into abutting `Y` + `LV` buttons
+    (as in Run #30 `/tmp/run30_kotone_paused6_scene.json`), `_rental_refresh_point()` must merge
+    the abutting funnel icon into `Lv` and aim at the real circular-arrows `[↻]` refresh pill
+    (`x in [0.4963, 0.6056]`), never tapping the `Y` funnel icon (`x=0.6694`) that opens
+    `ソート・フィルタ`."""
+    guard = ProduceGuard()
+    v_synth = View(
+        [
+            _el("button", "国 編成詳細", 0.0389, 0.8083, 0.2593, 0.0458, state="secondary"),
+            _el("button", "Y", 0.6296, 0.8208, 0.0796, 0.0333, state="dim"),
+            _el("button", "LV", 0.7093, 0.8208, 0.1204, 0.0333, state="dim"),
+            _el("button", "キャンセル", 0.1296, 0.876, 0.3481, 0.0604, state="secondary"),
+            _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        ],
+        10.0,
+    )
+    views = [("synthetic", v_synth)]
+    paused6_path = Path("/tmp/run30_kotone_paused6_scene.json")
+    if paused6_path.is_file():
+        views.append(("paused6", View.parse(json.loads(paused6_path.read_text(encoding="utf-8"))["payload"])))
+
+    for name, v in views:
+        pt = produce._rental_refresh_point(v)
+        assert pt is not None, f"{name}: missing refresh point"
+        rx, ry = pt
+        assert 0.4963 <= rx <= 0.6056, f"{name}: rx={rx} outside [↻] refresh pill (hit funnel?)"
+        assert 0.8208 <= ry <= 0.8531, f"{name}: ry={ry} outside [↻] refresh pill"
+        assert guard.check_tap(v, "リスト更新", "refresh rental_picker friend list")["decision"] == "allow"

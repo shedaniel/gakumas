@@ -1227,24 +1227,44 @@ def _rental_refresh_point(v: View) -> tuple[float, float] | None:
     )
     min_x = (detail_btn.box[0] + detail_btn.box[2] + 0.05) if detail_btn is not None else 0.35
 
-    # Prefer an explicit detected toolbar pill immediately to the left of `Lv` when present.
+    # When OCR splits the `[funnel] Lv` pill into two abutting buttons (e.g. `Y` + `LV` with
+    # near-zero gap), merge the abutting funnel icon into `lv`'s horizontal span so we never
+    # mistake the funnel icon for the separate circular-arrows refresh pill to its left.
+    lv_x0 = lv.box[0]
+    lv_x1 = lv.box[0] + lv.box[2]
+    abutting_left = [
+        e for e in v.elements
+        if e is not lv
+        and e.kind in ("button", "text")
+        and abs(e.centre[1] - lv.centre[1]) <= max(0.015, lv.box[3] * 0.5)
+        and min_x <= e.box[0] < lv_x0
+        and -0.01 <= (lv_x0 - (e.box[0] + e.box[2])) <= 0.015
+        and e.box[2] <= 0.12
+    ]
+    if len(abutting_left) == 1:
+        lv_x0 = abutting_left[0].box[0]
+    lv_w = lv_x1 - lv_x0
+
+    # Prefer an explicit detected toolbar pill clearly to the left of the `[funnel] Lv` pill
+    # (separated by a real inter-pill gap > 0.01, never flush against `Lv`).
     left_pills = [
         e for e in v.elements
         if e is not lv
+        and e not in abutting_left
         and e.kind == "button"
         and abs(e.centre[1] - lv.centre[1]) <= max(0.025, lv.box[3])
         and min_x <= e.box[0]
-        and (e.box[0] + e.box[2]) <= lv.box[0] + 0.01
-        and (0.35 * lv.box[2]) <= e.box[2] <= (0.80 * lv.box[2])
+        and (e.box[0] + e.box[2]) <= lv_x0 - 0.01
+        and (0.35 * lv_w) <= e.box[2] <= (0.80 * lv_w)
         and not is_forbidden_tap_label(e.text)
     ]
     if len(left_pills) == 1:
         return (round(left_pills[0].centre[0], 4), round(left_pills[0].centre[1], 4))
 
-    # Derive from `Lv`'s detected toolbar box (refresh pill center sits 0.423 * lv.w left of lv.x0).
-    tap_x = lv.box[0] - 0.423 * lv.box[2]
+    # Derive from `Lv`'s detected toolbar box (refresh pill center sits 0.423 * lv_w left of lv_x0).
+    tap_x = lv_x0 - 0.423 * lv_w
     tap_y = lv.centre[1]
-    if not (min_x <= tap_x < lv.box[0] - 0.02):
+    if not (min_x <= tap_x < lv_x0 - 0.02):
         return None
     return (round(tap_x, 4), round(tap_y, 4))
 
@@ -2829,6 +2849,18 @@ _RETRY_CONFIRM_MODAL_TITLE = "再挑戦確認"
 _MEMORY_PHOTO_SAVE_MODAL_TITLE = "メモリーフォト保存確認"
 _FOLLOW_CONFIRM_MODAL_TITLE = "フォロー確認"
 _FULL_HP_RECOVERY_MODAL_TITLE = "体力最大回復確認"
+_SORT_FILTER_MODAL_TITLE = "ソート・フィルタ"
+
+
+def _is_sort_filter_modal(v: View, modal_title: str = "") -> bool:
+    """Return True when `v` shows the unexpected `ソート・フィルタ` dialog."""
+    texts = [_clean(modal_title)]
+    if v.dialog is not None:
+        texts.append(_clean(v.dialog.text))
+    for e in v.elements:
+        if e.centre[1] < 0.45 and e.kind in ("dialog", "button", "text"):
+            texts.append(_clean(e.text))
+    return any("ソート" in t and "フィルタ" in t for t in texts if t)
 
 _RENTAL_PICKER_SKIP_EXACT: frozenset[str] = frozenset(
     _clean(w)
@@ -13814,6 +13846,7 @@ def scout_scene(
         is_memory_photo_save_modal = modal_title == _MEMORY_PHOTO_SAVE_MODAL_TITLE
         is_follow_confirm_modal = modal_title == _FOLLOW_CONFIRM_MODAL_TITLE
         is_full_hp_recovery_modal = modal_title == _FULL_HP_RECOVERY_MODAL_TITLE
+        is_sort_filter_modal = _is_sort_filter_modal(v, modal_title)
         is_swap_confirm_modal = modal_title in ("サポートカード入れ替え", "メモリー入れ替え") or (
             "すでに同名の" in _clean(" ".join(e.text for e in v.elements))
         )
@@ -13840,6 +13873,10 @@ def scout_scene(
         elif guard_rental_slot20:
             # 「レンタルメモリーを編成せず次へ進みますか？」: before step-3 slot-20 verification/write completes,
             # cancel back to `3.メモリー選択` instead of tapping `次へ`.
+            modal_words_override = ("キャンセル",)
+        elif is_sort_filter_modal:
+            # Unexpected `ソート・フィルタ` dialog (e.g. opened during `setup_wizard` / `rental_picker`):
+            # dismiss via `キャンセル` (`allow_cancel=True`) instead of confirming via `決定`.
             modal_words_override = ("キャンセル",)
         else:
             modal_words_override = None
@@ -13897,6 +13934,7 @@ def scout_scene(
                 or is_follow_confirm_modal
                 or is_swap_confirm_modal
                 or is_full_hp_recovery_modal
+                or is_sort_filter_modal
             )
             else 0.45
         )
@@ -14067,8 +14105,9 @@ def scout_scene(
                 if is_retry_confirm_modal and _clean(confirm_btn.text) != "プロデュース終了"
                 else confirm_btn.text
             )
-            result["recommendation"] = {"action": "dismiss_setup_modal", "modal": modal_title}
-            result["planned_tap"] = {
+            rec_modal = _SORT_FILTER_MODAL_TITLE if is_sort_filter_modal else modal_title
+            result["recommendation"] = {"action": "dismiss_setup_modal", "modal": rec_modal}
+            planned_modal_tap: dict[str, Any] = {
                 "label": tap_label,
                 "point": list(confirm_btn.centre),
                 "reason": (
@@ -14076,6 +14115,8 @@ def scout_scene(
                     if is_retry_confirm_modal
                     else f"cancel duplicate swap modal ({modal_title} -> {tap_label})"
                     if is_swap_confirm_modal
+                    else f"cancel unexpected sort/filter dialog ({_SORT_FILTER_MODAL_TITLE} -> {tap_label})"
+                    if is_sort_filter_modal
                     else f"decline post-produce friend follow (フォロー確認 -> {tap_label})"
                     if is_follow_confirm_modal
                     else f"confirm full-HP event recovery modal ({modal_title} -> {tap_label})"
@@ -14085,6 +14126,9 @@ def scout_scene(
                     else f"confirm setup modal ({modal_title or 'modal'})"
                 ),
             }
+            if is_sort_filter_modal:
+                planned_modal_tap["allow_cancel"] = True
+            result["planned_tap"] = planned_modal_tap
             return result
 
         # Symmetric right-button fallback on verified allowlisted confirm modals when RapidOCR
@@ -14096,6 +14140,7 @@ def scout_scene(
             and not is_retry_confirm_modal
             and not is_follow_confirm_modal
             and not is_swap_confirm_modal
+            and not is_sort_filter_modal
             and not guard_rental_slot20
         )
         if is_allowlisted_confirm_modal:
@@ -20295,7 +20340,12 @@ async def produce_play(r: Run) -> str:
             if not _resume_challenge(data_dir, state, opening) and not state.campaign_origin:
                 return "stopped safely: verify the latest exact resume ID and use the dedicated mode for a battle"
         elif verify_entry and opening in ("unknown", "setup_modal", "danger", "delete_pick"):
-            return "stopped safely: ambiguous entry, preserving the previous checkpoint"
+            if not (
+                opening == "setup_modal"
+                and not guard.classify(first_view).dangerous
+                and _is_sort_filter_modal(first_view)
+            ):
+                return "stopped safely: ambiguous entry, preserving the previous checkpoint"
         if not campaign_id and state.campaign_parent and not _campaign_week_matches(first_view, opening, state):
             return "stopped safely: observed week disagrees with campaign checkpoint"
     else:
