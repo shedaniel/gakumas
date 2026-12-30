@@ -135,8 +135,11 @@ def _pending_failed_exit_modal(row):
     return bool(
         tail
         and all(h.get("screen") in ("exam_ranking", "setup_modal") and not h.get("planned_tap") for h in tail)
-        and all("再挑戦確認" in str((h.get("recommendation") or {}).get("modal") or "")
-                for h in tail if h.get("screen") == "setup_modal")
+        and all(
+            h.get("recommendation") is None
+            or "再挑戦確認" in str((h.get("recommendation") or {}).get("modal") or "")
+            for h in tail if h.get("screen") == "setup_modal"
+        )
     )
 
 

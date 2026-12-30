@@ -14554,6 +14554,13 @@ def scout_scene(
                 ),
                 None,
             )
+        retry_end_labels = (
+            "プロデュース終了",
+            "プロデュス終了",
+            "プロデース終了",
+            "プロデユス終了",
+            "プロデュ-ス終了",
+        )
         retry_produce_tokens = (
             "プロデュース",
             "プロデュス",
@@ -14573,13 +14580,6 @@ def scout_scene(
                     None,
                 )
             elif is_retry_confirm_modal:
-                retry_end_labels = (
-                    "プロデュース終了",
-                    "プロデュス終了",
-                    "プロデース終了",
-                    "プロデユス終了",
-                    "プロデュ-ス終了",
-                )
                 confirm_btn = _find_exact_or_contains(v, retry_end_labels, ("button",))
                 if confirm_btn is not None and (
                     confirm_btn.centre[1] < 0.75
@@ -14690,15 +14690,19 @@ def scout_scene(
                 }
                 return result
         if confirm_btn is not None:
+            clean_confirm = _clean(confirm_btn.text)
             tap_label = (
                 confirm_btn.text
                 if (
                     is_retry_confirm_modal
                     and confirm_btn.kind == "button"
-                    and _clean(confirm_btn.text) in retry_produce_tokens
+                    and (
+                        clean_confirm in retry_produce_tokens
+                        or clean_confirm.lstrip("×xX✕✖メ") in retry_end_labels
+                    )
                 )
                 else "プロデュース終了"
-                if is_retry_confirm_modal and _clean(confirm_btn.text) != "プロデュース終了"
+                if is_retry_confirm_modal and clean_confirm != "プロデュース終了"
                 else confirm_btn.text
             )
             rec_modal = _SORT_FILTER_MODAL_TITLE if is_sort_filter_modal else modal_title

@@ -1892,3 +1892,187 @@ def test_wave72r_failed_exit_modal_button_and_resume(tmp_path):
             assert rep_live["planned_tap"]["point"][0] == pytest.approx(0.3037, abs=0.002)
             assert rep_live["planned_tap"]["point"][1] == pytest.approx(0.90625, abs=0.002)
             assert guard.check_tap(later_live, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def test_wave73c_failed_exit_x_button_and_transition_resume(tmp_path):
+    """Wave 73C: Failed-exit `再挑戦確認` modal (`あと3回`, `retries_used == 0`, no free badge)
+    where the left footer button OCRs with a leading icon prefix (`X プロデュース 終了`,
+    `× プロデュース終了`, `メプロデース終了`) must preserve the raw `button` label so
+    `_anchored_tap()` and `_scout_live_scene()` plan it cleanly (`ProduceGuard == 'allow'`),
+    and `campaign_state._pending_failed_exit_modal()` must tolerate a transition `setup_modal`
+    frame with `recommendation=None` while failing closed on unrelated modals, passing exams,
+    jewel overlays, or unspent free retries."""
+    from pathlib import Path
+    from gk.agent import campaign_state, review_resume
+    from gk.agent.scene import El, View
+    from gk.config import CONFIG
+
+    guard = ProduceGuard()
+
+    def make_paused28_view(ts, *extra, left_label="X プロデュース 終了", include_failed=True, free_badge=False):
+        els = [
+            El("button", (0.037, 0.65, 0.7667, 0.049), "再挑戦確認", "dim"),
+            El("button", (0.1259, 0.875, 0.3556, 0.0625), left_label, "secondary"),
+            El("button", (0.5185, 0.875, 0.3556, 0.0625), "再挑戦", "secondary"),
+            El("text", (0.0574, 0.2375, 0.1463, 0.0615), "1st"),
+            El("text", (0.0778, 0.7385, 0.637, 0.024), "再挑戦が可能ですが本当に終了しますか?"),
+            El("text", (0.0815, 0.7656, 0.7648, 0.024), "プロデュース終了を選択した場合は失敗となります"),
+            El("text", (0.6296, 0.9333, 0.1407, 0.025), "あと3回"),
+        ]
+        if include_failed:
+            els.append(El("text", (0.0481, 0.1104, 0.2056, 0.05), "不合格"))
+        if free_badge:
+            els.append(El("button", (0.563, 0.8302, 0.2815, 0.0448), retry.FREE, "primary"))
+        els.extend(extra)
+        return View(els, ts)
+
+    class DummyRun:
+        service = None
+        data_dir = tmp_path
+
+        def __init__(self, next_view=None):
+            self._next = next_view
+
+        async def scene(self, pred, what="", timeout=18):
+            assert self._next is not None and pred(self._next)
+            return self._next
+
+    st = setup()
+    st.week = 18
+    st.post_produce = True
+    st.final_retries_used = 0
+
+    # 1. Leading icon-prefix variants on real left-footer `button` preserve exact label & anchor.
+    for left_label in ("X プロデュース 終了", "× プロデュース終了", "メプロデース終了"):
+        v = make_paused28_view(2000.0, left_label=left_label)
+        assert retry.is_failed_exit_modal(v) is True
+        assert retry.failed_exit_free_modal(v) is None
+        rep = asyncio.run(produce._scout_live_scene(DummyRun(), v, st, 8, guard))
+        assert rep["screen"] == "setup_modal"
+        assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}
+        tap = rep["planned_tap"]
+        assert tap is not None
+        assert tap["label"] == left_label
+        assert produce._anchored_tap(v, tap) is True
+        assert tap["point"][0] == pytest.approx(0.1259 + 0.3556 / 2, abs=1e-4)
+        assert tap["point"][1] == pytest.approx(0.875 + 0.0625 / 2, abs=1e-4)
+        assert guard.check_tap(v, tap["label"], tap["reason"])["decision"] == "allow"
+        with pytest.raises(GuardBlocked):
+            guard.check_tap(v, "再挑戦", "retry")
+
+    # 2. Fail-closed negatives: jewel danger overlay & passing exam.
+    v_jewel = make_paused28_view(2001.0, El("text", (0.56, 0.83, 0.25, 0.04), "ジュエル50消費"))
+    rep_jewel = asyncio.run(produce._scout_live_scene(DummyRun(), v_jewel, st, 8, guard))
+    assert rep_jewel["planned_tap"] is None
+    v_pass = make_paused28_view(2002.0, El("text", (0.0481, 0.1104, 0.2056, 0.05), "合格"), include_failed=False)
+    assert retry.is_failed_exit_modal(v_pass) is False
+
+    # 3. `campaign_state._pending_failed_exit_modal` accepts transition `recommendation=None`
+    #    with `final_retries_used == 0`, and fails closed on unrelated modals or empty `{}` rec.
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    seg_id = "20261230-185638-初-legend-test"
+    saved_row = {
+        "run_id": seg_id,
+        "status": "stopped",
+        "dry_run": False,
+        "scenario": "初",
+        "difficulty": "legend",
+        "idol": st.idol,
+        "week": 18,
+        "total_weeks": 18,
+        "post_produce": True,
+        "final_retries_used": 0,
+        "campaign_origin": st.campaign_origin,
+        "campaign_parent": None,
+        "campaign_sources": [],
+        "started_at": 1900.0,
+        "updated_at": 1999.0,
+        "last_battle_spec": {"kind": "final", "week": 18},
+        "history": [
+            {"screen": "exam_ranking", "recommendation": {"action": "advance_exam_ranking", "failed": True},
+             "planned_tap": {"label": "次へ", "point": [0.5, 0.88]}},
+            {"screen": "setup_modal", "recommendation": None, "planned_tap": None},
+            {"screen": "setup_modal", "recommendation": {"action": "dismiss_setup_modal", "modal": "再挑戦確認"},
+             "planned_tap": None},
+        ],
+    }
+    assert campaign_state._pending_failed_exit_modal(saved_row) is True
+
+    unrelated_modal_row = dict(
+        saved_row,
+        history=[
+            saved_row["history"][0],
+            {"screen": "setup_modal", "recommendation": {"action": "dismiss_setup_modal", "modal": "メモリーフォト保存確認"},
+             "planned_tap": None},
+            saved_row["history"][2],
+        ],
+    )
+    assert campaign_state._pending_failed_exit_modal(unrelated_modal_row) is False
+
+    empty_rec_row = dict(
+        saved_row,
+        history=[
+            saved_row["history"][0],
+            {"screen": "setup_modal", "recommendation": {}, "planned_tap": None},
+            saved_row["history"][2],
+        ],
+    )
+    assert campaign_state._pending_failed_exit_modal(empty_rec_row) is False
+
+    # 4. `recover_failed_exit_dismiss` succeeds on `あと3回` (`retries_used == 0`, no free badge)
+    #    and fails closed when `本日あと1回無料` is present.
+    (runs_dir / f"{seg_id}.json").write_text(json.dumps(saved_row, ensure_ascii=False))
+    st_res = produce.ProduceState(run_id="wave73c-resume", scenario="初", difficulty="legend", dry_run=False)
+    st_res.idol = st.idol
+    st_res.campaign_origin = st.campaign_origin
+    st_res.campaign_parent = seg_id
+    st_res.final_retries_used = 0
+    v1 = make_paused28_view(2005.0)
+    v2 = make_paused28_view(2006.0)
+    later = asyncio.run(review_resume.recover_failed_exit_dismiss(DummyRun(v2), tmp_path, st_res, seg_id, v1, guard))
+    assert later is v2 and st_res.post_produce is True and st_res.retry_context is None
+
+    v_free = make_paused28_view(2007.0, free_badge=True)
+    with pytest.raises(ValueError, match="free retry available"):
+        asyncio.run(review_resume.recover_failed_exit_dismiss(DummyRun(v_free), tmp_path, st_res, seg_id, v_free, guard))
+
+    # 5. Saved-frame `/tmp/speedrun_paused28_scene.json` + read-only live run replay
+    #    (isolated in `tmp_path` so later live runs in `CONFIG.data` never affect `restore`).
+    saved_scene = Path("/tmp/speedrun_paused28_scene.json")
+    if saved_scene.exists():
+        raw = json.loads(saved_scene.read_text())
+        payload = raw["payload"]
+        v_disk1 = View.parse(payload)
+        v_disk2 = View.parse(dict(payload, ts=payload["ts"] + 1.0))
+        root = CONFIG.data
+        cid = "20261230-185638-初-legend-篠澤広_光景_"
+        run_file = root / "produce/runs" / f"{cid}.json"
+        if run_file.exists():
+            iso_root = tmp_path / "wave73c_live"
+            iso_runs = iso_root / "produce" / "runs"
+            iso_runs.mkdir(parents=True, exist_ok=True)
+            saved_live = json.loads(run_file.read_text())
+            (iso_runs / f"{cid}.json").write_text(run_file.read_text())
+            for src_id in saved_live.get("campaign_sources") or ():
+                src_file = root / "produce/runs" / f"{src_id}.json"
+                if src_file.exists():
+                    (iso_runs / f"{src_id}.json").write_text(src_file.read_text())
+            st_live = produce.ProduceState(run_id="wave73c-live-replay", scenario="初", difficulty="legend", dry_run=False)
+            campaign_state.restore(iso_root, st_live, expected_id=cid)
+            assert st_live.campaign_parent == cid
+            assert retry.failed_exit_free_modal(v_disk1) is None
+            assert retry.is_failed_exit_modal(v_disk1) is True
+            later_live = asyncio.run(
+                review_resume.recover_failed_exit_dismiss(DummyRun(v_disk2), iso_root, st_live, cid, v_disk1, guard)
+            )
+            rep_live = asyncio.run(produce._scout_live_scene(DummyRun(), later_live, st_live, 8, guard))
+            assert rep_live["screen"] == "setup_modal"
+            assert rep_live["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}
+            tap_live = rep_live["planned_tap"]
+            assert tap_live is not None
+            assert tap_live["label"] == "X プロデュース 終了"
+            assert produce._anchored_tap(later_live, tap_live) is True
+            assert tap_live["point"][0] == pytest.approx(0.3037, abs=0.002)
+            assert tap_live["point"][1] == pytest.approx(0.90625, abs=0.002)
+            assert guard.check_tap(later_live, tap_live["label"], tap_live["reason"])["decision"] == "allow"
