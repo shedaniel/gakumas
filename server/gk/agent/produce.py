@@ -3475,9 +3475,14 @@ def inspect_produce_screen(
                 kind = "unknown"
                 cues = ("in_produce_transition",)
                 summary = "transient support ability toast"
+    is_pitem_popup_shadow = (
+        kind == "popup_reward"
+        and "pitem_popup" in cues
+        and acquired_item is not None
+    )
     if (
         not danger.dangerous
-        and kind == "event_choice"
+        and (kind == "event_choice" or is_pitem_popup_shadow)
         and v.dialog is None
         and danger.in_consult_shop
         and _consult_card_receipt_layout(v) is not None
@@ -3485,9 +3490,10 @@ def inspect_produce_screen(
         kind = "consult"
         cues = ("相談", "card_receipt")
         summary = "相談 (card receipt overlay)"
+        acquired_item = None
     elif (
         not danger.dangerous
-        and kind in ("unknown", "event_choice")
+        and (kind in ("unknown", "event_choice") or is_pitem_popup_shadow)
         and v.dialog is None
         and not danger.in_consult_shop
         and (unlabeled_receipt := _unlabeled_card_receipt_layout(v)) is not None
@@ -3496,6 +3502,7 @@ def inspect_produce_screen(
         kind = "popup_reward"
         cues = ("card_popup",)
         summary = f"reward popup (card_popup: {acquired_card})"
+        acquired_item = None
     if not danger.dangerous and kind != "lesson_or_exam":
         from gk.agent import battle_targets, pile_scan
 

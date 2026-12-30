@@ -26339,3 +26339,213 @@ def test_wave71j_step4_confirm_fail_closed_on_dimmed_or_ap_refill():
         assert produce._find_step4_start_control(v_danger) is None
         with pytest.raises(GuardBlocked):
             guard.check_tap(v_danger, bad_btn_text, "test")
+
+
+def test_wave71m_consult_card_receipt_shadowed_by_pitem_popup_dismisses_and_resumes(tmp_path: Path):
+    """Wave 71M: a `相談` skill-card purchase receipt (`あのときの約束+`) whose rainbow banner
+    fuzzy-matches a near-homograph P-item (`あの日の約束+`) in Rust `inspect_produce_screen`
+    must reclassify as `consult` (`card_receipt`), clear the bogus `acquired_item`, plan a
+    guarded dismiss tap on the banner, and resume cleanly via `produce_play(resume_campaign=...)`.
+    """
+    consult_card_receipt = {
+        "ts": 1798608845.2897751,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "相談", "state": "secondary"},
+            {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基准 950", "state": "secondary"},
+            {"kind": "button", "box": [0.0648, 0.1375, 0.2093, 0.1177], "text": "20", "state": "dim", "badge": True},
+            {"kind": "button", "box": [0.0685, 0.2625, 0.2056, 0.0375], "text": "カスタマイズ確認", "state": "secondary"},
+            {"kind": "button", "box": [0.3556, 0.5979, 0.2889, 0.0458], "text": "あのときの約束+", "state": "secondary"},
+            {"kind": "button", "box": [0.0833, 0.6271, 0.1926, 0.026], "text": "P", "state": "dim"},
+            {"kind": "button", "box": [0.1056, 0.6594, 0.7889, 0.0448], "text": "あのときの約束+", "state": "primary"},
+            {"kind": "button", "box": [0.8519, 0.9167, 0.1111, 0.0625], "text": "三", "state": "dim"},
+            {"kind": "text", "box": [0.4463, 0.0396, 0.1519, 0.0292], "text": "31/33"},
+            {"kind": "text", "box": [0.5389, 0.074, 0.0685, 0.0281], "text": "20"},
+            {"kind": "text", "box": [0.2852, 0.1365, 0.3019, 0.0271], "text": "あのときの約束+"},
+            {"kind": "text", "box": [0.1815, 0.7135, 0.1981, 0.025], "text": "好印象消費3"},
+            {"kind": "text", "box": [0.1833, 0.7417, 0.4611, 0.024], "text": "やる気が3以上の場合、使用可"},
+            {"kind": "text", "box": [0.2444, 0.7688, 0.6111, 0.0271], "text": "元気+20(やる気効果を1.5倍適用)"},
+            {"kind": "text", "box": [0.2463, 0.799, 0.4741, 0.024], "text": "元気の150％分パラメータ上昇"},
+            {"kind": "text", "box": [0.25, 0.8281, 0.5019, 0.0208], "text": "やる気の250％分パラメータ上昇"},
+            {"kind": "text", "box": [0.1148, 0.8552, 0.3704, 0.0229], "text": "重複不可レッスン中1回"},
+            {"kind": "tile", "box": [0.3519, 0.4271, 0.2981, 0.1875], "class": "card", "text": "あのときの約束"},
+            {"kind": "tile", "box": [0.0667, 0.1385, 0.2037, 0.1146], "class": "card", "text": "あのときの約束"},
+            {"kind": "tile", "box": [0.7352, 0.376, 0.1778, 0.1], "class": "card", "text": "本番前夜"},
+        ],
+    }
+    v = produce._as_view(consult_card_receipt)
+    info = produce.inspect_produce_screen(v)
+    assert info.kind == "consult"
+    assert info.cues == ("相談", "card_receipt")
+    assert info.acquired_item is None
+
+    st = produce.ProduceState(
+        run_id="w71m-synth",
+        week=17,
+        p_points=20,
+        dry_run=False,
+        deck=["ステップの基本", "あのときの約束+"],
+        items=["星のリトルプリンス"],
+    )
+    st.prior_history = [
+        {
+            "ts": 1798608806.9993122,
+            "step": 336,
+            "week": 17,
+            "screen": "consult",
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "confirm_exchange",
+                    "item_kind": "buy_card",
+                    "target": "あのときの約束+",
+                    "slot": [6, 4],
+                    "price": 150,
+                },
+                "options": [],
+            },
+            "planned_tap": {"label": "交換", "point": [0.69815, 0.90625]},
+        }
+    ]
+    rep = produce.scout_scene(consult_card_receipt, st)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "acquired_card": "あのときの約束+",
+    }
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] == "あのときの約束+"
+    assert ProduceGuard().check_tap(v, tap["label"], tap["reason"])["decision"] == "allow"
+    assert "あの日の約束+" not in st.items
+
+    # Outside `相談`, the same near-homograph card reveal must classify as `card_popup`, not `pitem_popup`.
+    unlabeled_card_receipt = {
+        "ts": 1798608900.0,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "活動支給", "state": "secondary"},
+            {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審査基準 950", "state": "secondary"},
+            {"kind": "button", "box": [0.3556, 0.5979, 0.2889, 0.0458], "text": "あのときの約束+", "state": "secondary"},
+            {"kind": "button", "box": [0.1056, 0.6594, 0.7889, 0.0448], "text": "あのときの約束+", "state": "primary"},
+            {"kind": "text", "box": [0.1815, 0.7135, 0.1981, 0.025], "text": "好印象消費3"},
+            {"kind": "text", "box": [0.1833, 0.7417, 0.4611, 0.024], "text": "やる気が3以上の場合、使用可"},
+            {"kind": "text", "box": [0.2444, 0.7688, 0.6111, 0.0271], "text": "元気+20(やる気効果を1.5倍適用)"},
+            {"kind": "text", "box": [0.2463, 0.799, 0.4741, 0.024], "text": "元気の150％分パラメータ上昇"},
+            {"kind": "text", "box": [0.25, 0.8281, 0.5019, 0.0208], "text": "やる気の250％分パラメータ上昇"},
+            {"kind": "text", "box": [0.1148, 0.8552, 0.3704, 0.0229], "text": "重複不可レッスン中1回"},
+            {"kind": "tile", "box": [0.3519, 0.4271, 0.2981, 0.1875], "class": "card", "text": "あのときの約束"},
+        ],
+    }
+    u_info = produce.inspect_produce_screen(produce._as_view(unlabeled_card_receipt))
+    assert u_info.kind == "popup_reward"
+    assert u_info.cues == ("card_popup",)
+    assert u_info.acquired_card == "あのときの約束+"
+    assert u_info.acquired_item is None
+
+    # Live Run #30 saved-frame + campaign_state.restore + produce_play resume replay in isolated tmp_path.
+    saved_scene = Path("/tmp/run30_kotone_paused11_scene.json")
+    saved_run = Path("/media/gakumas/data/produce/runs/20261230-050224-初-legend-藤田ことね_ガラクタロード_.json")
+    if saved_scene.is_file() and saved_run.is_file():
+        from gk.agent import campaign_state
+
+        raw = json.loads(saved_scene.read_text())
+        live_scene = dict(raw["payload"], ts=raw["ts"])
+        run_data = json.loads(saved_run.read_text())
+        replay_dir = tmp_path / "run30_replay"
+        rdir = produce.runs_dir(replay_dir)
+        for src in [*run_data.get("campaign_sources", []), run_data["run_id"]]:
+            src_path = saved_run.parent / f"{src}.json"
+            if src_path.is_file():
+                (rdir / f"{src}.json").symlink_to(src_path.resolve())
+        resumed = produce.ProduceState(
+            run_id="wave71m-live-replay",
+            scenario=run_data["scenario"],
+            difficulty=run_data["difficulty"],
+            idol=run_data["idol"],
+            plan=run_data["plan"],
+            dry_run=False,
+        )
+        campaign_state.restore(replay_dir, resumed, expected_id=run_data["run_id"])
+        live_rep = produce.scout_scene(live_scene, resumed)
+        assert live_rep["screen"] == "popup_reward"
+        assert live_rep["recommendation"] == {
+            "action": "dismiss_popup",
+            "receipt_only": True,
+            "acquired_card": "あのときの約束+",
+        }
+        live_tap = live_rep["planned_tap"]
+        assert live_tap is not None and live_tap["label"] == "あのときの約束+"
+        assert ProduceGuard().check_tap(produce._as_view(live_scene), live_tap["label"], live_tap["reason"])["decision"] == "allow"
+
+        # Full produce_play(resume_campaign=...) acceptance on the parked W17 receipt screen.
+        s1 = produce._as_view(dict(live_scene, ts=live_scene["ts"]))
+        s2 = produce._as_view(dict(live_scene, ts=live_scene["ts"] + 1.0))
+        s3 = produce._as_view(dict(live_scene, ts=live_scene["ts"] + 2.0))
+        r = FakeProduceRun(
+            [s1, s2, s3],
+            args={
+                "resume_campaign": run_data["run_id"],
+                "dry_run": "0",
+                "max_steps": "1",
+            },
+            data_dir=replay_dir,
+        )
+        out = asyncio.run(produce.produce_play(r))
+        assert not out.startswith("stopped safely"), out
+        assert len(r.taps) == 1
+        assert r.taps[0][0] == "あのときの約束+"
+
+
+def test_wave71m_pitem_popup_shadow_fail_closed_negatives():
+    """Wave 71M fail-closed negatives:
+    1. Unverified `相談` card receipt without a matching prior `confirm_exchange` waits safely.
+    2. Genuine P-item popup (no centered card tile / card effects) stays `pitem_popup`.
+    3. Card receipt with an extra primary action button fails closed (`_consult_card_receipt_layout` is None).
+    """
+    base_elements = [
+        {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "相談", "state": "secondary"},
+        {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基准 950", "state": "secondary"},
+        {"kind": "button", "box": [0.0685, 0.2625, 0.2056, 0.0375], "text": "カスタマイズ確認", "state": "secondary"},
+        {"kind": "button", "box": [0.0833, 0.6271, 0.1926, 0.026], "text": "P", "state": "dim"},
+        {"kind": "button", "box": [0.3556, 0.5979, 0.2889, 0.0458], "text": "あのときの約束+", "state": "secondary"},
+        {"kind": "button", "box": [0.1056, 0.6594, 0.7889, 0.0448], "text": "あのときの約束+", "state": "primary"},
+        {"kind": "text", "box": [0.4463, 0.0396, 0.1519, 0.0292], "text": "31/33"},
+        {"kind": "text", "box": [0.5389, 0.074, 0.0685, 0.0281], "text": "20"},
+        {"kind": "text", "box": [0.1815, 0.7135, 0.1981, 0.025], "text": "好印象消費3"},
+        {"kind": "text", "box": [0.1833, 0.7417, 0.4611, 0.024], "text": "やる気が3以上の場合、使用可"},
+        {"kind": "text", "box": [0.2444, 0.7688, 0.6111, 0.0271], "text": "元気+20(やる気効果を1.5倍適用)"},
+        {"kind": "text", "box": [0.2463, 0.799, 0.4741, 0.024], "text": "元気の150％分パラメータ上昇"},
+        {"kind": "text", "box": [0.25, 0.8281, 0.5019, 0.0208], "text": "やる気の250％分パラメータ上昇"},
+        {"kind": "tile", "box": [0.3519, 0.4271, 0.2981, 0.1875], "class": "card", "text": "あのときの約束"},
+        {"kind": "tile", "box": [0.7352, 0.376, 0.1778, 0.1], "class": "card", "text": "本番前夜"},
+    ]
+    # 1. No prior confirm_exchange -> fail closed with wait_shop and no tap.
+    st_unverified = produce.ProduceState(run_id="w71m-unverified", week=17, p_points=20, dry_run=False)
+    rep_unverified = produce.scout_scene({"ts": 100.0, "size": [540, 960], "elements": base_elements}, st_unverified)
+    assert rep_unverified["screen"] == "consult"
+    assert rep_unverified["recommendation"]["action"] == "wait_shop"
+    assert rep_unverified["planned_tap"] is None
+
+    # 2. Genuine P-item popup (no card tile, P-item trigger text) stays `popup_reward` (`pitem_popup`).
+    genuine_pitem = {
+        "ts": 101.0,
+        "size": [540, 960],
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "相談", "state": "secondary"},
+            {"kind": "button", "box": [0.1056, 0.6594, 0.7889, 0.0448], "text": "あの日の約束+", "state": "primary"},
+            {"kind": "text", "box": [0.1815, 0.7135, 0.55, 0.025], "text": "ターン開始時、やる気+2"},
+            {"kind": "tile", "box": [0.3519, 0.4271, 0.2981, 0.1875], "class": "item", "text": "あの日の約束"},
+        ],
+    }
+    p_info = produce.inspect_produce_screen(produce._as_view(genuine_pitem))
+    assert p_info.kind == "popup_reward"
+    assert "pitem_popup" in p_info.cues
+    assert p_info.acquired_item == "あの日の約束+"
+
+    # 3. Extra primary button alongside banner -> layout guard rejects.
+    extra_primary = [
+        *base_elements,
+        {"kind": "button", "box": [0.55, 0.88, 0.30, 0.05], "text": "交換する", "state": "primary"},
+    ]
+    assert produce._consult_card_receipt_layout(produce._as_view({"ts": 102.0, "size": [540, 960], "elements": extra_primary})) is None
