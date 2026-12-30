@@ -6418,9 +6418,20 @@ def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
 
 
 _EVENT_LEADING_ICON_PUNCT = "「」『』|｜§ß•・●○◆◇■□△▲▼▽☆★♪♫"
+_CHOICE_ICON_PUNCT_SET = frozenset(_EVENT_LEADING_ICON_PUNCT)
+_CHOICE_ICON_DELIM_CHARS = frozenset("」』)]>|｜")
 _CHOICE_ICON_CHARS = frozenset(_EVENT_LEADING_ICON_PUNCT + "()[]<>日县区田目口ロ因回月且白自貝具百申由甲四皿円国図団園以鸽〇◯◎◉")
 _CHOICE_DIGIT_UNITS = ("回", "位", "個", "%", "倍", "枚", "人", "タ", "周", "P", "pt", "点", "話", "章", "週")
 _CHOICE_COST_BADGE_RE = re.compile(r"^[Pp]?[-−+]\d{1,3}$")
+
+
+def _is_choice_icon_prefix(prefix: str) -> bool:
+    """True when `prefix` (len <= 2) is an icon-glyph OCR artifact: known icon/ASCII chars or `<non-digit><closing-delim>`."""
+    if not prefix:
+        return True
+    if all(ch.isascii() or ch in _CHOICE_ICON_CHARS for ch in prefix):
+        return True
+    return len(prefix) == 2 and not prefix[0].isdigit() and prefix[1] in _CHOICE_ICON_DELIM_CHARS
 
 
 def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
@@ -6437,6 +6448,16 @@ def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
         suf += 1
     pa, pb = a[:len(a) - suf], b[:len(b) - suf]
     shared = a[len(a) - suf:] if suf else ""
+    if (
+        suf >= 3
+        and len(pa) == 1
+        and len(pb) == 1
+        and shared[0] in _CHOICE_ICON_DELIM_CHARS
+    ):
+        pa += shared[0]
+        pb += shared[0]
+        shared = shared[1:]
+        suf -= 1
     if suf < 2:
         return None
     da = any(ch.isdigit() for ch in pa)
@@ -6469,13 +6490,16 @@ def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
         return None
     if (da and len(pa) > 1) or (db and len(pb) > 1):
         return None
-    # One-sided 1-char leading icon-prefix OCR artifact on a >=2-char core (e.g. `鸽水星` <-> `水星`, `县金星` <-> `金星`).
+    # One-sided 1-char leading icon-prefix OCR artifact on a >=2-char core (e.g. `鸽水星` <-> `水星`, `县金星` <-> `金星`),
+    # or an unseen 1-char non-digit icon glyph paired with an unambiguous icon-punctuation prefix (`嬰千秋楽` <-> `ß千秋楽`).
     if (len(pa) == 1 and not pb) or (len(pb) == 1 and not pa):
         return shared
-    if not (
-        all(ch.isascii() or ch in _CHOICE_ICON_CHARS for ch in pa)
-        and all(ch.isascii() or ch in _CHOICE_ICON_CHARS for ch in pb)
+    if (
+        (len(pa) == 1 and not pa.isdigit() and pb and all(ch in _CHOICE_ICON_PUNCT_SET for ch in pb))
+        or (len(pb) == 1 and not pb.isdigit() and pa and all(ch in _CHOICE_ICON_PUNCT_SET for ch in pa))
     ):
+        return shared
+    if not (_is_choice_icon_prefix(pa) and _is_choice_icon_prefix(pb)):
         return None
     return shared
 

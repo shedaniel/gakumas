@@ -1352,3 +1352,142 @@ def test_wave73e_saved_frame_paused30_replay(monkeypatch, tmp_path):
 
     verdict = ProduceGuard().check_tap(v, report["planned_tap"]["label"], report["planned_tap"]["reason"])
     assert verdict["decision"] == "allow"
+
+
+def test_wave73p_event_choice_icon_delimiter_prefix_unit_and_fail_closed():
+    """Wave 73P: `<non-digit><closing-delim>` and 1-char-vs-icon-punct prefixes converge cleanly while semantic/numeric/opening-quote/1-char diffs fail closed."""
+    from gk.agent import terminal
+
+    for a, b, expected in (
+        ("息 」トリ", "ßトリ", "トリ"),
+        ("息」トリ", "トリ", "トリ"),
+        ("息」トリ", "日」トリ", "トリ"),
+        ("息』トリ", "ßトリ", "トリ"),
+        ("鳥]トリ", "ßトリ", "トリ"),
+        ("鳥|トリ", "トリ", "トリ"),
+        ("嬰千秋楽", "ß千秋楽", "千秋楽"),
+        ("嬰千秋楽", "千秋楽", "千秋楽"),
+    ):
+        assert produce._converge_choice_icon_prefix(a, b) == expected, (a, b)
+        assert produce._converge_choice_icon_prefix(b, a) == expected, (b, a)
+        assert terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert terminal._event_choice_labels_equivalent(b, a), (b, a)
+
+    assert produce._converge_choice_icon_prefix("赤にする", "日にする") is None
+    assert produce._converge_choice_icon_prefix("日にする", "赤にする") is None
+
+    for a, b in (
+        ("赤にする", "青にする"),
+        ("息「トリ", "トリ"),
+        ("息「トリ", "ßトリ"),
+        ("1)テスト", "テスト"),
+        ("1)テスト", "ßテスト"),
+        ("息」星", "ß星"),
+        ("息」トリ", "青トリ"),
+        ("息テスト", "青テスト"),
+        ("金星", "水星"),
+    ):
+        assert produce._converge_choice_icon_prefix(a, b) is None, (a, b)
+        assert produce._converge_choice_icon_prefix(b, a) is None, (b, a)
+        assert not terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert not terminal._event_choice_labels_equivalent(b, a), (b, a)
+
+
+def test_wave73p_saved_frame_paused41_replay_and_fail_closed(monkeypatch, tmp_path):
+    """Wave 73P: tmp_path-isolated replay of W6 授業 paused41 (`["千秋楽", "息」トリ", "こけら落とし"]` -> `ßトリ` / `嬰千秋楽`)."""
+    from dataclasses import replace
+    from gk.agent.produce_guard import ProduceGuard
+
+    data = CONFIG.data
+    if not (data / "master/produce_hajime_legend.json").exists():
+        pytest.skip("requires produce-006 extract")
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    paused41_payload = {
+        "ms": 517,
+        "size": [540, 960],
+        "misses": 24,
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0292, 0.2222, 0.0917], "text": "授業", "score": 1.0, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "button", "box": [0.7333, 0.0292, 0.2222, 0.0917], "text": "審查基准 300", "score": 0.905, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "button", "box": [0.2593, 0.049, 0.1519, 0.0292], "text": "6", "score": 0.888, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "icon", "box": [0.2111, 0.1865, 0.1481, 0.1052], "text": "350", "score": 0.999},
+            {"kind": "icon", "box": [0.4593, 0.2, 0.1222, 0.0906], "text": "311", "score": 1.0},
+            {"kind": "button", "box": [0.1407, 0.4073, 0.7815, 0.0917], "text": "ボーカル上昇+150 やる気関係のスキルカードを選択して獲得", "score": 0.983, "fill": [246, 245, 245], "state": "secondary"},
+            {"kind": "button", "box": [0.8259, 0.499, 0.1204, 0.0333], "text": "6", "score": 0.998, "fill": [76, 70, 71], "state": "dim"},
+            {"kind": "button", "box": [0.0556, 0.5167, 0.8889, 0.0583], "text": "千秋楽", "score": 0.998, "fill": [242, 53, 132], "state": "primary"},
+            {"kind": "button", "box": [0.0741, 0.5958, 0.8519, 0.0583], "text": "ßトリ", "score": 0.688, "fill": [213, 201, 194], "state": "secondary"},
+            {"kind": "button", "box": [0.0741, 0.675, 0.8519, 0.0583], "text": "こけら落とし", "score": 1.0, "fill": [213, 196, 184], "state": "secondary"},
+            {"kind": "button", "box": [0.7889, 0.9187, 0.1741, 0.0375], "text": "Ⅷ早送り", "score": 0.777, "fill": [233, 110, 31], "state": "primary"},
+            {"kind": "text", "box": [0.4444, 0.049, 0.1556, 0.0302], "text": "31/31", "score": 0.996},
+            {"kind": "text", "box": [0.5352, 0.0833, 0.0741, 0.0292], "text": "75", "score": 0.998},
+            {"kind": "text", "box": [0.2111, 0.1427, 0.1352, 0.0302], "text": "+150", "score": 0.984},
+            {"kind": "text", "box": [0.6833, 0.2573, 0.1185, 0.0333], "text": "500", "score": 0.997},
+            {"kind": "text", "box": [0.6907, 0.6604, 0.2278, 0.026], "text": "国トラブル追加", "score": 0.747},
+        ],
+        "ts": 1798673046.6909268,
+    }
+    scene_file = tmp_path / "paused41_scene.json"
+    scene_file.write_text(json.dumps({"topic": "scene", "payload": paused41_payload}, ensure_ascii=False), encoding="utf-8")
+    step291_view = View.parse(json.loads(scene_file.read_text(encoding="utf-8"))["payload"])
+
+    step290_view = View(
+        [
+            El(kind="button", box=(0.0444, 0.0292, 0.2222, 0.0917), text="授業", state="secondary"),
+            El(kind="button", box=(0.7889, 0.9187, 0.1741, 0.0375), text="Ⅷ早送り", state="primary"),
+            El(kind="button", box=(0.0741, 0.5167, 0.8519, 0.0583), text="千秋楽", state="secondary"),
+            El(kind="button", box=(0.0741, 0.5958, 0.8519, 0.0583), text="息 」トリ", state="secondary"),
+            El(kind="button", box=(0.0741, 0.675, 0.8519, 0.0583), text="こけら落とし", state="secondary"),
+        ],
+        1798672875.1,
+    )
+
+    st = produce.ProduceState(
+        run_id="wave73p-replay",
+        week=6,
+        plan="ロジック",
+        stamina=31,
+        max_stamina=31,
+        p_points=75,
+        stats={"vo": 350, "da": 311, "vi": 489},
+    )
+    rep290 = produce.scout_scene(step290_view, st)
+    assert rep290["recommendation"]["action"] == "preview_choice"
+    assert rep290["recommendation"]["choice_index"] == 0
+    assert rep290["recommendation"]["review"]["labels"] == ["千秋楽", "息」トリ", "こけら落とし"]
+    st.history.append(rep290)
+
+    # Step 291 (`ßトリ` with `千秋楽` selected) converges cleanly and advances to choice 1 (`ßトリ`).
+    rep291 = produce.scout_scene(step291_view, st)
+    rec291 = rep291["recommendation"]
+    assert rep291["screen"] == "event_choice"
+    assert rec291["action"] == "preview_choice"
+    assert rec291["choice_index"] == 1
+    assert rec291["review"]["labels"] == ["千秋楽", "トリ", "こけら落とし"]
+    assert rec291["review"]["previews"][0] == "ボーカル上昇+150やる気関係のスキルカードを選択して獲得"
+    assert rep291["planned_tap"] is not None
+    assert rep291["planned_tap"]["label"] == "ßトリ"
+    assert produce._anchored_tap(step291_view, rep291["planned_tap"])
+    assert ProduceGuard().check_tap(step291_view, rep291["planned_tap"]["label"])["decision"] == "allow"
+
+    # Step 292 variant (`嬰千秋楽` + `ßトリ`) also converges cleanly.
+    step292_view = View(
+        [replace(e, text="嬰千秋楽") if e.text == "千秋楽" else e for e in step291_view.elements],
+        step291_view.ts + 1.0,
+    )
+    rep292 = produce.scout_scene(step292_view, st)
+    assert rep292["recommendation"]["action"] == "preview_choice"
+    assert rep292["recommendation"]["choice_index"] == 1
+    assert rep292["recommendation"]["review"]["labels"] == ["千秋楽", "トリ", "こけら落とし"]
+    assert rep292["planned_tap"] is not None and rep292["planned_tap"]["label"] == "ßトリ"
+
+    # Fail-closed negative: genuine choice change (`青トリ` or `水星`) still stops safely.
+    for changed in ("青トリ", "水星"):
+        bad_view = View(
+            [replace(e, text=changed) if e.text == "ßトリ" else e for e in step291_view.elements],
+            step291_view.ts + 2.0,
+        )
+        rep_bad = produce.scout_scene(bad_view, st)
+        assert rep_bad["recommendation"]["action"] == "wait_event_effects", changed
+        assert rep_bad["recommendation"]["reason"] == "Event or selection changed unexpectedly", changed
+        assert rep_bad["planned_tap"] is None, changed
