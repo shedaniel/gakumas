@@ -308,6 +308,75 @@ def evidence(piles: dict, tab: int | None, pages: int, repeated: bool) -> dict:
                 observed_count=total, tab_count=tab, complete=exact and repeated)
 
 
+def _rule_contains(effects: list, predicate) -> bool:
+    for eff in effects or ():
+        if not isinstance(eff, dict):
+            continue
+        if predicate(eff):
+            return True
+        for branch in ("then", "else"):
+            if _rule_contains(eff.get(branch) or (), predicate):
+                return True
+    return False
+
+
+def _has_turn1_score_trigger(item_rules: list, turn1_type: str | None) -> bool:
+    """Whether any compiled P-item rule can add score at Turn 1 start before any card play."""
+    def _adds_score(eff: dict) -> bool:
+        return eff.get("do") in ("score", "score_pct")
+
+    def _matches_turn1(eff: dict) -> bool:
+        if eff.get("do") == "trigger" and eff.get("event") == "turn_start":
+            cond = eff.get("cond")
+            if isinstance(cond, dict) and cond.get("test") == "turn_type":
+                if not turn1_type or cond.get("name") != turn1_type:
+                    return False
+            return _rule_contains(eff.get("then") or (), _adds_score)
+        if eff.get("do") == "stage_start":
+            return _rule_contains(eff.get("then") or (), _adds_score)
+        return False
+
+    return any(_rule_contains(rules, _matches_turn1) for rules in (item_rules or ()))
+
+
+def _has_stage_start_remove_basic(item_rules: list) -> bool:
+    """Whether any compiled P-item rule moves 「基本」 cards to 除外 at stage start."""
+    def _is_remove_basic(eff: dict) -> bool:
+        return eff.get("do") == "zone" and eff.get("op") == "remove_basic"
+
+    def _at_stage_start(eff: dict) -> bool:
+        return eff.get("do") == "stage_start" and _rule_contains(eff.get("then") or (), _is_remove_basic)
+
+    return any(_rule_contains(rules, _at_stage_start) for rules in (item_rules or ()))
+
+
+def turn1_passive_opening_score(
+    counts: dict | None,
+    zones: dict | None,
+    item_rules: list,
+    turn1_type: str | None,
+) -> bool:
+    """Whether a non-zero Turn-1 HUD score is explained by a Turn-1 passive P-item with zero cards played.
+
+    Strictly fail-closed: requires `捨札 == 0`, every card in `除外` (if any) to be a 「基本」 card
+    explained by a `stage_start` `remove_basic` item, and a compiled `turn_start`/`stage_start`
+    scoring P-item applicable to `turn1_type`.
+    """
+    if not isinstance(counts, dict) or not isinstance(zones, dict):
+        return False
+    if counts.get("捨札", 0) != 0 or len(zones.get("捨札") or ()) != 0:
+        return False
+    removed = list(zones.get("除外") or ())
+    if counts.get("除外", 0) != len(removed):
+        return False
+    if removed:
+        if not _has_stage_start_remove_basic(item_rules):
+            return False
+        if any("基本" not in str(name) for name in removed):
+            return False
+    return _has_turn1_score_trigger(item_rules, turn1_type)
+
+
 def verified_opening_read(report: dict | None, deck: list[str] | None) -> bool:
     """Whether an opening pile scan accounted for every card in `deck` across all zones.
 

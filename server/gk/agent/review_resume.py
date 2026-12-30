@@ -562,6 +562,22 @@ def archived_review(root, state, saved, *, allow_failed=False):
     read = cfg["deck_read"]
     hand = plays[0]["hand"]
     first_drink = next((p for p in combined if "drink_slots" in p), None)
+    if (not pre_row0_resume and not read.get("opening")
+            and cfg.get("from_turn") == 1 and read.get("source") == "piles"
+            and read.get("turn_at_scan") == 1 and read.get("complete") is True
+            and plays[0].get("turn") == 1
+            and plays[0].get("turns_left") == len(cfg.get("turns") or ())
+            and ((plays[0].get("hud") or {}).get("score") or 0) > 0
+            and pile_scan.turn1_passive_opening_score(
+                read.get("counts"),
+                read.get("zones"),
+                (cfg.get("rules") or {}).get("items") or (),
+                (cfg.get("turns") or (None,))[0],
+            )):
+        import copy
+        cfg = copy.deepcopy(cfg)
+        cfg["deck_read"]["opening"] = True
+        read = cfg["deck_read"]
     if not pre_row0_resume and (
             not read["opening"] or read["source"] != "piles" or read["counts"]["手札"] != len(hand)
             or plays[0]["turn"] != 1 or plays[0]["hand_partial"]

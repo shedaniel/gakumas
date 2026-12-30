@@ -411,15 +411,23 @@ def _passing_ranking_rows_verified(view: View, log_el, rank: int, score: int | N
 
 
 def _primary_next_fallback(view: View):
-    """Accept a unique primary '次' button below the ranking log row when OCR drops 'へ'."""
+    """Accept a unique bottom primary '次へ' button below the ranking log row when OCR drops/mangles it (e.g. '次', '7')."""
     if view.dialog:
+        return None
+    from gk.agent import produce_guard
+    if produce_guard.classify_danger(view).dangerous:
         return None
     logs = _log_elements(view)
     if len(logs) != 1:
         return None
     hits = [b for b in view.all("button")
             if norm(b.text) == "次" and b.state == "primary" and b.centre[1] > logs[0].centre[1]]
-    return hits[0] if len(hits) == 1 else None
+    if len(hits) == 1:
+        return hits[0]
+    btn = road.ranking_next_button(view, min_y=max(0.80, logs[0].centre[1]))
+    if btn is not None and btn.state == "primary":
+        return btn
+    return None
 
 
 def _ranking(view: View, context):

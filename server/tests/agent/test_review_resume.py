@@ -721,9 +721,9 @@ def test_run21_w18_pre_row0_resume_exam_ranking_recovery(monkeypatch, tmp_path):
     import asyncio
     import copy
     import hashlib
+    from pathlib import Path
     import shutil
     import time
-    from pathlib import Path
     from gk.agent.produce_guard import ProduceGuard
     from test_final_retry import Fresh
 
@@ -892,3 +892,296 @@ def test_run21_w18_pre_row0_resume_exam_ranking_recovery(monkeypatch, tmp_path):
     parent_path.write_text(json.dumps(bad_hp_parent, ensure_ascii=False))
     with pytest.raises(ValueError, match="unverified initial hand"):
         review_resume.archived_review(tmp_path, produce.ProduceState.from_dict(saved), saved, allow_failed=True)
+
+
+def test_turn1_passive_opening_score_helper_and_fail_closed():
+    """Wave 71N: `pile_scan.turn1_passive_opening_score` accepts a fresh Turn-1 passive
+    scoring P-item (with optional `stage_start remove_basic`) and fails closed otherwise."""
+    from gk.agent import pile_scan
+
+    da_score_item = [
+        {
+            "do": "trigger",
+            "event": "turn_start",
+            "then": [{"do": "score_pct", "res": "motivation", "pct": 50}],
+            "cond": {"test": "turn_type", "name": "da"},
+        }
+    ]
+    remove_basic_item = [
+        {
+            "do": "stage_start",
+            "then": [
+                {
+                    "do": "if",
+                    "cond": {"test": "deck_rarity_ge", "value": 21, "name": "R"},
+                    "then": [{"do": "heal", "amount": 7}, {"do": "zone", "op": "remove_basic"}],
+                }
+            ],
+        }
+    ]
+    counts = {"手札": 3, "山札": 20, "捨札": 0, "除外": 2}
+    zones = {"手札": ["A", "B", "C"], "山札": ["D"] * 20, "捨札": [], "除外": ["距離感の基本+", "仕草の基本+"]}
+
+    # Positive: Turn-1 `da` turn with matching `turn_start` score item + `remove_basic` item.
+    assert pile_scan.turn1_passive_opening_score(counts, zones, [da_score_item, remove_basic_item], "da") is True
+    # Positive: empty 除外 requires no `remove_basic` item.
+    empty_removed_counts = {"手札": 3, "山札": 22, "捨札": 0, "除外": 0}
+    empty_removed_zones = {"手札": ["A", "B", "C"], "山札": ["D"] * 22, "捨札": [], "除外": []}
+    assert pile_scan.turn1_passive_opening_score(empty_removed_counts, empty_removed_zones, [da_score_item], "da") is True
+
+    # Negative: wrong turn type (`vo` instead of `da`).
+    assert pile_scan.turn1_passive_opening_score(counts, zones, [da_score_item, remove_basic_item], "vo") is False
+    # Negative: no turn-1 scoring item.
+    assert pile_scan.turn1_passive_opening_score(counts, zones, [remove_basic_item], "da") is False
+    # Negative: non-zero discard (card already played).
+    played_counts = {"手札": 2, "山札": 20, "捨札": 1, "除外": 2}
+    played_zones = {**zones, "手札": ["A", "B"], "捨札": ["C"]}
+    assert pile_scan.turn1_passive_opening_score(played_counts, played_zones, [da_score_item, remove_basic_item], "da") is False
+    # Negative: non-基本 card in 除外 (a once-per-battle card already played).
+    once_zones = {**zones, "除外": ["距離感の基本+", "トキメキ"]}
+    assert pile_scan.turn1_passive_opening_score(counts, once_zones, [da_score_item, remove_basic_item], "da") is False
+    # Negative: 除外 non-empty without `stage_start remove_basic` item.
+    assert pile_scan.turn1_passive_opening_score(counts, zones, [da_score_item], "da") is False
+
+
+def test_exam_ranking_mangled_next_button_fallback_and_fail_closed():
+    """Wave 71N: `final_retry._primary_next_fallback` reuses `road.ranking_next_button`
+    to locate OCR-mangled `→ 次へ` (e.g. `7`) on `exam_ranking` and fails closed on
+    dialogs, dangerous screens, non-ranking screens, dim/narrow buttons, or ambiguity."""
+    import copy
+    import time
+
+    from gk.agent import final_retry, produce
+    from gk.agent.produce_guard import ProduceGuard
+
+    base_payload = {
+        "ms": 380, "size": [540, 960], "misses": 18, "ts": time.time(),
+        "elements": [
+            {"kind": "text", "box": [0.0333, 0.2271, 0.1593, 0.0646], "text": "1st", "score": 0.983},
+            {"kind": "text", "box": [0.2944, 0.2615, 0.2, 0.0281], "text": "400,210pt", "score": 0.969},
+            {"kind": "text", "box": [0.0278, 0.3344, 0.1815, 0.0813], "text": "2nd", "score": 0.981},
+            {"kind": "text", "box": [0.2944, 0.374, 0.2, 0.0281], "text": "255,331pt", "score": 0.978},
+            {"kind": "button", "box": [0.037, 0.4302, 0.6296, 0.1052], "text": "3rd 藤田ことね 172,111pt", "score": 0.963, "state": "dim"},
+            {"kind": "button", "box": [0.6667, 0.4302, 0.2963, 0.1052], "text": "ログ", "score": 0.976, "state": "dim"},
+            {"kind": "button", "box": [0.0278, 0.8615, 0.2556, 0.0448], "text": "再挑戦", "score": 0.987, "state": "secondary"},
+            {"kind": "text", "box": [0.0241, 0.8354, 0.1333, 0.0292], "text": "あと3回", "score": 0.992},
+            {"kind": "button", "box": [0.3222, 0.8542, 0.3556, 0.0625], "text": "7", "score": 0.803, "state": "primary"},
+        ],
+    }
+
+    # Positive: unique wide bottom primary button OCR'd as `7` passes guard check_tap.
+    v = produce._as_view(base_payload)
+    btn = final_retry._primary_next_fallback(v)
+    assert btn is not None and btn.text == "7" and btn.state == "primary"
+    assert ProduceGuard().check_tap(v, btn.text, "keep final")["decision"] == "allow"
+
+    # Negative: dialog open -> None.
+    with_dialog = copy.deepcopy(base_payload)
+    with_dialog["elements"].append({"kind": "dialog", "box": [0.1, 0.2, 0.8, 0.5], "text": "確認", "score": 0.99})
+    assert final_retry._primary_next_fallback(produce._as_view(with_dialog)) is None
+
+    # Negative: dangerous keyword on screen -> None.
+    with_danger = copy.deepcopy(base_payload)
+    with_danger["elements"].append({"kind": "text", "box": [0.1, 0.1, 0.3, 0.04], "text": "ジュエル購入", "score": 0.99})
+    assert final_retry._primary_next_fallback(produce._as_view(with_danger)) is None
+
+    # Negative: non-ranking screen (no ログ row) -> None.
+    no_log = copy.deepcopy(base_payload)
+    no_log["elements"] = [e for e in no_log["elements"] if e["text"] != "ログ"]
+    assert final_retry._primary_next_fallback(produce._as_view(no_log)) is None
+
+    # Negative: two bottom primary buttons -> None.
+    two_primaries = copy.deepcopy(base_payload)
+    two_primaries["elements"][6]["state"] = "primary"
+    assert final_retry._primary_next_fallback(produce._as_view(two_primaries)) is None
+
+    # Negative: dim button -> None.
+    dim_next = copy.deepcopy(base_payload)
+    dim_next["elements"][-1]["state"] = "dim"
+    assert final_retry._primary_next_fallback(produce._as_view(dim_next)) is None
+
+    # Negative: narrow button -> None.
+    narrow_next = copy.deepcopy(base_payload)
+    narrow_next["elements"][-1]["box"] = [0.45, 0.8542, 0.12, 0.0625]
+    assert final_retry._primary_next_fallback(produce._as_view(narrow_next)) is None
+
+
+def test_run30_kotone_w18_passive_turn1_score_resume_and_fail_closed(monkeypatch, tmp_path):
+    """Wave 71N: Run #30 Kotone W18 final stopped on `exam_ranking` with
+    `incomplete opening deck scan` even though `read_piles` retried to 28/28 `complete: true`,
+    because Turn-1 `turn_start` P-item added 101 score before play (`opening: false`).
+    Resuming in isolated `tmp_path` recovers the verified opening, evaluates `produce_final_retry`,
+    plans tapping the OCR-mangled `→ 次へ` (`7`) passing `ProduceGuard.check_tap`, and fails closed
+    on genuinely incomplete scans or missing passive-score evidence."""
+    import asyncio
+    import copy
+    import hashlib
+    from pathlib import Path
+    import shutil
+    import time
+
+    from gk.agent import campaign_state, final_retry, produce
+    from gk.agent.produce_guard import ProduceGuard
+    from gk.config import CONFIG
+    from test_final_retry import Fresh
+
+    live_root = CONFIG.data
+    source = "20261230-054519-初-legend-藤田ことね_ガラクタロード_"
+    trace_name = "藤田ことね【ガラクタロード】-produce-final-1798609644.jsonl"
+    cfg_name = "藤田ことね【ガラクタロード】-produce-final-1798609644.config.json"
+    required = [
+        live_root / "produce/runs" / f"{source}.json",
+        live_root / "produce/evidence" / source / "events.jsonl",
+        live_root / "road/traces" / trace_name,
+        live_root / "road/traces" / cfg_name,
+    ]
+    if not all(p.exists() for p in required):
+        pytest.skip("Run #30 live evidence not present on this box")
+
+    # Copy full campaign chain into isolated tmp_path (NEVER touch live /media/gakumas/data).
+    cur_id = source
+    visited: set[str] = set()
+    while cur_id and cur_id not in visited:
+        visited.add(cur_id)
+        src_run = live_root / "produce/runs" / f"{cur_id}.json"
+        if not src_run.exists():
+            break
+        dst_run = tmp_path / "produce/runs" / f"{cur_id}.json"
+        dst_run.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_run, dst_run)
+        src_jsonl = live_root / "produce/runs" / f"{cur_id}.jsonl"
+        if src_jsonl.exists():
+            shutil.copy2(src_jsonl, tmp_path / "produce/runs" / f"{cur_id}.jsonl")
+        cur_id = json.loads(src_run.read_text()).get("campaign_parent")
+
+    for rel in (
+        f"produce/evidence/{source}/events.jsonl",
+        f"road/traces/{trace_name}",
+        f"road/traces/{cfg_name}",
+    ):
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(live_root / rel, dst)
+
+    saved = json.loads((tmp_path / "produce/runs" / f"{source}.json").read_text())
+    assert saved["history"][-1]["recommendation"] == {
+        "action": "stop_final_retry", "reason": "incomplete opening deck scan",
+    }
+
+    saved_scene_path = Path("/tmp/run30_kotone_paused12_scene.json")
+    if saved_scene_path.exists():
+        base_payload = json.loads(saved_scene_path.read_text())["payload"]
+    else:
+        base_payload = {
+            "ms": 380, "size": [540, 960], "misses": 18,
+            "elements": [
+                {"kind": "text", "box": [0.2944, 0.2229, 0.1741, 0.0333], "text": "花海 咲季", "score": 0.947},
+                {"kind": "text", "box": [0.2944, 0.2615, 0.2, 0.0281], "text": "400,210pt", "score": 0.969},
+                {"kind": "text", "box": [0.2926, 0.3333, 0.1778, 0.0354], "text": "有村麻央", "score": 1.0},
+                {"kind": "text", "box": [0.2944, 0.374, 0.2, 0.0281], "text": "255,331pt", "score": 0.978},
+                {"kind": "button", "box": [0.037, 0.4302, 0.6296, 0.1052], "text": "3rd 藤田ことね 172,111pt", "score": 0.963, "state": "dim"},
+                {"kind": "button", "box": [0.6667, 0.4302, 0.2963, 0.1052], "text": "ログ", "score": 0.976, "state": "dim"},
+                {"kind": "button", "box": [0.037, 0.6552, 0.9259, 0.1125], "text": "5th 森下ほのか 137,226Pt", "score": 0.979, "state": "dim"},
+                {"kind": "button", "box": [0.037, 0.7677, 0.9259, 0.0656], "text": "蔓日ユミ", "score": 0.987, "state": "dim"},
+                {"kind": "button", "box": [0.0278, 0.8615, 0.2556, 0.0448], "text": "再挑戦", "score": 0.987, "state": "secondary"},
+                {"kind": "text", "box": [0.1833, 0.1302, 0.0278, 0.0146], "text": "位", "score": 0.901},
+                {"kind": "text", "box": [0.0333, 0.2271, 0.1593, 0.0646], "text": "1st", "score": 0.983},
+                {"kind": "text", "box": [0.0278, 0.3344, 0.1815, 0.0813], "text": "2nd", "score": 0.981},
+                {"kind": "text", "box": [0.2944, 0.5604, 0.1741, 0.0323], "text": "花海 佑芽", "score": 0.917},
+                {"kind": "text", "box": [0.063, 0.5781, 0.1185, 0.0458], "text": "4th", "score": 0.997},
+                {"kind": "text", "box": [0.2944, 0.599, 0.2, 0.0281], "text": "139,211pt", "score": 0.975},
+                {"kind": "text", "box": [0.0481, 0.7927, 0.1352, 0.051], "text": "bth", "score": 0.895},
+                {"kind": "text", "box": [0.0241, 0.8354, 0.1333, 0.0292], "text": "あと3回", "score": 0.992},
+                {"kind": "button", "box": [0.3222, 0.8542, 0.3556, 0.0625], "text": "7", "score": 0.803, "state": "primary"},
+            ],
+        }
+
+    def ranking_scene():
+        payload = copy.deepcopy(base_payload)
+        payload["ts"] = time.time()
+        return produce._as_view(payload)
+
+    claim_unused = tmp_path / "unused-claim-run30.json"
+    monkeypatch.setattr(final_retry, "_claim_path", lambda *_: claim_unused)
+    guard = ProduceGuard()
+
+    # 1) Full isolated campaign_state.restore + review_resume.recover + final_retry.review:
+    #    evaluates keep_final (EV negative) and plans tapping OCR-mangled `7` (`→ 次へ`),
+    #    passing ProduceGuard.check_tap == "allow".
+    state = produce.ProduceState(
+        run_id="resume-run30-test",
+        scenario="初",
+        difficulty="legend",
+        idol="藤田ことね【ガラクタロード】",
+        dry_run=False,
+    )
+    campaign_state.restore(tmp_path, state, expected_id=source)
+    assert state.campaign_parent == source
+    first = ranking_scene()
+    run = Fresh([ranking_scene(), ranking_scene()])
+    later = asyncio.run(review_resume.recover(run, tmp_path, state, source, first, guard))
+    ctx = state.retry_context
+    assert ctx is not None and ctx.get("restriction") is None
+    assert ctx["config"]["deck_read"]["opening"] is True
+    assert len(ctx["config"]["deck"]) == 28
+
+    keep_dec = {
+        "retry": False,
+        "reason": "keep: limiting reshuffled turns / resampled opponents, mean gain -1071.7, SE 114.4, lower net gain -1296.0",
+        "semantics": "last", "delta": -1071.71, "lower_gain": -1295.97,
+        "midterm_included": True, "current_evaluation": 15603, "score_is_bound": False,
+        "scenarios": [{"ss_plus_probability": 0.0, "sss_probability": 0.0, "worse_probability": 1.0}],
+    }
+    monkeypatch.setattr(final_retry, "_evaluate", lambda c, o: keep_dec)
+    report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh = asyncio.run(final_retry.review(run, tmp_path, state, guard, later, report))
+    assert report["recommendation"]["action"] == "keep_final"
+    assert report["planned_tap"] is not None
+    assert report["planned_tap"]["label"] == "7"
+    assert guard.check_tap(fresh, report["planned_tap"]["label"], report["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2) Fail-closed negative cases (re-seal digest to isolate each invariant):
+    cfg_path = tmp_path / "road/traces" / cfg_name
+    ev_path = tmp_path / f"produce/evidence/{source}/events.jsonl"
+    orig_cfg_bytes = cfg_path.read_bytes()
+    orig_ev_text = ev_path.read_text()
+
+    def write_cfg_and_reseal(mutator):
+        mutated = json.loads(orig_cfg_bytes)
+        mutator(mutated)
+        raw = json.dumps(mutated, ensure_ascii=False).encode()
+        cfg_path.write_bytes(raw)
+        lines = []
+        for line in orig_ev_text.splitlines():
+            row = json.loads(line)
+            if row.get("event") == "trace_digest" and row.get("file") == cfg_name:
+                row["sha256"] = hashlib.sha256(raw).hexdigest()
+                row["bytes"] = len(raw)
+            lines.append(json.dumps(row, ensure_ascii=False))
+        ev_path.write_text("\n".join(lines) + "\n")
+
+    try:
+        # 2a) Genuinely incomplete opening deck scan (complete=False) fails closed.
+        write_cfg_and_reseal(lambda c: c["deck_read"].__setitem__("complete", False))
+        with pytest.raises(ValueError, match="unverified initial hand"):
+            review_resume.archived_review(tmp_path, produce.ProduceState.from_dict(saved), saved, allow_failed=True)
+
+        # 2b) Missing Turn-1 scoring P-item fails closed.
+        def strip_score_item(c):
+            c["rules"]["items"] = [
+                r for r in c["rules"]["items"]
+                if not any(isinstance(e, dict) and e.get("event") == "turn_start" for e in r)
+            ]
+        write_cfg_and_reseal(strip_score_item)
+        with pytest.raises(ValueError, match="unverified initial hand"):
+            review_resume.archived_review(tmp_path, produce.ProduceState.from_dict(saved), saved, allow_failed=True)
+
+        # 2c) Non-基本 card in 除外 fails closed (looks like a once-per-battle card was already played).
+        def put_non_basic_in_removed(c):
+            c["deck_read"]["zones"]["除外"][0] = "トキメキ"
+        write_cfg_and_reseal(put_non_basic_in_removed)
+        with pytest.raises(ValueError, match="unverified initial hand"):
+            review_resume.archived_review(tmp_path, produce.ProduceState.from_dict(saved), saved, allow_failed=True)
+    finally:
+        cfg_path.write_bytes(orig_cfg_bytes)
+        ev_path.write_text(orig_ev_text)

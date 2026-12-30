@@ -8348,7 +8348,18 @@ async def play_battle(
     # A battle resumed during added turns (ターン追加) often reads sched["current"]=None (now=1) with turns_left<=2.
     was_resumed = getattr(r, "road_resumed", False)
     r.road_resumed = False
-    is_resumed = now > 1 or was_resumed or (hud.get("score") or 0) > 0 or (
+    passive_t1_score = False
+    if now == 1 and not was_resumed and (hud.get("score") or 0) > 0:
+        from gk.exam.compiler import compile_item
+        raw_items = cached["items"] if cached else list(items.values())
+        compiled_items = [compile_item({"effects": txt})["rules"] for txt in (raw_items or ())]
+        passive_t1_score = pile_scan.turn1_passive_opening_score(
+            piles.get("counts"),
+            {z: list(piles.get(z) or ()) for z in pile_scan.ZONES},
+            compiled_items,
+            types[0] if types else None,
+        )
+    is_resumed = now > 1 or was_resumed or ((hud.get("score") or 0) > 0 and not passive_t1_score) or (
         sched["current"] is None and (hud.get("turns_left") or 0) <= 2)
     if is_resumed and cur and SequenceMatcher(None, norm(cur.get("idol") or ""), norm(r.args.get("idol") or "")).ratio() >= 0.75:
         # a battle resumed mid-way (game exit, a restart): the setup never showed, so the stage and the trace
@@ -9637,23 +9648,20 @@ def is_stage_ranking_result_screen(v: View) -> bool:
     return any(any(cue in norm(e.text) for cue in _STAGE_RANKING_CUES) for e in text_els)
 
 
-def road_ranking_next_button(v: View) -> El | None:
-    """Return the unique bottom primary `→ 次へ` button on a verified Idol Road / stage ranking screen.
+def ranking_next_button(v: View, *, min_y: float = 0.80) -> El | None:
+    """Return the unique bottom `→ 次へ` button on an already-verified non-dangerous ranking screen.
 
     Accepts either a readable bottom non-dim `次へ`/`終了`/`次`/`完了する` button or, when OCR mangles
-    `→ 次へ` to short noise (e.g. `刁`, `7`), a unique wide bottom `primary` button (`centre.y >= 0.80`,
-    `width >= 0.25`) that is not a forbidden tap label. Strictly fail-closed via
-    `is_stage_ranking_result_screen(v)`; zero hardcoded coordinates or idol names.
+    `→ 次へ` to short noise (e.g. `刁`, `7`), a unique wide bottom `primary` button (`centre.y >= min_y`,
+    `width >= 0.25`) that is not a forbidden tap label. Callers MUST verify the ranking screen first.
     """
-    if not is_stage_ranking_result_screen(v):
-        return None
     from gk.agent import produce_guard
 
     for e in v.all("button"):
         t = norm(e.text).lstrip("→>＞ ")
         if (
             e.state != "dim"
-            and e.centre[1] >= 0.80
+            and e.centre[1] >= min_y
             and t in ("次へ", "終了", "次", "完了する")
             and "履歴" not in norm(e.text)
         ):
@@ -9662,11 +9670,22 @@ def road_ranking_next_button(v: View) -> El | None:
         b
         for b in v.all("button")
         if b.state == "primary"
-        and b.centre[1] >= 0.80
+        and b.centre[1] >= min_y
         and b.box[2] >= 0.25
-        and not produce_guard.is_forbidden_tap_label(b.text)
     ]
-    return primaries[0] if len(primaries) == 1 else None
+    if len(primaries) == 1 and not produce_guard.is_forbidden_tap_label(primaries[0].text):
+        return primaries[0]
+    return None
+
+
+def road_ranking_next_button(v: View) -> El | None:
+    """Return the unique bottom primary `→ 次へ` button on a verified Idol Road / stage ranking screen.
+
+    Strictly fail-closed via `is_stage_ranking_result_screen(v)`; zero hardcoded coordinates or idol names.
+    """
+    if not is_stage_ranking_result_screen(v):
+        return None
+    return ranking_next_button(v)
 
 
 def shows_idol(v: View, idol: str) -> bool:
