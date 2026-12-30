@@ -320,12 +320,12 @@ def _find_projected_report(cache, base_key: str, choices: list[dict]):
 
 
 def _strip_leading_choice_icons(text: str) -> str:
-    """Strip up to 2 leading known icon-artifact chars when at least 3 semantic chars remain."""
+    """Strip up to 2 leading known icon-artifact chars when at least 2 semantic chars remain."""
     from gk.agent import produce
 
     s = text
     stripped = 0
-    while stripped < 2 and len(s) > 3 and s[0] in produce._CHOICE_ICON_CHARS:
+    while stripped < 2 and len(s) > 2 and s[0] in produce._CHOICE_ICON_CHARS:
         s = s[1:]
         stripped += 1
     return s
@@ -358,14 +358,12 @@ def _event_choice_labels_equivalent(a: str, b: str) -> bool:
     raw_b = ocr_norm.fold_latin_diacritics(ocr_norm.strip_icon_glyphs(b))
     sa = _norm_tap_label(_strip_leading_choice_icons(raw_a))
     sb = _norm_tap_label(_strip_leading_choice_icons(raw_b))
-    if sa == sb and len(sa) >= 3:
+    if sa == sb and len(sa) >= 2:
+        return True
+    if produce._converge_choice_icon_prefix(sa, sb) is not None:
         return True
     short, long_ = (sa, sb) if len(sa) < len(sb) else (sb, sa)
     if len(long_) - len(short) == 1:
-        if len(short) >= 3 and long_.endswith(short):
-            lead = long_[0]
-            if not lead.isdigit():
-                return True
         if len(short) >= 4 and long_.startswith(short):
             trail = long_[-1]
             if not (

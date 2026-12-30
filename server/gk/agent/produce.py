@@ -6253,13 +6253,13 @@ def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
 
 
 _EVENT_LEADING_ICON_PUNCT = "「」『』|｜§ß•・●○◆◇■□△▲▼▽☆★♪♫"
-_CHOICE_ICON_CHARS = frozenset(_EVENT_LEADING_ICON_PUNCT + "()[]<>日县区田目口ロ因回月且白自貝具百申由甲四皿円国図団園以〇◯◎◉")
+_CHOICE_ICON_CHARS = frozenset(_EVENT_LEADING_ICON_PUNCT + "()[]<>日县区田目口ロ因回月且白自貝具百申由甲四皿円国図団園以鸽〇◯◎◉")
 _CHOICE_DIGIT_UNITS = ("回", "位", "個", "%", "倍", "枚", "人", "タ", "周", "P", "pt", "点", "話", "章", "週")
 _CHOICE_COST_BADGE_RE = re.compile(r"^[Pp]?[-−+]\d{1,3}$")
 
 
 def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
-    """Strip circular icon glyph OCR noise (`日」`, `县`, `2`), merged cost badges (`-80`, `P-80`), and Latin diacritic jitter (`Š`->`S`) on a shared choice label."""
+    """Strip circular icon glyph OCR noise (`日」`, `县`, `鸽`, `2`), merged cost badges (`-80`, `P-80`), and Latin diacritic jitter (`Š`->`S`) on a shared choice label."""
     a = ocr_norm.fold_latin_diacritics(_clean(prev_text))
     b = ocr_norm.fold_latin_diacritics(_clean(cur_text))
     if not a or not b:
@@ -6272,7 +6272,7 @@ def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
         suf += 1
     pa, pb = a[:len(a) - suf], b[:len(b) - suf]
     shared = a[len(a) - suf:] if suf else ""
-    if suf < 3:
+    if suf < 2:
         return None
     da = any(ch.isdigit() for ch in pa)
     db = any(ch.isdigit() for ch in pb)
@@ -6285,6 +6285,8 @@ def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
             for unit in _CHOICE_DIGIT_UNITS
         )
     ):
+        return None
+    if (pa in ("+", "-", "−") or pb in ("+", "-", "−")) and shared[0].isdigit():
         return None
     cost_a = bool(_CHOICE_COST_BADGE_RE.fullmatch(pa))
     cost_b = bool(_CHOICE_COST_BADGE_RE.fullmatch(pb))
@@ -6300,12 +6302,15 @@ def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
         return None
     if len(pa) > 2 or len(pb) > 2 or suf * 2 < max(len(a), len(b)):
         return None
+    if (da and len(pa) > 1) or (db and len(pb) > 1):
+        return None
+    # One-sided 1-char leading icon-prefix OCR artifact on a >=2-char core (e.g. `鸽水星` <-> `水星`, `县金星` <-> `金星`).
+    if (len(pa) == 1 and not pb) or (len(pb) == 1 and not pa):
+        return shared
     if not (
         all(ch.isascii() or ch in _CHOICE_ICON_CHARS for ch in pa)
         and all(ch.isascii() or ch in _CHOICE_ICON_CHARS for ch in pb)
     ):
-        return None
-    if (da and len(pa) > 1) or (db and len(pb) > 1):
         return None
     return shared
 

@@ -10668,6 +10668,195 @@ def test_event_choice_review_converges_merged_cost_badge_prefix(prev_choice1, cu
     assert produce._anchored_tap(step1, rep1["planned_tap"])
 
 
+def test_event_choice_short_2char_icon_prefix_replay_and_fail_closed(tmp_path):
+    """Wave 72H (20261230-122507 W6 授業): 2-char choices with 1-char icon-prefix OCR jitter
+    (`["金星", "鸽水星", "太陽"]` -> `["县金星", "水星", "太陽"]` / `["金星", "水星", "太陽"]`)
+    converge cleanly while different option counts, distinct titles, and 1-char cores fail closed."""
+    from dataclasses import replace
+    from gk.agent import terminal
+
+    # 1. Direct helper checks (positive & fail-closed negative).
+    for a, b, expected in (
+        ("金星", "县金星", "金星"),
+        ("鸽水星", "水星", "水星"),
+        ("鸽水星", "县水星", "水星"),
+        ("县金星", "日金星", "金星"),
+        ("水星", "鸟水星", "水星"),
+    ):
+        assert produce._converge_choice_icon_prefix(a, b) == expected
+        assert produce._converge_choice_icon_prefix(b, a) == expected
+        assert terminal._event_choice_labels_equivalent(a, b)
+        assert terminal._event_choice_labels_equivalent(b, a)
+
+    for a, b in (
+        ("星", "县星"),        # 1-char core must fail closed
+        ("金星", "水星"),       # genuinely different 2-char option
+        ("金星", "火星"),       # 1-char shared suffix only
+        ("金星", "太陽"),       # unrelated
+        ("赤金星", "青金星"),   # two-sided non-icon 1-char swap
+        ("-10", "10"),         # numeric sign change
+        ("+10", "10"),         # numeric sign change
+    ):
+        assert produce._converge_choice_icon_prefix(a, b) is None
+        assert produce._converge_choice_icon_prefix(b, a) is None
+        assert not terminal._event_choice_labels_equivalent(a, b)
+        assert not terminal._event_choice_labels_equivalent(b, a)
+
+    # 2. Isolated tmp_path replay of the exact saved W6 授業 paused scene (`/tmp/speedrun_paused5_scene.json`).
+    paused5_payload = {
+        "ms": 570,
+        "size": [540, 960],
+        "misses": 25,
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0292, 0.2222, 0.0917], "text": "授業", "score": 1.0, "state": "secondary"},
+            {"kind": "button", "box": [0.7333, 0.0292, 0.2222, 0.0917], "text": "審查基准 300", "score": 0.895, "state": "secondary"},
+            {"kind": "button", "box": [0.2593, 0.049, 0.1519, 0.0292], "text": "6", "score": 0.848, "state": "secondary"},
+            {"kind": "icon", "box": [0.2111, 0.1865, 0.1481, 0.1052], "text": "188", "score": 0.998},
+            {"kind": "icon", "box": [0.4315, 0.1865, 0.1463, 0.1031], "text": "549", "score": 1.0},
+            {"kind": "icon", "box": [0.6556, 0.1865, 0.1463, 0.1052], "text": "396", "score": 1.0},
+            {"kind": "button", "box": [0.1407, 0.4073, 0.7815, 0.0917], "text": "ボーカル上昇+150 やる気関係のスキルカードを選択して獲得", "score": 0.986, "state": "secondary"},
+            {"kind": "button", "box": [0.0556, 0.5167, 0.8889, 0.0583], "text": "县金星", "score": 0.838, "state": "primary"},
+            {"kind": "button", "box": [0.0741, 0.5958, 0.8519, 0.0583], "text": "水星", "score": 1.0, "state": "secondary"},
+            {"kind": "button", "box": [0.0741, 0.675, 0.8519, 0.0583], "text": "太陽", "score": 0.997, "state": "secondary"},
+            {"kind": "button", "box": [0.7889, 0.9187, 0.1741, 0.0375], "text": "Ⅷ早送り", "score": 0.785, "state": "primary"},
+            {"kind": "text", "box": [0.4444, 0.049, 0.1537, 0.0312], "text": "36/43", "score": 0.978},
+            {"kind": "text", "box": [0.5093, 0.0823, 0.1019, 0.0312], "text": "540", "score": 0.999},
+            {"kind": "text", "box": [0.2111, 0.1427, 0.1352, 0.0302], "text": "+150", "score": 0.984},
+            {"kind": "text", "box": [0.9056, 0.5052, 0.0333, 0.0198], "text": "6", "score": 0.998},
+        ],
+        "ts": 1798633926.954192,
+    }
+    scene_file = tmp_path / "paused5_scene.json"
+    scene_file.write_text(json.dumps({"topic": "scene", "payload": paused5_payload}, ensure_ascii=False), encoding="utf-8")
+    loaded = json.loads(scene_file.read_text(encoding="utf-8"))["payload"]
+    step57_view = View(
+        [
+            El(kind=e["kind"], box=tuple(e["box"]), text=e.get("text", ""), score=e.get("score", 1.0), state=e.get("state"))
+            for e in loaded["elements"]
+        ],
+        loaded["ts"],
+    )
+
+    def _make_state(run_id: str) -> produce.ProduceState:
+        return produce.ProduceState(
+            run_id=run_id,
+            week=6,
+            plan="ロジック",
+            stamina=36,
+            max_stamina=43,
+            p_points=540,
+            stats={"vo": 188, "da": 549, "vi": 396},
+        )
+
+    step56_view = _view(
+        _el("button", "授業", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "Ⅷ早送り", 0.7889, 0.9187, 0.1741, 0.0375, state="primary"),
+        _el("button", "金星", 0.0741, 0.5167, 0.8519, 0.0583, state="secondary"),
+        _el("button", "鸽水星", 0.0741, 0.5958, 0.8519, 0.0583, state="secondary"),
+        _el("button", "太陽", 0.0741, 0.675, 0.8519, 0.0583, state="secondary"),
+        ts=1798633840.0,
+    )
+    st = _make_state("w6-72h-replay")
+    rep56 = produce.scout_scene(step56_view, st)
+    assert rep56["recommendation"]["action"] == "preview_choice"
+    assert rep56["recommendation"]["choice_index"] == 0
+    assert rep56["recommendation"]["review"]["labels"] == ["金星", "鸽水星", "太陽"]
+    st.history.append(rep56)
+
+    # Step 57 (`["县金星", "水星", "太陽"]` with `县金星` selected) converges and advances to `水星`.
+    rep57 = produce.scout_scene(step57_view, st)
+    rec57 = rep57["recommendation"]
+    assert rec57["action"] == "preview_choice"
+    assert rec57["choice_index"] == 1
+    assert rec57["review"]["labels"] == ["金星", "水星", "太陽"]
+    assert rec57["review"]["previews"][0] is not None
+    assert rec57["ranked"][0]["effect_source"] == "master"
+    assert rep57["planned_tap"] is not None and rep57["planned_tap"]["label"] == "水星"
+    assert produce._anchored_tap(step57_view, rep57["planned_tap"])
+
+    # Step 60 variant (`["金星", "水星", "太陽"]` after `["金星", "鸽水星", "太陽"]`) also converges cleanly.
+    step60_view = View(
+        [replace(e, text="金星") if e.text == "县金星" else e for e in step57_view.elements],
+        step57_view.ts + 1.0,
+    )
+    rep60 = produce.scout_scene(step60_view, st)
+    assert rep60["recommendation"]["action"] == "preview_choice"
+    assert rep60["recommendation"]["choice_index"] == 1
+    assert rep60["recommendation"]["review"]["labels"] == ["金星", "水星", "太陽"]
+    assert rep60["planned_tap"] is not None and rep60["planned_tap"]["label"] == "水星"
+
+    # Confirming selected index 0 when label jitters `"金星"` -> `"县金星"` keeps anchored tap on `"县金星"`.
+    st_confirm = _make_state("w6-72h-confirm")
+    st_confirm.stat_weights = {"vo": 2.0, "da": 0.5, "vi": 0.5}
+    st_confirm.history.append({
+        "screen": "event_choice",
+        "recommendation": {
+            "action": "preview_choice",
+            "choice_index": 0,
+            "review": {
+                "week": 6,
+                "plan": "ロジック",
+                "labels": ["金星", "水星", "太陽"],
+                "enabled": [True, True, True],
+                "previews": [
+                    "ボーカル上昇+150やる気関係のスキルカードを選択して獲得",
+                    "ダンス上昇+150やる気関係のスキルカードを選択して獲得",
+                    "ビジュアル上昇+150やる気関係のスキルカードを選択して獲得",
+                ],
+                "expected": 0,
+            },
+        },
+    })
+    rep_confirm = produce.scout_scene(step57_view, st_confirm)
+    assert rep_confirm["recommendation"]["action"] == "confirm_choice"
+    assert rep_confirm["recommendation"]["choice_index"] == 0
+    assert rep_confirm["planned_tap"] is not None and rep_confirm["planned_tap"]["label"] == "县金星"
+    assert produce._anchored_tap(step57_view, rep_confirm["planned_tap"])
+
+    # 3. Fail-closed negative replays:
+    # (a) Different option count (2 options instead of 3).
+    two_opt_view = View([e for e in step57_view.elements if e.text != "太陽"], step57_view.ts + 2.0)
+    rep_two = produce.scout_scene(two_opt_view, st)
+    assert rep_two["recommendation"]["action"] == "wait_event_effects"
+    assert rep_two["planned_tap"] is None
+
+    # (b) Genuinely different option title (`水星` -> `火星`).
+    diff_title_view = View(
+        [replace(e, text="火星") if e.text == "水星" else e for e in step57_view.elements],
+        step57_view.ts + 3.0,
+    )
+    rep_diff = produce.scout_scene(diff_title_view, st)
+    assert rep_diff["recommendation"]["action"] == "wait_event_effects"
+    assert rep_diff["recommendation"]["reason"] == "Event or selection changed unexpectedly"
+    assert rep_diff["planned_tap"] is None
+
+    # (c) 1-char core (`["星", "水星", "太陽"]` -> `["县星", "水星", "太陽"]`) must fail closed.
+    st_1char = _make_state("w6-72h-1char")
+    st_1char.history.append({
+        "screen": "event_choice",
+        "recommendation": {
+            "action": "preview_choice",
+            "choice_index": 0,
+            "review": {
+                "week": 6,
+                "plan": "ロジック",
+                "labels": ["星", "水星", "太陽"],
+                "enabled": [True, True, True],
+                "previews": [None, None, None],
+                "expected": 0,
+            },
+        },
+    })
+    one_char_view = View(
+        [replace(e, text="县星") if e.text == "县金星" else e for e in step57_view.elements],
+        step57_view.ts + 4.0,
+    )
+    rep_1char = produce.scout_scene(one_char_view, st_1char)
+    assert rep_1char["recommendation"]["action"] == "wait_event_effects"
+    assert rep_1char["recommendation"]["reason"] == "Event or selection changed unexpectedly"
+    assert rep_1char["planned_tap"] is None
+
+
 def test_event_choice_short_primary_pill_reconciles_live_w13_outing():
     """Wave 53D (Run #14 W13 おでかけ): when the selected `primary` pill OCRs as 1 char
     (`'キ'` for `'ケーキ'`), reconcile it structurally + against `prior.review` so all 3
