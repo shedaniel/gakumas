@@ -9133,13 +9133,13 @@ def _has_blocked_reward_controls(v: View, *, extra_words: tuple[str, ...] = ()) 
         if not consult_backdrop:
             return False
         clean_t = _clean(e.text)
-        return (
-            (e.kind == "text" and (
+        if e.kind == "text" or (e.kind == "button" and e.state == "dim"):
+            if (
                 "Pポイントと交換するものを選んでください" in clean_t
                 or clean_t == "カスタマイズ確認"
-            ))
-            or (e.kind == "button" and e.state == "dim" and clean_t in ("交換する", "削除"))
-        )
+            ):
+                return True
+        return e.kind == "button" and e.state == "dim" and clean_t in ("交換する", "削除")
 
     for e in v.elements:
         if _ignore_backdrop_el(e):

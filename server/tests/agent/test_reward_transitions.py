@@ -6998,3 +6998,206 @@ def test_wave65h_unlabeled_card_receipt_fail_closed_negatives():
     assert p._unlabeled_card_receipt_layout(v_no_hud_or_new) is None
     assert p.inspect_produce_screen(v_no_hud_or_new, guard=guard).kind != "popup_reward"
 
+
+def _paused39_upgrade_receipt_payload() -> dict:
+    """Exact scene payload from Speedrun Idol #6 W17 相談 `pay_upgrade` receipt (`paused39`)."""
+    return {
+        "ms": 672,
+        "size": [540, 960],
+        "misses": 21,
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "相談", "score": 1.0, "fill": [166, 166, 166], "state": "dim"},
+            {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基準 950", "score": 0.963, "fill": [166, 166, 166], "state": "dim"},
+            {"kind": "button", "box": [0.0685, 0.2625, 0.2056, 0.0375], "text": "カスタマイズ確認", "score": 0.926, "fill": [166, 166, 166], "state": "dim"},
+            {"kind": "icon", "box": [0.8, 0.4083, 0.1074, 0.0948], "text": "110", "score": 1.0},
+            {"kind": "button", "box": [0.1019, 0.5281, 0.1537, 0.0865], "text": "Bst", "score": 0.6, "fill": [131, 165, 164], "state": "dim"},
+            {"kind": "button", "box": [0.0815, 0.6271, 0.1926, 0.025], "text": "P 75 52", "score": 0.903, "fill": [145, 144, 115], "state": "dim"},
+            {"kind": "icon", "box": [0.4, 0.551, 0.2, 0.0958], "text": "私がスター+", "score": 0.992, "badge": True},
+            {"kind": "button", "box": [0.7259, 0.6271, 0.1926, 0.025], "text": "75", "score": 0.999, "fill": [187, 179, 101], "state": "dim"},
+            {"kind": "button", "box": [0.1296, 0.6813, 0.7407, 0.0375], "text": "持っているスキルカードの強化や削除ができます。", "score": 0.999, "fill": [163, 163, 163], "state": "dim"},
+            {"kind": "text", "box": [0.4481, 0.0406, 0.1519, 0.0281], "text": "14/30", "score": 0.993},
+            {"kind": "text", "box": [0.5074, 0.0729, 0.1019, 0.0302], "text": "410", "score": 0.998},
+            {"kind": "text", "box": [0.287, 0.1385, 0.3796, 0.024], "text": "星屑センセーション+", "score": 0.983},
+            {"kind": "text", "box": [0.3352, 0.1719, 0.1889, 0.0281], "text": "やる気消費3", "score": 0.986},
+            {"kind": "text", "box": [0.3963, 0.201, 0.1444, 0.0219], "text": "好印象+7", "score": 0.997},
+            {"kind": "text", "box": [0.3481, 0.226, 0.4315, 0.0208], "text": "スキルカード使用数追加+1", "score": 0.868},
+            {"kind": "text", "box": [0.3111, 0.249, 0.3093, 0.024], "text": "スキルカードを引く", "score": 0.993},
+            {"kind": "text", "box": [0.3519, 0.274, 0.3796, 0.024], "text": "好印象が10以上の場合、", "score": 0.961},
+            {"kind": "text", "box": [0.7981, 0.275, 0.1056, 0.025], "text": "好印象", "score": 0.997},
+            {"kind": "text", "box": [0.2815, 0.301, 0.3963, 0.0229], "text": "增加量增加+50%（5夕一ン）", "score": 0.854},
+            {"kind": "text", "box": [0.2889, 0.3292, 0.3296, 0.0177], "text": "重複不可レッスン中1回", "score": 0.993},
+            {"kind": "text", "box": [0.1407, 0.4688, 0.0759, 0.0187], "text": "SALE", "score": 0.992},
+            {"kind": "text", "box": [0.0963, 0.4865, 0.0241, 0.0156], "text": "P", "score": 0.918},
+            {"kind": "text", "box": [0.1259, 0.4865, 0.0574, 0.0156], "text": "100", "score": 0.991},
+            {"kind": "text", "box": [0.463, 0.5531, 0.0741, 0.024], "text": "ma", "score": 0.968},
+            {"kind": "text", "box": [0.6037, 0.5917, 0.0352, 0.0167], "text": "1", "score": 0.967},
+            {"kind": "text", "box": [0.137, 0.6135, 0.0796, 0.0187], "text": "SALE", "score": 0.991},
+            {"kind": "text", "box": [0.1611, 0.7594, 0.4519, 0.024], "text": "私がスターを強化しました", "score": 0.984},
+            {"kind": "badge", "box": [0.6296, 0.5604, 0.0167, 0.0115], "score": 1.0},
+            {"kind": "tile", "box": [0.0667, 0.1385, 0.2037, 0.1146], "detected": 0.984, "class": "card", "text": "星屑センセーション", "ref": {"kind": "card", "id": 261}, "score": 0.96},
+            {"kind": "tile", "box": [0.3407, 0.4177, 0.3185, 0.201], "detected": 0.984, "class": "card"},
+            {"kind": "tile", "box": [0.7333, 0.376, 0.1778, 0.1], "detected": 0.982, "class": "card", "text": "ラブリーウインク", "ref": {"kind": "card", "id": 131}, "score": 0.657},
+            {"kind": "tile", "box": [0.0907, 0.376, 0.1759, 0.1], "detected": 0.978, "class": "card", "text": "200％スマイル", "ref": {"kind": "card", "id": 235}, "score": 0.689},
+            {"kind": "tile", "box": [0.737, 0.5208, 0.1741, 0.099], "detected": 0.977, "class": "drink", "text": "ミックススムージー", "ref": {"kind": "drink", "id": 8}, "score": 0.68},
+            {"kind": "tile", "box": [0.0907, 0.5219, 0.1722, 0.0979], "detected": 0.935, "class": "drink", "text": "ブーストエキス", "ref": {"kind": "drink", "id": 11}, "score": 0.839},
+        ],
+        "ocr_ms": 437,
+        "by": "remote",
+        "ts": 1798670148.9547343,
+    }
+
+
+def test_wave73n_dimmed_consult_backdrop_button_upgrade_receipt_replay(tmp_path):
+    """Wave 73N: dimmed `button(text='カスタマイズ確認', state='dim')` on a `相談` upgrade
+    receipt overlay must not trip `_is_blocked_reward_view()`, allowing `dismiss_popup`
+    with `upgrade_receipt` and `ProduceGuard == 'allow'` across `campaign_state.restore()`.
+    """
+    import asyncio
+    from gk.agent import campaign_state
+
+    run_id = "20261230-222022-初-legend-秦谷美鈴_ENDLESS_DANCE_"
+    pay_ts = 1798670114.22
+    st_src = p.ProduceState(
+        run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="秦谷美鈴【ENDLESS DANCE】",
+        week=17,
+        stamina=14,
+        max_stamina=30,
+        p_points=410,
+        stats={"vo": 1476, "da": 1150, "vi": 1561},
+        deck=["星屑センセーション+", "私がスター+", "幸せのおまじない"],
+        dry_run=False,
+        status="stopped",
+        updated_at=pay_ts + 5.5,
+        history=[
+            {
+                "ts": pay_ts,
+                "step": 143,
+                "screen": "upgrade_pick",
+                "week": 17,
+                "stamina": 14,
+                "max_stamina": 30,
+                "p_points": 510,
+                "stats": {"vo": 1476, "da": 1150, "vi": 1561},
+                "recommendation": {"upgrade": "私がスター", "action": "pay_upgrade", "price": 100},
+                "planned_tap": {"label": "強化", "point": [0.69815, 0.90625], "reason": "pay_upgrade 私がスター (100 P)"},
+            },
+            {
+                "ts": pay_ts + 1.4,
+                "step": 144,
+                "screen": "upgrade_pick",
+                "week": 17,
+                "stamina": 14,
+                "max_stamina": 30,
+                "p_points": 410,
+                "stats": {"vo": 1476, "da": 1150, "vi": 1561},
+                "recommendation": {"action": "wait_upgrade", "target": None},
+                "planned_tap": None,
+            },
+        ],
+    )
+    p.save_run(tmp_path, st_src)
+
+    restored = p.ProduceState("wave73n-replay", dry_run=False)
+    campaign_state.restore(tmp_path, restored, expected_id=run_id)
+    v = p.View.parse(_paused39_upgrade_receipt_payload())
+    assert p._is_dimmed_consult_announcement_backdrop(v) is True
+    assert p._is_blocked_reward_view(v) is False
+
+    guard = p.ProduceGuard()
+    rep = p.scout_scene(v, state=restored, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    assert rep["recommendation"].get("upgrade_receipt") == "私がスター"
+    assert "earned_upgrade" not in rep["recommendation"]
+    assert restored.deck == ["星屑センセーション+", "私がスター+", "幸せのおまじない"]
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == "私がスターを強化しました"
+    assert p._anchored_tap(v, tap) is True
+    assert guard.check_tap(v, tap["label"])["decision"] == "allow"
+
+    # Also verify `_scout_live_scene` path with a dummy run reader.
+    class _FakeRun:
+        async def frame(self):
+            return b""
+
+    restored_live = p.ProduceState("wave73n-replay-live")
+    campaign_state.restore(tmp_path, restored_live, expected_id=run_id)
+    rep_live = asyncio.run(p._scout_live_scene(_FakeRun(), v, restored_live, deals=0, guard=guard))
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["planned_tap"] is not None
+    assert rep_live["planned_tap"]["label"] == "私がスターを強化しました"
+    assert guard.check_tap(v, rep_live["planned_tap"]["label"])["decision"] == "allow"
+
+    # Dimmed `button(text="Pポイントと交換するものを選んでください", state="dim")` is also allowed.
+    v_dim_prompt_btn = p.View(
+        [
+            *v.elements,
+            _el("button", "Pポイントと交換するものを選んでください", (0.1685, 0.2292, 0.663, 0.024), "dim"),
+        ],
+        ts=v.ts + 1.0,
+    )
+    assert p._is_blocked_reward_view(v_dim_prompt_btn) is False
+
+
+def test_wave73n_dimmed_consult_backdrop_fail_closed_negatives():
+    """Wave 73N negative tests: non-dim buttons, real dialogs, missing announcement, active 相談,
+    and unrelated dimmed blocked controls must remain strictly fail-closed.
+    """
+    base = p.View.parse(_paused39_upgrade_receipt_payload())
+    guard = p.ProduceGuard()
+
+    # 1. Active (secondary) `カスタマイズ確認` button must stay blocked.
+    v_sec = deepcopy(base)
+    v_sec.find("カスタマイズ確認").state = "secondary"
+    assert p._is_blocked_reward_view(v_sec) is True
+    assert p.scout_scene(v_sec, p.ProduceState("neg-sec"), guard=guard)["planned_tap"] is None
+
+    # 2. Primary `カスタマイズ確認` button must stay blocked.
+    v_pri = deepcopy(base)
+    v_pri.find("カスタマイズ確認").state = "primary"
+    assert p._is_dimmed_consult_announcement_backdrop(v_pri) is False
+    assert p._is_blocked_reward_view(v_pri) is True
+    assert p.scout_scene(v_pri, p.ProduceState("neg-pri"), guard=guard)["planned_tap"] is None
+
+    # 3. Real `dialog` with `カスタマイズ確認` must stay blocked.
+    v_dlg = p.View(
+        [*base.elements, _el("dialog", "カスタマイズ確認", (0.05, 0.30, 0.90, 0.45))],
+        ts=base.ts + 1.0,
+    )
+    assert v_dlg.dialog is not None
+    assert p._is_dimmed_consult_announcement_backdrop(v_dlg) is False
+    assert p._is_blocked_reward_view(v_dlg) is True
+    assert p.scout_scene(v_dlg, p.ProduceState("neg-dlg"), guard=guard)["planned_tap"] is None
+
+    # 4. Non-dim `Pポイントと交換するものを選んでください` button must stay blocked.
+    v_prompt_sec = p.View(
+        [*base.elements, _el("button", "Pポイントと交換するものを選んでください", (0.1685, 0.2292, 0.663, 0.024), "secondary")],
+        ts=base.ts + 1.0,
+    )
+    assert p._is_blocked_reward_view(v_prompt_sec) is True
+    assert p.scout_scene(v_prompt_sec, p.ProduceState("neg-prompt-sec"), guard=guard)["planned_tap"] is None
+
+    # 5. Active (non-dim) `相談` header button must stay blocked even if `カスタマイズ確認` is dim.
+    v_active_consult = deepcopy(base)
+    v_active_consult.find("相談").state = "secondary"
+    assert p._is_dimmed_consult_announcement_backdrop(v_active_consult) is False
+    assert p._is_blocked_reward_view(v_active_consult) is True
+
+    # 6. Missing card-action announcement must stay blocked.
+    v_no_announce = p.View([e for e in base.elements if "強化しました" not in e.text], ts=base.ts + 1.0)
+    assert p._is_dimmed_consult_announcement_backdrop(v_no_announce) is False
+    assert p._is_blocked_reward_view(v_no_announce) is True
+
+    # 7. Unrelated dimmed blocked controls (`決定`, `ジュエル購入`) must stay blocked.
+    for blocked_label in ("決定", "キャンセル", "ジュエル購入"):
+        v_blocked = p.View(
+            [*base.elements, _el("button", blocked_label, (0.35, 0.85, 0.30, 0.06), "dim")],
+            ts=base.ts + 1.0,
+        )
+        assert p._is_blocked_reward_view(v_blocked) is True, f"must block {blocked_label}"
+        assert p.scout_scene(v_blocked, p.ProduceState(f"neg-{blocked_label}"), guard=guard)["planned_tap"] is None
+
