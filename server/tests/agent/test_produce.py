@@ -26738,3 +26738,330 @@ def test_wave71m_pitem_popup_shadow_fail_closed_negatives():
         {"kind": "button", "box": [0.55, 0.88, 0.30, 0.05], "text": "交換する", "state": "primary"},
     ]
     assert produce._consult_card_receipt_layout(produce._as_view({"ts": 102.0, "size": [540, 960], "elements": extra_primary})) is None
+
+
+def _wave72k_consult_drink_receipt_elements(
+    *,
+    banner_text: str = "センブリソーダ",
+    banner_kind: str = "button",
+    banner_state: str = "primary",
+    banner_box: list[float] | None = None,
+    exit_state: str = "secondary",
+    include_consult_header: bool = True,
+    include_effects: bool = True,
+) -> list[dict[str, Any]]:
+    """Build a W13 `相談` post-exchange P-drink receipt overlay matching `/tmp/speedrun_paused8_scene.json`."""
+    els: list[dict[str, Any]] = []
+    if include_consult_header:
+        els.append({"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "相談", "state": "secondary"})
+    els.extend([
+        {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基準 950", "state": "secondary"},
+        {"kind": "icon", "box": [0.1352, 0.401, 0.0796, 0.0854], "text": "SALE"},
+        {"kind": "icon", "box": [0.8074, 0.5656, 0.0852, 0.0844], "text": "75"},
+        {
+            "kind": banner_kind,
+            "box": list(banner_box or [0.1056, 0.6594, 0.7889, 0.0448]),
+            "text": banner_text,
+            "state": banner_state,
+        },
+        {"kind": "button", "box": [0.7907, 0.8167, 0.2093, 0.0625], "text": "終了", "state": exit_state},
+        {"kind": "text", "box": [0.4519, 0.0385, 0.1481, 0.0302], "text": "42/43"},
+        {"kind": "text", "box": [0.513, 0.074, 0.0944, 0.0271], "text": "120"},
+        {"kind": "text", "box": [0.2889, 0.1385, 0.2722, 0.025], "text": "センブリソーダ"},
+        {"kind": "tile", "box": [0.0667, 0.1385, 0.2056, 0.1146], "class": "drink", "text": "センブリソーダ"},
+        {"kind": "tile", "box": [0.7333, 0.3771, 0.1778, 0.099], "class": "card", "text": "ひなたぼっこ"},
+        {"kind": "tile", "box": [0.0907, 0.376, 0.1759, 0.1], "class": "card", "text": "思い出し笑い"},
+        {"kind": "tile", "box": [0.7333, 0.5208, 0.1778, 0.099], "class": "drink", "text": "パワフル漢方ドリンク"},
+    ])
+    if include_effects:
+        els.extend([
+            {"kind": "text", "box": [0.1852, 0.7135, 0.5796, 0.024], "text": "パラメータ上昇量増加10％(5ターン)"},
+            {"kind": "text", "box": [0.1167, 0.7396, 0.3593, 0.0281], "text": "スキルカードを2枚引く"},
+            {"kind": "text", "box": [0.1852, 0.7698, 0.2278, 0.025], "text": "固定体力消費2"},
+            {"kind": "text", "box": [0.1148, 0.7969, 0.7593, 0.0271], "text": "以降の5ターンの間、ターン開始後、スキルカード"},
+            {"kind": "text", "box": [0.113, 0.825, 0.1148, 0.0292], "text": "を引く"},
+        ])
+    return els
+
+
+def test_wave72k_consult_drink_receipt_event_choice_dismisses_and_resumes(tmp_path: Path):
+    """Wave 72K: a `相談` P-drink purchase receipt whose wide primary banner classifies as
+    `event_choice` with `in_consult_shop=False` and `終了` (`secondary`) overlapping the wrapped
+    effect text must dismiss via `_consult_purchase_receipt_result` and resume cleanly."""
+    from gk.agent import campaign_state, supply
+
+    guard = ProduceGuard()
+    scene_dict = {
+        "ts": 1798637883.8,
+        "size": [540, 960],
+        "elements": _wave72k_consult_drink_receipt_elements(),
+    }
+    v = produce._as_view(scene_dict)
+    info = produce.inspect_produce_screen(v, guard=guard)
+    assert info.kind == "event_choice"
+    assert not info.danger.in_consult_shop
+    assert produce._is_consult_receipt_screen(v, info)
+
+    # Background `終了` button on the same y-band as wrapped `"を引く"` must not corrupt effect matching.
+    banner = next(e for e in v.all("button") if e.text == "センブリソーダ")
+    effect = produce.rulelang.drink_db()["センブリソーダ"]["source_text"]
+    assert supply.drink_effects(v.elements, banner, effect)
+
+    confirm_event = {
+        "ts": 1798637844.78,
+        "step": 133,
+        "screen": "consult",
+        "week": 13,
+        "p_points": 195,
+        "recommendation": {
+            "best": {
+                "kind": "confirm_exchange",
+                "item_kind": "buy_drink",
+                "target": "センブリソーダ",
+                "slot": [4, 6],
+                "price": 75,
+            }
+        },
+        "planned_tap": {"label": "交换", "point": [0.69815, 0.90625]},
+    }
+    st = produce.ProduceState(
+        run_id="wave72k-consult-drink",
+        scenario="初",
+        difficulty="legend",
+        idol="花海咲季【Agitato】",
+        plan="ロジック",
+        week=13,
+        stamina=42,
+        max_stamina=43,
+        p_points=120,
+        drinks=["センブリソーダ"],
+        history=[confirm_event],
+    )
+    rep = produce.scout_scene(v, st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "drink": "センブリソーダ",
+    }
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] == "センブリソーダ"
+    assert guard.check_tap(v, tap["label"], tap["reason"])["decision"] == "allow"
+
+    # Leading icon-artifact OCR jitter (step 136: `"硚センブリソーダ"`) also dismisses cleanly.
+    v_jitter = produce._as_view({
+        "ts": 1798637884.5,
+        "size": [540, 960],
+        "elements": _wave72k_consult_drink_receipt_elements(banner_text="硚センブリソーダ"),
+    })
+    rep_jitter = produce.scout_scene(v_jitter, st, guard=guard)
+    assert rep_jitter["screen"] == "popup_reward"
+    assert rep_jitter["recommendation"]["drink"] == "センブリソーダ"
+    assert rep_jitter["planned_tap"] is not None and rep_jitter["planned_tap"]["label"] == "硚センブリソーダ"
+
+    # End-to-end `produce_play(resume_campaign=...)` replay in isolated tmp_path.
+    runs_dir = produce.runs_dir(tmp_path)
+    run_id = "20261230-132201-初-legend-花海咲季_Agitato_"
+    saved = produce.ProduceState(
+        run_id=run_id,
+        scenario="初",
+        difficulty="legend",
+        idol="花海咲季【Agitato】",
+        plan="ロジック",
+        week=13,
+        stamina=42,
+        max_stamina=43,
+        p_points=120,
+        drinks=["センブリソーダ"],
+        dry_run=False,
+        campaign_origin=run_id,
+        started_at=1798636900.0,
+        updated_at=1798637856.0,
+    )
+    saved.history = [confirm_event]
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(saved.to_dict(), ensure_ascii=False), encoding="utf-8")
+
+    r = FakeProduceRun(
+        [
+            produce._as_view(dict(scene_dict, ts=1798637883.8)),
+            produce._as_view(dict(scene_dict, ts=1798637884.8)),
+        ],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "花海咲季【Agitato】",
+            "plan": "ロジック",
+            "resume_campaign": run_id,
+            "dry_run": "0",
+            "max_steps": "1",
+        },
+        data_dir=tmp_path,
+    )
+    out = asyncio.run(produce.produce_play(r))
+    assert out.startswith("reached max_steps=1"), out
+    assert [t[0] for t in r.taps] == ["センブリソーダ"]
+
+    # Saved live frame replay if present on disk.
+    saved_scene = Path("/tmp/speedrun_paused8_scene.json")
+    if saved_scene.is_file():
+        raw = json.loads(saved_scene.read_text())
+        live_v = produce._as_view(raw["payload"])
+        live_rep = produce.scout_scene(live_v, st, guard=guard)
+        assert live_rep["screen"] == "popup_reward"
+        assert live_rep["recommendation"]["drink"] == "センブリソーダ"
+        assert live_rep["planned_tap"] is not None and live_rep["planned_tap"]["label"] == "センブリソーダ"
+        assert guard.check_tap(live_v, live_rep["planned_tap"]["label"], live_rep["planned_tap"]["reason"])["decision"] == "allow"
+
+        saved_run = Path("/media/gakumas/data/produce/runs/20261230-132201-初-legend-花海咲季_Agitato_.json")
+        if saved_run.is_file():
+            run_data = json.loads(saved_run.read_text())
+            if campaign_state._ongoing(run_data):
+                replay_dir = tmp_path / "live_saki_replay"
+                rdir = produce.runs_dir(replay_dir)
+                for src in [*run_data.get("campaign_sources", []), run_data["run_id"]]:
+                    for ext in (".json", ".jsonl"):
+                        src_path = saved_run.parent / f"{src}{ext}"
+                        if src_path.is_file():
+                            (rdir / f"{src}{ext}").symlink_to(src_path.resolve())
+                r_live = FakeProduceRun(
+                    [
+                        produce._as_view(raw["payload"]),
+                        produce._as_view(dict(raw["payload"], ts=raw["payload"]["ts"] + 1.0)),
+                    ],
+                    args={
+                        "scenario": run_data["scenario"],
+                        "difficulty": run_data["difficulty"],
+                        "idol": run_data["idol"],
+                        "plan": run_data["plan"],
+                        "resume_campaign": run_data["run_id"],
+                        "dry_run": "0",
+                        "max_steps": "1",
+                    },
+                    data_dir=replay_dir,
+                )
+                live_out = asyncio.run(produce.produce_play(r_live))
+                assert live_out.startswith("reached max_steps=1"), live_out
+                assert [t[0] for t in r_live.taps] == ["センブリソーダ"]
+
+
+def test_wave72k_consult_drink_receipt_fail_closed_negatives():
+    """Wave 72K fail-closed negatives: never dismiss without a verified matching prior purchase,
+    consult header, verified drink effect text, and inactive shop controls."""
+    guard = ProduceGuard()
+    base_view = produce._as_view({
+        "ts": 1798637883.8,
+        "size": [540, 960],
+        "elements": _wave72k_consult_drink_receipt_elements(),
+    })
+    confirm_event = {
+        "ts": 1798637844.78,
+        "step": 133,
+        "screen": "consult",
+        "week": 13,
+        "p_points": 195,
+        "recommendation": {
+            "best": {
+                "kind": "confirm_exchange",
+                "item_kind": "buy_drink",
+                "target": "センブリソーダ",
+                "slot": [4, 6],
+                "price": 75,
+            }
+        },
+        "planned_tap": {"label": "交换", "point": [0.69815, 0.90625]},
+    }
+    verified_state = produce.ProduceState(
+        run_id="wave72k-neg",
+        scenario="初",
+        difficulty="legend",
+        idol="花海咲季【Agitato】",
+        plan="ロジック",
+        week=13,
+        p_points=120,
+        drinks=["センブリソーダ"],
+        history=[confirm_event],
+    )
+
+    # 1. No prior confirm_exchange -> `_consult_purchase_receipt` fails closed.
+    st_no_history = produce.ProduceState(run_id="wave72k-no-hist", week=13, p_points=120, drinks=["センブリソーダ"])
+    assert produce._consult_purchase_receipt(base_view, st_no_history) is None
+
+    # 2. Mismatched purchased drink -> fails closed.
+    wrong_event = {
+        **confirm_event,
+        "recommendation": {
+            "best": {
+                "kind": "confirm_exchange",
+                "item_kind": "buy_drink",
+                "target": "パワフル漢方ドリンク",
+                "slot": [8, 6],
+                "price": 75,
+            }
+        },
+    }
+    st_wrong = produce.ProduceState(
+        run_id="wave72k-wrong",
+        week=13,
+        p_points=120,
+        drinks=["パワフル漢方ドリンク"],
+        history=[wrong_event],
+    )
+    assert produce._consult_purchase_receipt(base_view, st_wrong) is None
+
+    # 3. Non-wide text title with active `終了` (`secondary`) -> fails closed.
+    v_text_title = produce._as_view({
+        "ts": 1798637883.8,
+        "size": [540, 960],
+        "elements": _wave72k_consult_drink_receipt_elements(
+            banner_kind="text",
+            banner_state="",
+            banner_box=[0.32, 0.66, 0.36, 0.035],
+            exit_state="secondary",
+        ),
+    })
+    assert produce._consult_purchase_receipt(v_text_title, verified_state) is None
+
+    # 4. Active shop action button (`交換する` or `削除`) -> fails closed.
+    v_active_shop = produce._as_view({
+        "ts": 1798637883.8,
+        "size": [540, 960],
+        "elements": [
+            *_wave72k_consult_drink_receipt_elements(),
+            {"kind": "button", "box": [0.3333, 0.8167, 0.3333, 0.0625], "text": "交換する", "state": "secondary"},
+        ],
+    })
+    assert produce._consult_purchase_receipt(v_active_shop, verified_state) is None
+
+    # 5. Extra primary button alongside banner -> fails closed.
+    v_extra_primary = produce._as_view({
+        "ts": 1798637883.8,
+        "size": [540, 960],
+        "elements": [
+            *_wave72k_consult_drink_receipt_elements(),
+            {"kind": "button", "box": [0.55, 0.88, 0.30, 0.05], "text": "次へ", "state": "primary"},
+        ],
+    })
+    assert produce._consult_purchase_receipt(v_extra_primary, verified_state) is None
+
+    # 6. No `相談` header -> `_is_consult_receipt_screen` is False; real non-drink event_choice fails closed.
+    v_no_header = produce._as_view({
+        "ts": 1798637883.8,
+        "size": [540, 960],
+        "elements": _wave72k_consult_drink_receipt_elements(
+            banner_text="様子を見る",
+            include_consult_header=False,
+            include_effects=False,
+        ),
+    })
+    assert not produce._is_consult_receipt_screen(v_no_header, guard=guard)
+    rep_no_header = produce.scout_scene(v_no_header, verified_state, guard=guard)
+    assert rep_no_header["screen"] == "event_choice"
+    assert rep_no_header["planned_tap"] is None
+
+    # 7. Missing catalogued drink effect text below banner -> fails closed.
+    v_no_effects = produce._as_view({
+        "ts": 1798637883.8,
+        "size": [540, 960],
+        "elements": _wave72k_consult_drink_receipt_elements(include_effects=False),
+    })
+    assert produce._consult_purchase_receipt(v_no_effects, verified_state) is None

@@ -208,8 +208,9 @@ def drink_effects(elements, title, lines):
         if not ocr_norm.is_aligned_icon_glyph(e, raw_below, allow_after=True, max_gap_ratio=2.0)
     ]
     readings = [e.text for e in below]
+    text_below = [e for e in below if e.kind == "text"]
     rows: list[list[El]] = []
-    for e in below:
+    for e in text_below:
         if rows:
             prev_row = rows[-1]
             row_y = sum(item.centre[1] for item in prev_row) / len(prev_row)

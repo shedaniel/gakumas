@@ -9931,6 +9931,29 @@ _UNLABELED_CARD_RECEIPT_FORBIDDEN_BUTTON_WORDS = (
 _PRODUCE_HUD_CUE_WORDS = ("最終まで", "中間まで", "審査基準", "審查基準")
 
 
+def _has_consult_header(v: View) -> bool:
+    """True when the top-left `相談` screen header badge is present."""
+    return any(
+        e.kind in ("button", "text")
+        and e.box[0] <= 0.30
+        and e.box[1] <= 0.15
+        and "相談" in _clean(e.text)
+        for e in v.elements
+    )
+
+
+def _is_consult_receipt_screen(
+    v: View,
+    info: ScreenInfo | None = None,
+    *,
+    guard: ProduceGuard | None = None,
+) -> bool:
+    """True when `v` is a non-dangerous `相談` screen or `相談`-headered purchase receipt overlay."""
+    if info is None:
+        info = inspect_produce_screen(v, guard=guard)
+    return not info.danger.dangerous and (info.danger.in_consult_shop or _has_consult_header(v))
+
+
 def _card_receipt_overlay_layout(
     v: View,
     *,
@@ -9965,13 +9988,7 @@ def _card_receipt_overlay_layout(
         return None
     if expected_name is None:
         if require_consult_header:
-            if not any(
-                e.kind in ("button", "text")
-                and e.box[0] <= 0.30
-                and e.box[1] <= 0.15
-                and "相談" in _clean(e.text)
-                for e in v.elements
-            ):
+            if not _has_consult_header(v):
                 return None
         else:
             if _is_blocked_reward_view(v):
@@ -10169,7 +10186,7 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
     from gk.agent import supply
 
     if item_kind == "buy_drink":
-        if exit_btn is not None and exit_btn.state != "dim":
+        if any(e is not None and e.state != "dim" for e in (cs.upgrade_el, cs.delete_el, cs.confirm_el)):
             return None
         name = resolve.rules_canonical("drink", str(best.get("target") or ""))
         if not name or name not in state.drinks:
@@ -10183,6 +10200,13 @@ def _consult_purchase_receipt(v: View, state: ProduceState, cs: Any | None = Non
         if len(titles) != 1 or titles[0][1] != name:
             return None
         title, _ = titles[0]
+        is_wide_primary_banner = (
+            title.kind == "button"
+            and title.state == "primary"
+            and title.box[2] >= 0.45
+        )
+        if exit_btn is not None and exit_btn.state != "dim" and not is_wide_primary_banner:
+            return None
         if any(e is not title and e.state == "primary" for e in v.all("button")):
             return None
         effect = rulelang.drink_db()[name].get("source_text", [])
@@ -11588,8 +11612,8 @@ def scout_scene(
         if legend_reward.reveal(v, st, result):
             return result
         if (
-            info.kind == "unknown"
-            and info.danger.in_consult_shop
+            info.kind in ("event_choice", "unknown")
+            and _is_consult_receipt_screen(v, info)
             and (consult_res := _consult_purchase_receipt_result(v, st, result)) is not None
         ):
             return consult_res
@@ -20196,12 +20220,12 @@ async def produce_play(r: Run) -> str:
                         if opening == "result" and state.week >= state.total_weeks:
                             opening = "recovered_shop"
                     elif (
-                        inspect_produce_screen(first_view, guard=guard).danger.in_consult_shop
+                        _is_consult_receipt_screen(first_view, guard=guard)
                         and _consult_purchase_receipt(first_view, state)
                     ):
                         later = await r.scene(lambda v: v.ts > first_view.ts, "second 相談 verification observation")
                         if not (
-                            inspect_produce_screen(later, guard=guard).danger.in_consult_shop
+                            _is_consult_receipt_screen(later, guard=guard)
                             and _consult_purchase_receipt(later, state)
                         ):
                             raise ValueError("inconsistent 相談 purchase receipt")
