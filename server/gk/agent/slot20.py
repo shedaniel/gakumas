@@ -349,6 +349,30 @@ def first(found: list[El]) -> El | None:
 
 
 PRESET_RE = re.compile(r"(\d{1,2})\s*[/／]\s*(\d{1,2})")
+_SETUP_PRESET_CUES = (
+    "サポート選択",
+    "サポートカード選択",
+    "メモリー選択",
+    "サポートカード編成",
+    "メモリー編成",
+)
+
+
+def _is_setup_preset_screen(scene: dict) -> bool:
+    """True when `scene` carries a step 2 / step 3 preset-screen cue (matching Rust `is_setup_preset_screen`)."""
+    return any(
+        any(cue in _n(e.text) for cue in _SETUP_PRESET_CUES)
+        for e in els(scene, ("button", "text", "icon"))
+    )
+
+
+def _challenge_step_ready(scene: dict, *, require_preset: bool) -> bool:
+    """True when `scene` shows the Challenge panel and (on preset steps 2–3) a readable preset counter."""
+    if challenge_anchor(scene) is None:
+        return False
+    if require_preset or _is_setup_preset_screen(scene):
+        return preset_counter(scene) is not None
+    return True
 
 
 def preset_counter(scene: dict) -> tuple[E, int, int] | None:
@@ -1329,6 +1353,24 @@ class Writer:
 
     # ── Challenge P-items ──
 
+    async def _settle_challenge_step(self, s: dict, *, require_preset: bool) -> dict:
+        """Wait for the setup step to settle with the Challenge panel (and preset counter 20/20 on
+        step 2/3 preset screens) before tapping a Challenge slot. Fails closed immediately if a
+        wrong preset (e.g. 19/20) is read or if 20/20 cannot be verified within the settle timeout."""
+        s = await self._settle_read(
+            s,
+            lambda sc: _challenge_step_ready(sc, require_preset=require_preset),
+            "the setup step",
+        )
+        if challenge_anchor(s) is None:
+            raise Stop("lost the Challenge P-item panel")
+        if require_preset or _is_setup_preset_screen(s):
+            pc = preset_counter(s)
+            if pc is None or pc[1] != TARGET_PRESET or pc[2] != TARGET_PRESET:
+                seen = f"{pc[1]}/{pc[2]}" if pc else "nothing"
+                raise Stop(f"not on preset {TARGET_PRESET}/{TARGET_PRESET} (read {seen}): slot 20 only")
+        return s
+
     async def equip_challenge(self, step_scene: dict, recommended: list[str], stat_order: list[str]) -> list[str]:
         """Equip three Challenge P-items from a setup step that shows the panel. Returns their names.
         Each slot has its own list (live, 2026-12-12: slot 1 the stat items — textbooks, ボイスレコーダー,
@@ -1338,11 +1380,12 @@ class Writer:
         if panel is None:
             raise Stop("no Challenge P-item panel (通常・SPレッスン上限 / slots) on this setup step")
         slots = panel.slots  # an equipped slot shows item art, so its centre is kept from the empty panel
+        require_preset = preset_counter(step_scene) is not None or _is_setup_preset_screen(step_scene)
+        returned = lambda sc: _challenge_step_ready(sc, require_preset=require_preset)  # noqa: E731
         equipped: list[str] = []
         s = step_scene
         for k in range(3):
-            if challenge_anchor(s) is None:
-                raise Stop("lost the Challenge P-item panel")
+            s = await self._settle_challenge_step(s, require_preset=require_preset)
             x, y = slots[k]
             await self.tap(s, x, y, f"チャレンジPアイテム{k + 1}", f"open Challenge P-item slot {k + 1}")
             p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
@@ -1353,14 +1396,13 @@ class Writer:
                     await self.say(
                         f"Challenge item {top} already equipped in slot {k + 1} (決定 dim); cancelling picker"
                     )
-                    s = await self._cancel_picker(p, "Challenge P-item picker",
-                                                  returned=lambda sc: challenge_anchor(sc) is not None)
+                    s = await self._cancel_picker(p, "Challenge P-item picker", returned=returned)
                     equipped.append(top)
                     continue
                 await self.say(f"Challenge slot {k + 1} already selects {top}; equipping")
                 await self.tap_el(p, cp0["confirm"], f"equip {top} in Challenge slot {k + 1}")
                 equipped.append(top)
-                s = await self.read(lambda s: challenge_anchor(s) is not None, "the setup step")
+                s = await self.read(returned, "the setup step")
                 continue
             owned, p = await self._challenge_catalog(p, stop_on=top)
             chosen = choose_challenge_items(owned, recommended, stat_order, exclude=equipped, n=1)
@@ -1369,8 +1411,7 @@ class Writer:
             if challenge_picker(p) is None:
                 p = await self.read(lambda s: challenge_picker(s) is not None, "the Challenge P-item picker")
             if not chosen:
-                s = await self._cancel_picker(p, "Challenge P-item picker",
-                                              returned=lambda sc: challenge_anchor(sc) is not None)
+                s = await self._cancel_picker(p, "Challenge P-item picker", returned=returned)
                 continue
             target = chosen[0]
             p = await self._select_challenge(p, target)
@@ -1379,13 +1420,12 @@ class Writer:
                 raise Stop(f"could not select {target} in the Challenge P-item picker")
             if cp["confirm"].state == "dim":
                 await self.say(f"Challenge item {target} already equipped in slot {k + 1} (決定 dim); cancelling picker")
-                s = await self._cancel_picker(p, "Challenge P-item picker",
-                                              returned=lambda sc: challenge_anchor(sc) is not None)
+                s = await self._cancel_picker(p, "Challenge P-item picker", returned=returned)
                 equipped.append(target)
                 continue
             await self.tap_el(p, cp["confirm"], f"equip {target} in Challenge slot {k + 1}")
             equipped.append(target)
-            s = await self.read(lambda s: challenge_anchor(s) is not None, "the setup step")
+            s = await self.read(returned, "the setup step")
         a = challenge_anchor(s)
         total = _parse_challenge_total(a.text) if a else None
         await self.say(f"Challenge P-items equipped: {', '.join(equipped)} (合計 +{total if total is not None else '?'})")

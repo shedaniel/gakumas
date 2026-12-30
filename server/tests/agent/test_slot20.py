@@ -2484,3 +2484,170 @@ def test_wave70a_cancel_picker_settle_budget_and_run28_replay():
     assert reads == 0
 
 
+# ── Wave 71F: equip_challenge waits for preset 20/20 settle before tapping next slot (Run #30) ──
+
+def _step2_without_preset_counter(base: dict, *, total: int = 30) -> dict:
+    """Return a transient `2.サポート選択` settle frame where `通常・SPレッスン上限 合計+N` is visible
+    but the `20/20` preset counter badge has not yet settled / was dropped by OCR (Run #30 pause)."""
+    out_els = []
+    for e in base["elements"]:
+        txt = str(e.get("text") or "")
+        if z.PRESET_RE.search(z._n(txt)) and e.get("box") and e["box"][0] + e["box"][2] / 2 < 0.5:
+            continue
+        if "上限" in txt and "合計" in txt:
+            out_els.append({**e, "text": f"通常・SPレッスン上限 合計+{total}"})
+        else:
+            out_els.append(e)
+    return {**base, "elements": out_els}
+
+
+def _step2_with_preset(base: dict, cur: int, total: int = 20) -> dict:
+    out_els = []
+    for e in base["elements"]:
+        txt = str(e.get("text") or "")
+        if z.PRESET_RE.search(z._n(txt)) and e.get("box") and e["box"][0] + e["box"][2] / 2 < 0.5:
+            out_els.append({**e, "text": f"三{cur}/{total}"})
+        else:
+            out_els.append(e)
+    return {**base, "elements": out_els}
+
+
+def test_wave71f_equip_challenge_waits_for_preset_counter_settle_after_slot1(monkeypatch):
+    """Wave 71F (Live Run #30): right after tapping 決定 to equip Challenge slot 1 on `2.サポート選択`,
+    a transient settle frame can show `通常・SPレッスン上限 合計+30` and `2.サポート選択` without `20/20`.
+    `ProduceGuard` must still hard-block that transient frame, while `equip_challenge` waits for `20/20`
+    to settle before tapping `チャレンジPアイテム2`."""
+    from gk.agent.produce_guard import GuardBlocked
+
+    monkeypatch.setattr(z, "PRESET_SETTLE_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(z, "PRESET_SETTLE_POLL_S", 0.0)
+
+    base = scene("step2-support-20")
+    transient = _step2_without_preset_counter(base, total=30)
+    assert z.challenge_anchor(transient) is not None
+    assert z.preset_counter(transient) is None
+
+    # Guard must remain strictly fail-closed on the transient frame.
+    with pytest.raises(GuardBlocked) as exc_info:
+        ProduceGuard().check_tap(transient, "チャレンジPアイテム2", "open Challenge P-item slot 2")
+    assert exc_info.value.category == "setup_preset_protected"
+
+    # Saved Live Run #30 paused frame check (when present on this host).
+    live_paused3 = Path("/tmp/run30_kotone_paused3_scene.json")
+    if live_paused3.exists():
+        raw_live = json.loads(live_paused3.read_text())["payload"]
+        pc = z.preset_counter(raw_live)
+        assert pc is not None and (pc[1], pc[2]) == (20, 20)
+        panel = z.challenge_panel(raw_live)
+        assert panel is not None and panel.total == 30 and len(panel.slots) == 3
+        st = produce.ProduceState(run_id="t", idol="藤田ことね【ガラクタロード】", plan="センス", difficulty="legend", dry_run=False)
+        rep = produce.scout_scene(raw_live, state=st, guard=ProduceGuard())
+        assert rep["screen"] == "setup_wizard"
+        assert rep["parsed"]["step"] == "step2_support"
+        assert rep["recommendation"]["action"] == "write_slot20"
+
+    class TransientAfterSlot1Game(FakeGame):
+        def __init__(self):
+            super().__init__(["ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"])
+            self.pending_reads: list[dict] = []
+
+        def raw(self) -> dict:
+            self.ts += 1
+            if self.pending_reads:
+                s = {**self.pending_reads.pop(0), "ts": self.ts}
+                self.service.scene_raw = s
+                return s
+            return super().raw()
+
+        async def tap(self, el, why, point=None):
+            await super().tap(el, why, point=point)
+            if el.text == "決定" and len(self.equipped) == 1:
+                # Emit two transient frames without 20/20 before the settled step 2 frame.
+                self.pending_reads.extend([transient, transient])
+
+    g = TransientAfterSlot1Game()
+    w = z.Writer(g, ProduceGuard(), "センス")
+    got = asyncio.run(
+        w.equip_challenge(
+            base,
+            ["メイクアップミラー", "はつぼし手鏡（紫）", "初星名刺ケース（橙）"],
+            ["vi", "da", "vo"],
+        )
+    )
+    assert got == ["メイクアップミラー", "ポータブルスピーカー", "ボイスレコーダー"]
+    assert g.equipped == got
+    assert g.pending_reads == []
+
+
+def test_wave71f_equip_challenge_fails_closed_on_wrong_preset_and_missing_counter(monkeypatch):
+    """Wave 71F fail-closed negatives: `equip_challenge` must refuse wrong preset (19/20) immediately
+    with zero retries and zero taps, refuse persistent missing preset counter after timeout with zero
+    taps, and keep `ProduceGuard` strictly blocking 19/20."""
+    from gk.agent.produce_guard import GuardBlocked
+
+    monkeypatch.setattr(z, "PRESET_SETTLE_TIMEOUT_S", 0.03)
+    monkeypatch.setattr(z, "PRESET_SETTLE_POLL_S", 0.005)
+
+    base = scene("step2-support-20")
+    step2_19 = _step2_with_preset(base, 19, 20)
+    transient = _step2_without_preset_counter(base, total=30)
+
+    # Guard must remain strictly fail-closed on preset 19/20.
+    with pytest.raises(GuardBlocked) as exc_info:
+        ProduceGuard().check_tap(step2_19, "チャレンジPアイテム2", "open Challenge P-item slot 2")
+    assert exc_info.value.category == "setup_preset_protected"
+
+    class CountingStepGame(FakeGame):
+        def __init__(self, forced_reads: list[dict]):
+            super().__init__(["ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"])
+            self.forced_reads = list(forced_reads)
+            self.reads = 0
+
+        def raw(self) -> dict:
+            self.reads += 1
+            self.ts += 1
+            s = {**(self.forced_reads.pop(0) if self.forced_reads else transient), "ts": self.ts}
+            self.service.scene_raw = s
+            return s
+
+    # Negative 1: wrong preset (19/20) at entry fails immediately with 0 reads and 0 taps.
+    g_wrong = CountingStepGame([base])
+    w_wrong = z.Writer(g_wrong, ProduceGuard(), "センス")
+    with pytest.raises(z.Stop, match=r"not on preset 20/20 \(read 19/20\): slot 20 only"):
+        asyncio.run(w_wrong.equip_challenge(step2_19, ["メイクアップミラー"], ["vi", "da", "vo"]))
+    assert g_wrong.reads == 0 and g_wrong.taps == []
+
+    # Negative 2: persistent missing preset counter times out with 0 taps.
+    g_missing = CountingStepGame([])
+    w_missing = z.Writer(g_missing, ProduceGuard(), "センス")
+    with pytest.raises(z.Stop, match=r"not on preset 20/20 \(read nothing\): slot 20 only"):
+        asyncio.run(w_missing.equip_challenge(transient, ["メイクアップミラー"], ["vi", "da", "vo"]))
+    assert g_missing.reads >= 1 and g_missing.taps == []
+
+    # Negative 3: wrong preset (19/20) appearing after slot 1 refuses slot 2 before tapping it.
+    class WrongPresetAfterSlot1Game(FakeGame):
+        def __init__(self):
+            super().__init__(["ボイスレコーダー", "ポータブルスピーカー", "メイクアップミラー"])
+            self.after_slot1 = False
+
+        def raw(self) -> dict:
+            if self.after_slot1 and self.current.startswith("step"):
+                self.ts += 1
+                s = {**step2_19, "ts": self.ts}
+                self.service.scene_raw = s
+                return s
+            return super().raw()
+
+        async def tap(self, el, why, point=None):
+            await super().tap(el, why, point=point)
+            if el.text == "決定" and len(self.equipped) == 1:
+                self.after_slot1 = True
+
+    g_late = WrongPresetAfterSlot1Game()
+    w_late = z.Writer(g_late, ProduceGuard(), "センス")
+    with pytest.raises(z.Stop, match=r"not on preset 20/20 \(read 19/20\): slot 20 only"):
+        asyncio.run(w_late.equip_challenge(base, ["メイクアップミラー", "ポータブルスピーカー"], ["vi", "da", "vo"]))
+    assert "チャレンジPアイテム1" in g_late.taps
+    assert "チャレンジPアイテム2" not in g_late.taps
+
+
