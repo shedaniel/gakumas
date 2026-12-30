@@ -208,31 +208,42 @@ def drink_effects(elements, title, lines):
         if not ocr_norm.is_aligned_icon_glyph(e, raw_below, allow_after=True, max_gap_ratio=2.0)
     ]
     readings = [e.text for e in below]
-    text_below = [e for e in below if e.kind == "text"]
-    rows: list[list[El]] = []
-    for e in text_below:
-        if rows:
-            prev_row = rows[-1]
-            row_y = sum(item.centre[1] for item in prev_row) / len(prev_row)
-            max_h = max(max(item.box[3] for item in prev_row), e.box[3])
-            if abs(e.centre[1] - row_y) <= 0.5 * max_h:
-                prev_row.append(e)
-                continue
-        rows.append([e])
-    row_items: list[tuple[float, float, str]] = []
-    for row in rows:
-        row.sort(key=lambda item: item.centre[0])
-        text = "".join(item.text for item in row)
-        if len(row) > 1:
-            readings.append(text)
-        row_items.append((
-            sum(item.centre[1] for item in row) / len(row),
-            max(item.box[3] for item in row),
-            text,
-        ))
-    for (ay, ah, atext), (by, bh, btext) in zip(row_items, row_items[1:]):
-        if abs(by - ay) < 2 * max(ah, bh):
-            readings.append(atext + btext)
+
+    def _add_grouped_rows(els: list[El]) -> None:
+        rows: list[list[El]] = []
+        for e in els:
+            if rows:
+                prev_row = rows[-1]
+                row_y = sum(item.centre[1] for item in prev_row) / len(prev_row)
+                max_h = max(max(item.box[3] for item in prev_row), e.box[3])
+                if abs(e.centre[1] - row_y) <= 0.5 * max_h:
+                    prev_row.append(e)
+                    continue
+            rows.append([e])
+        row_items: list[tuple[float, float, str]] = []
+        for row in rows:
+            row.sort(key=lambda item: item.centre[0])
+            text = "".join(item.text for item in row)
+            if len(row) > 1:
+                readings.append(text)
+            row_items.append((
+                sum(item.centre[1] for item in row) / len(row),
+                max(item.box[3] for item in row),
+                text,
+            ))
+        for (ay, ah, atext), (by, bh, btext) in zip(row_items, row_items[1:]):
+            if abs(by - ay) < 2 * max(ah, bh):
+                readings.append(atext + btext)
+
+    _add_grouped_rows([e for e in below if e.kind == "text"])
+    tx, _, tw, _ = title.box
+    _add_grouped_rows([
+        e for e in below
+        if e.kind == "button"
+        and e.state not in ("primary", "dim", "disabled")
+        and e.box[0] >= tx - 0.05
+        and e.box[0] + e.box[2] <= tx + tw + 0.05
+    ])
 
     def _matches(text: str, line: str) -> bool:
         return effect_matches_katakana_drops(text, line, min_expected_len=20, max_drops=4, min_similarity=0.85)

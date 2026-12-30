@@ -27618,3 +27618,125 @@ def test_wave72t_schedule_sp_view_ocr_label_variants_and_paused19_replay(tmp_pat
     assert ws_rec.stats == {"vo": 472, "da": 487, "vi": 486}
     assert not growth.incomplete_schedule_hud(v_rec, st, ws_rec)
     assert any(o.kind == "lesson" and o.stat == "da" and o.sp for o in ws_rec.options)
+
+
+def test_wave72w_supply_drink_effects_split_button_row_and_fail_closed() -> None:
+    """Wave 72W: `supply.drink_effects()` groups horizontally aligned non-primary button strip fragments
+    within the title banner span while keeping text rows isolated and failing closed on dim/out-of-span/wrong rules."""
+    from gk.agent import supply
+
+    title = _el("button", "厳選初星ブレンド", 0.1056, 0.6594, 0.7889, 0.0448, state="primary")
+    lines = ["以降、ターン終了時、やる気+1"]
+    left = _el("button", "以降、ターン終了時、", 0.1019, 0.7031, 0.3722, 0.0469, state="secondary")
+    right = _el("button", "やる気+1", 0.4741, 0.7031, 0.4259, 0.0469, state="secondary")
+
+    # Positive: split secondary-button row inside the banner's horizontal span matches exact rule.
+    assert supply.drink_effects([title, left, right], title, lines)
+
+    # Positive: text-only rows are not corrupted by a background secondary button on the same y-band.
+    text_left = _el("text", "以降、ターン終了時、", 0.1019, 0.7031, 0.3722, 0.0469)
+    text_right = _el("text", "やる気+1", 0.4741, 0.7031, 0.4259, 0.0469)
+    bg_exit = _el("button", "終了", 0.7500, 0.7031, 0.2000, 0.0469, state="secondary")
+    assert supply.drink_effects([title, text_left, text_right, bg_exit], title, lines)
+
+    # Negative (fail-closed): dim / disabled / primary buttons must NOT be grouped.
+    for blocked_state in ("dim", "disabled", "primary"):
+        bad_right = _el("button", "やる気+1", 0.4741, 0.7031, 0.4259, 0.0469, state=blocked_state)
+        assert not supply.drink_effects([title, left, bad_right], title, lines), blocked_state
+
+    # Negative (fail-closed): secondary buttons extending outside the title banner's horizontal span must NOT be grouped.
+    out_of_span = _el("button", "やる気+1", 0.6500, 0.7031, 0.3300, 0.0469, state="secondary")
+    assert not supply.drink_effects([title, left, out_of_span], title, lines)
+
+    # Negative (fail-closed): wrong numeric effect must NOT match.
+    wrong_num = _el("button", "やる気+2", 0.4741, 0.7031, 0.4259, 0.0469, state="secondary")
+    assert not supply.drink_effects([title, left, wrong_num], title, lines)
+
+
+def test_wave72w_outing_drink_reveal_and_saved_paused22_replay(tmp_path: Path) -> None:
+    """Wave 72W: W11 `おでかけ` P-drink reveal with split `button(secondary)` effect strip dismisses
+    via `_standalone_drink_reveal()` / `scout_scene()`, passes `ProduceGuard`, and fails closed on picker/mismatched cues."""
+    base_els = [
+        _el("button", "おでかけ", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基準 950", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "厳選初星ブレンド", 0.1056, 0.6594, 0.7889, 0.0448, state="primary"),
+        _el("button", "以降、ターン終了時、", 0.1019, 0.7031, 0.3722, 0.0469, state="secondary"),
+        _el("button", "やる気+1", 0.4741, 0.7031, 0.4259, 0.0469, state="secondary"),
+        _el("text", "でも、いま好きになったよ。", 0.1056, 0.7635, 0.4667, 0.0271),
+    ]
+    v = _view(*base_els, ts=1798652456.5)
+    reveal = produce._standalone_drink_reveal(v)
+    assert reveal is not None
+    assert reveal[1] == "厳選初星ブレンド"
+    assert reveal[0].text == "厳選初星ブレンド"
+
+    res = produce.scout_scene(v)
+    assert res["screen"] == "popup_reward"
+    assert res["recommendation"] == {"action": "dismiss_popup", "drink": "厳選初星ブレンド"}
+    assert res["planned_tap"] is not None
+    assert res["planned_tap"]["label"] == "厳選初星ブレンド"
+    assert ProduceGuard().check_tap(
+        v, label=res["planned_tap"]["label"], reason=res["planned_tap"]["reason"]
+    )["decision"] == "allow"
+
+    # Negative (fail-closed): picker confirm button `受け取る` or wrong effect blocks reveal.
+    v_picker = _view(*base_els, _el("button", "受け取る", 0.35, 0.83, 0.30, 0.05, state="secondary"), ts=1798652456.5)
+    assert produce._standalone_drink_reveal(v_picker) is None
+
+    v_wrong = _view(
+        *base_els[:4],
+        _el("button", "やる気+2", 0.4741, 0.7031, 0.4259, 0.0469, state="secondary"),
+        base_els[5],
+        ts=1798652456.5,
+    )
+    assert produce._standalone_drink_reveal(v_wrong) is None
+
+    # Saved-frame replay of `/tmp/speedrun_paused22_scene.json` with isolated `campaign_state.restore` + `produce_play`.
+    scene_path = Path("/tmp/speedrun_paused22_scene.json")
+    if not scene_path.exists():
+        return
+    payload = json.loads(scene_path.read_text(encoding="utf-8"))["payload"]
+    v_saved = produce._as_view(payload)
+
+    run_id = "20261230-173946-初-legend-篠澤広_光景_"
+    runs_dir = Path("/media/gakumas/data/produce/runs")
+    json_path = runs_dir / f"{run_id}.json"
+    jsonl_path = runs_dir / f"{run_id}.jsonl"
+    if not (json_path.exists() and jsonl_path.exists()):
+        return
+    import shutil
+    from gk.agent import campaign_state
+
+    isolated_runs = tmp_path / "produce" / "runs"
+    isolated_runs.mkdir(parents=True)
+    record = json.loads(json_path.read_text(encoding="utf-8"))
+    record["campaign_parent"] = None
+    record["campaign_origin"] = run_id
+    record.pop("campaign_sources", None)
+    (isolated_runs / json_path.name).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    shutil.copy2(jsonl_path, isolated_runs / jsonl_path.name)
+
+    st = produce.ProduceState("wave72w-replay", scenario="初", difficulty="legend", idol="篠澤広【光景】")
+    st.dry_run = False
+    campaign_state.restore(tmp_path, st, expected_id=run_id)
+    rep = produce.scout_scene(v_saved, state=st)
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"] == {"action": "dismiss_popup", "drink": "厳選初星ブレンド"}
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] == "厳選初星ブレンド"
+    assert ProduceGuard().check_tap(v_saved, label=tap["label"], reason=tap["reason"])["decision"] == "allow"
+
+    v_done = _view(
+        _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+        _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+        _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+        ts=v_saved.ts + 2.0,
+    )
+    r = FakeProduceRun(
+        [v_saved, v_done],
+        args={"dry_run": "0", "idol": "篠澤広【光景】", "resume_campaign": run_id, "max_steps": "5"},
+        data_dir=tmp_path,
+    )
+    summary = asyncio.run(produce.produce_play(r))
+    assert "produce complete" in summary
+    assert [lbl for lbl, _, _ in r.taps] == ["厳選初星ブレンド"]
