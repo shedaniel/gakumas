@@ -7609,6 +7609,100 @@ def test_step1_idol_wrap_around_and_cap_stop_safely(tmp_path: Path):
     assert rep_cap["planned_tap"] is None
 
 
+def test_wave73d_step1_idol_locked_disabled_next_stops_safely(tmp_path: Path):
+    def _locked_view(card_title: str, char_name: str, *, next_state: str = "dim", ts: float = 1.0) -> View:
+        v = _step1_idol_view(card_title, char_name, ts=ts)
+        els = [
+            _el(e.kind, e.text, *e.box, state=next_state) if e.text == "次へ" else e
+            for e in v.elements
+        ]
+        return _view(*els, ts=ts)
+
+    # 1. Matched idol with dim `次へ` emits `stop_idol_locked` and never taps.
+    v_dim = _locked_view("[理論武装して]'26祭", "雨夜 燕", next_state="dim", ts=1.0)
+    st_req = produce.ProduceState(run_id="t-wave73d-dim", idol="雨夜燕【理論武装して】")
+    rep_dim = produce.scout_scene(v_dim, st_req)
+    assert rep_dim["recommendation"]["action"] == "stop_idol_locked"
+    assert rep_dim["recommendation"]["reason"] == "next_button_disabled"
+    assert rep_dim["recommendation"]["requested_idol"] == "雨夜燕【理論武装して】"
+    assert rep_dim["planned_tap"] is None
+
+    # 2. Matched idol with disabled `次へ` also emits `stop_idol_locked`.
+    v_dis = _locked_view("[理論武装して]'26祭", "雨夜 燕", next_state="disabled", ts=2.0)
+    rep_dis = produce.scout_scene(v_dis, produce.ProduceState(run_id="t-wave73d-dis", idol="雨夜燕【理論武装して】"))
+    assert rep_dis["recommendation"]["action"] == "stop_idol_locked"
+    assert rep_dis["planned_tap"] is None
+
+    # 3. Auto (blank idol) on a preselected locked idol also stops safely without tapping.
+    rep_auto = produce.scout_scene(v_dim, produce.ProduceState(run_id="t-wave73d-auto"))
+    assert rep_auto["recommendation"]["action"] == "stop_idol_locked"
+    assert rep_auto["planned_tap"] is None
+
+    # 4. End-to-end `produce_play` stops on step 1 with zero taps and clear locked diagnostic.
+    r_locked = FakeProduceRun(
+        [v_dim],
+        args={"dry_run": "0", "idol": "雨夜燕【理論武装して】", "max_steps": "5"},
+        data_dir=tmp_path / "locked_dim",
+    )
+    summary = asyncio.run(produce.produce_play(r_locked))
+    assert "stopped safely: requested idol 「雨夜燕【理論武装して】」 is locked on step1_idol" in summary
+    assert "next_button_disabled" in summary
+    assert r_locked.taps == []
+
+    # 5. Negative: stepping past a non-matching locked idol must still step the carousel, NOT stop_idol_locked.
+    st_other = produce.ProduceState(run_id="t-wave73d-other", idol="紫雲清夏【キミとセミブルー】")
+    rep_other = produce.scout_scene(v_dim, st_other)
+    assert rep_other["recommendation"]["action"] == "next_idol"
+    assert rep_other["planned_tap"]["label"] == "次のアイドル"
+
+    # 6. Negative: matched unlocked idol (`次へ` primary) still advances normally.
+    v_ok = _step1_idol_view("[理論武装して]'26祭", "雨夜 燕", ts=3.0)
+    rep_ok = produce.scout_scene(v_ok, produce.ProduceState(run_id="t-wave73d-ok", idol="雨夜燕【理論武装して】"))
+    assert rep_ok["recommendation"]["action"] == "setup_next"
+    assert rep_ok["planned_tap"]["label"] == "次へ"
+
+
+def test_wave73d_step1_idol_locked_missing_next_stops_with_clear_message(tmp_path: Path):
+    def _missing_next_view(ts: float) -> View:
+        v = _step1_idol_view("[理論武装して]'26祭", "雨夜 燕", ts=ts)
+        return _view(*[e for e in v.elements if e.text != "次へ"], ts=ts)
+
+    # 1. Sustained missing/dimmed `次へ` on matched `step1_idol` (paused29 shape) stops safely
+    #    after NO_PLANNED_TAP_MAX_STREAK polls with zero taps and a clear locked-idol message.
+    scenes = [_missing_next_view(ts=float(i + 1)) for i in range(produce.NO_PLANNED_TAP_MAX_STREAK + 1)]
+    r_missing = FakeProduceRun(
+        scenes,
+        args={"dry_run": "0", "idol": "雨夜燕【理論武装して】", "max_steps": "10"},
+        data_dir=tmp_path / "locked_missing",
+    )
+    summary = asyncio.run(produce.produce_play(r_missing))
+    assert (
+        f"stopped safely: requested idol 「雨夜燕【理論武装して】」 appears locked on step1_idol "
+        f"(enabled 次へ not detected {produce.NO_PLANNED_TAP_MAX_STREAK} times)"
+    ) == summary
+    assert r_missing.taps == []
+
+    # 2. Negative: transient 1-frame missing `次へ` followed by enabled `次へ` recovers and taps `次へ`.
+    r_transient = FakeProduceRun(
+        [
+            _missing_next_view(ts=1.0),
+            _step1_idol_view("[理論武装して]'26祭", "雨夜 燕", ts=2.0),
+            _view(
+                _el("text", "プロデュース完了", 0.28, 0.08, 0.44, 0.05),
+                _el("text", "評価 S", 0.35, 0.28, 0.30, 0.06),
+                _el("text", "最終評価 12000", 0.25, 0.38, 0.50, 0.05),
+                _el("button", "終了", 0.35, 0.88, 0.30, 0.06, state="primary"),
+                ts=3.0,
+            ),
+        ],
+        args={"dry_run": "0", "idol": "雨夜燕【理論武装して】", "max_steps": "5"},
+        data_dir=tmp_path / "transient_missing",
+    )
+    summary_ok = asyncio.run(produce.produce_play(r_transient))
+    assert "appears locked" not in summary_ok
+    assert [lbl for lbl, _, _ in r_transient.taps][:1] == ["次へ"]
+
+
 def test_step1_idol_carousel_stepping_past_5_distinct_idols_avoids_loop_detector(tmp_path: Path):
     # 6 distinct non-matching idols followed by the requested `紫雲清夏【キミとセミブルー】`.
     scenes = [

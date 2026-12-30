@@ -15370,6 +15370,18 @@ def scout_scene(
                         "reason": f"step idol carousel {'left' if is_prev else 'toward'} {st.idol}",
                     }
                     return result
+            if next_el is not None and next_el.state in ("dim", "disabled"):
+                matched_card = header_info.full_name if header_info is not None else ""
+                matched_id = header_info.id if header_info is not None else ""
+                result["recommendation"] = {
+                    "action": "stop_idol_locked",
+                    "step": step_tag,
+                    "requested_idol": st.idol or matched_card,
+                    "detected_card": matched_card,
+                    "detected_card_id": matched_id,
+                    "reason": "next_button_disabled",
+                }
+                return result
         pt = list(next_el.centre) if next_el is not None else list(SETUP_NEXT_POINT)
         result["recommendation"] = {"action": "setup_next", "step": step_tag}
         result["planned_tap"] = {
@@ -22699,6 +22711,19 @@ async def produce_play(r: Run) -> str:
                     save_run(data_dir, state, event)
                     await r.step(f"step {step_idx}: {msg}", "error")
                     return msg
+                if rec_action == "stop_idol_locked":
+                    req_idol = str(rec.get("requested_idol") or rec.get("detected_card") or state.idol or "unknown")
+                    stop_reason = str(rec.get("reason") or "next_button_disabled")
+                    msg = (
+                        f"stopped safely: requested idol 「{req_idol}」 is locked on step1_idol "
+                        f"({stop_reason}; 次へ is disabled)"
+                    )
+                    state.status = "stopped"
+                    state.history.append(event)
+                    state.guard_audit = list(guard.audit_log)
+                    save_run(data_dir, state, event)
+                    await r.step(f"step {step_idx}: {msg}", "error")
+                    return msg
                 if rec_action == "stop_no_matching_preset":
                     step_name = str(rec.get("step") or screen)
                     stop_reason = str(rec.get("reason") or "no_valid_preset")
@@ -22770,19 +22795,31 @@ async def produce_play(r: Run) -> str:
                         f"({streak}/{limit})"
                     )
                     if streak >= limit:
+                        if (
+                            screen == "setup_wizard"
+                            and rec_action == "setup_next"
+                            and rec.get("step") == "step1_idol"
+                        ):
+                            req_idol = str(
+                                (report.get("parsed") or {}).get("detected_card")
+                                or state.idol
+                                or "unknown"
+                            )
+                            stop_msg = (
+                                f"stopped safely: requested idol 「{req_idol}」 appears locked on step1_idol "
+                                f"(enabled 次へ not detected {limit} times)"
+                            )
+                        else:
+                            stop_msg = (
+                                f"stopped safely: screen={screen} had no planned tap "
+                                f"{limit} times"
+                            )
                         state.status = "stopped"
                         state.history.append(event)
                         state.guard_audit = list(guard.audit_log)
                         save_run(data_dir, state, event)
-                        await r.step(
-                            f"step {step_idx}: stopped safely: screen={screen} had no planned tap "
-                            f"{limit} times",
-                            "error",
-                        )
-                        return (
-                            f"stopped safely: screen={screen} had no planned tap "
-                            f"{limit} times"
-                        )
+                        await r.step(f"step {step_idx}: {stop_msg}", "error")
+                        return stop_msg
                 if not dry_run:
                     _align_poll_ts(r, v)
                     if rec_action == "wait_reward_transition":
