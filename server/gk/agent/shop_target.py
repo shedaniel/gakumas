@@ -266,6 +266,13 @@ async def resume_preview(run, first, state):
                 idx -= 1
                 continue
             raise ValueError("no recorded selection")
+        best = rec.get("best") or {}
+        if (row.get("screen") == "consult"
+                and best.get("kind") in ("buy_card", "buy_drink")
+                and best.get("slot")
+                and tuple(int(v) for v in best["slot"]) in p.consult_confirmed_bought_slots(actions[:idx], state.week)):
+            idx -= 1
+            continue
         break
     if idx < 0 or actions[idx].get("screen") != "consult" or actions[idx].get("p_points") != state.p_points:
         raise ValueError("no recorded selection")

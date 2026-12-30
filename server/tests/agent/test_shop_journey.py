@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from gk.agent import produce as p
+from gk.agent.scene import El, View
 from test_produce import FakeProduceRun, _el, _view
 
 ROOT = Path(__file__).parent / "fixtures/shop_journey"
@@ -966,3 +967,288 @@ def test_wave63c_resume_campaign_recovers_spurious_payment_cancel_and_rejects_mi
     assert "reached max_steps=1" in summary
     assert len(r_live.taps) == 1
     assert r_live.taps[0][0] == "強化"
+
+
+def test_wave73o_consult_confirmed_bought_slots_respects_week_and_confirm_exit():
+    """Wave 73O: `consult_confirmed_bought_slots` collects same-week `confirm_exchange` slots
+    with `planned_tap` and resets cleanly on `confirm_exit`."""
+    rows = [
+        {
+            "week": 16,
+            "planned_tap": {"label": "交換", "point": [0.5, 0.6]},
+            "recommendation": {"best": {"kind": "confirm_exchange", "slot": [2, 4]}},
+        },
+        {
+            "week": 17,
+            "planned_tap": None,
+            "recommendation": {"best": {"kind": "confirm_exchange", "slot": [8, 4]}},
+        },
+        {
+            "week": 17,
+            "planned_tap": {"label": "リスタート", "point": [0.39, 0.43]},
+            "recommendation": {"best": {"kind": "buy_card", "slot": [4, 4]}},
+        },
+        {
+            "week": 17,
+            "planned_tap": {"label": "交換", "point": [0.5, 0.6]},
+            "recommendation": {"best": {"kind": "confirm_exchange", "slot": [4, 4]}},
+        },
+    ]
+    assert p.consult_confirmed_bought_slots(rows, 17) == {(4, 4)}
+
+    rows_after_exit = [
+        *rows,
+        {
+            "week": 17,
+            "planned_tap": {"label": "終了", "point": [0.7, 0.6]},
+            "recommendation": {"best": {"kind": "confirm_exit"}},
+        },
+        {
+            "week": 17,
+            "planned_tap": {"label": "交換", "point": [0.5, 0.6]},
+            "recommendation": {"best": {"kind": "confirm_exchange", "slot": [6, 4]}},
+        },
+    ]
+    assert p.consult_confirmed_bought_slots(rows_after_exit, 17) == {(6, 4)}
+
+
+def test_wave73o_popup_reward_direct_resume_replays_consult_bought_slots(tmp_path):
+    """Wave 73O: direct `popup_reward` resume replays same-week `相談` bought slots so
+    returning to `相談` never re-taps an already-purchased (`交換済`) slot."""
+    runs_dir = p.runs_dir(tmp_path)
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    run_id = "20261230-222022-初-legend-wave73o"
+    history = [
+        {
+            "ts": 100.0,
+            "step": 131,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 610,
+            "recommendation": {
+                "best": {
+                    "kind": "confirm_exchange",
+                    "target": "リスタート+",
+                    "price": 100,
+                    "slot": [4, 4],
+                }
+            },
+            "planned_tap": {"label": "交換", "point": [0.65, 0.65], "reason": "confirm 相談 P-point exchange"},
+        },
+        {
+            "ts": 110.0,
+            "step": 143,
+            "screen": "upgrade_pick",
+            "week": 17,
+            "p_points": 510,
+            "recommendation": {"action": "pay_upgrade", "upgrade": "私がスター", "price": 100},
+            "planned_tap": {"label": "強化", "point": [0.65, 0.65], "reason": "pay_upgrade 私がスター (100 P)"},
+        },
+    ]
+    (runs_dir / f"{run_id}.json").write_text(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "idol": "",
+                "scenario": "初",
+                "difficulty": "legend",
+                "plan": "ロジック",
+                "status": "stopped",
+                "dry_run": False,
+                "post_produce": False,
+                "week": 17,
+                "total_weeks": 18,
+                "stamina": 14,
+                "max_stamina": 30,
+                "p_points": 410,
+                "stats": {"vo": 1476, "da": 1150, "vi": 1561},
+                "deck": ["笑顔の基本", "私がスター+", "リスタート+"],
+                "items": [],
+                "drinks": [],
+                "consult_upgrade_count": 1,
+                "consult_delete_count": 0,
+                "campaign_origin": run_id,
+                "started_at": 90.0,
+                "updated_at": 115.0,
+                "history": history,
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    popup_view = View([
+        El("text", (0.20, 0.76, 0.60, 0.03), text="私がスターを強化しました", score=0.99),
+        El("text", (0.35, 0.88, 0.30, 0.03), text="タップして次へ", score=0.99),
+    ], ts=200.0)
+    r_live = FakeProduceRun(
+        [popup_view],
+        args={
+            "scenario": "初",
+            "difficulty": "legend",
+            "plan": "ロジック",
+            "resume_campaign": run_id,
+            "max_steps": "1",
+            "dry_run": "0",
+        },
+        data_dir=tmp_path,
+    )
+    captured: list[list[list[int]]] = []
+    orig_scout = p.scout_scene
+
+    def _spy_scout(view, state, **kwargs):
+        captured.append(deepcopy(state.consult_bought_slots))
+        return orig_scout(view, state, **kwargs)
+
+    orig_attr = p.scout_scene
+    p.scout_scene = _spy_scout
+    try:
+        summary = asyncio.run(p.produce_play(r_live))
+    finally:
+        p.scout_scene = orig_attr
+    assert "reached max_steps=1" in summary
+    assert captured and captured[0] == [[4, 4]]
+
+
+def _wave73o_consult_preview_view(*, ts: float, preview_name: str = "星屑センセーション+") -> View:
+    preview_base = preview_name.removesuffix("+")
+    return View([
+        El("dialog", (0.0, 0.8896, 1.0, 0.1104), score=1.0),
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), text="相談", state="secondary", score=1.0),
+        El("button", (0.3889, 0.0729, 0.2222, 0.0333), text="410", state="dim", score=0.999),
+        El("text", (0.2889, 0.1385, 0.3778, 0.024), text=preview_name, score=0.982),
+        El("tile", (0.0667, 0.1385, 0.2037, 0.1146), text=preview_base, tile_class="card", score=0.968),
+        El("tile", (0.0907, 0.376, 0.1759, 0.099), text="200％スマイル", tile_class="card", score=0.841),
+        El("tile", (0.3, 0.376, 0.1815, 0.1), text="リスタート", tile_class="card", score=0.486),
+        El("tile", (0.5185, 0.376, 0.1759, 0.099), text="星屑センセーション", tile_class="card", score=0.812),
+        El("tile", (0.7333, 0.376, 0.1778, 0.1), text="ラブリーウインク", tile_class="card", score=0.715),
+        El("button", (0.1556, 0.4823, 0.1185, 0.025), text="70", state="secondary", score=0.997),
+        El("button", (0.2963, 0.4823, 0.1926, 0.025), text="100", state="secondary", score=0.991),
+        El("button", (0.5093, 0.4813, 0.1963, 0.026), text="150", state="secondary", score=0.997),
+        El("button", (0.7259, 0.4823, 0.1926, 0.025), text="110", state="secondary", score=0.999),
+        El("button", (0.3352, 0.8187, 0.3315, 0.0583), text="交換する", state="primary", score=1.0),
+        El("button", (0.7852, 0.8167, 0.2148, 0.0625), text="終了", state="secondary", score=1.0),
+    ], ts=ts)
+
+
+def test_wave73o_resume_preview_skips_inert_bought_slot_and_fails_closed(monkeypatch):
+    """Wave 73O: `shop_target.resume_preview()` skips trailing inert taps on already
+    `confirm_exchange`-bought slots to verify the active preview selection, while strictly
+    rejecting unconfirmed slots, post-`confirm_exit` slots, and mismatched previews."""
+    from gk.agent import shop_target, training
+
+    # Stub tile_evidence so the test is fully isolated (no /tmp frame dependency).
+    def _fake_tile_evidence(_frame, el):
+        upgraded = el.text in ("リスタート", "星屑センセーション", "ラブリーウインク")
+        return (upgraded, False)
+
+    monkeypatch.setattr(training, "tile_evidence", _fake_tile_evidence)
+
+    v1 = _wave73o_consult_preview_view(ts=1000.0, preview_name="星屑センセーション+")
+    v2 = _wave73o_consult_preview_view(ts=1001.0, preview_name="星屑センセーション+")
+
+    class _Run:
+        def __init__(self, second: View):
+            self._second = second
+
+        async def frame(self):
+            return object()
+
+        async def scene(self, pred, _desc):
+            assert pred(self._second)
+            return self._second
+
+    base_history = [
+        {
+            "step": 131,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 610,
+            "recommendation": {
+                "best": {"kind": "confirm_exchange", "target": "リスタート+", "price": 100, "slot": [4, 4]}
+            },
+            "planned_tap": {"label": "交換", "point": [0.65, 0.65]},
+        },
+        {
+            "step": 3,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 410,
+            "recommendation": {
+                "best": {
+                    "kind": "buy_card",
+                    "target": "星屑センセーション",
+                    "price": 150,
+                    "slot": [6, 4],
+                    "terminal": True,
+                }
+            },
+            "planned_tap": {"label": "星屑センセーション", "point": [0.6093, 0.426]},
+        },
+        {
+            "step": 5,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 410,
+            "recommendation": {
+                "best": {
+                    "kind": "buy_card",
+                    "target": "リスタート+",
+                    "price": 100,
+                    "slot": [4, 4],
+                    "terminal": True,
+                }
+            },
+            "planned_tap": {"label": "リスタート", "point": [0.39265, 0.426]},
+        },
+    ]
+
+    # 1. Positive: trailing inert tap on confirmed-bought [4, 4] is skipped -> verifies [6, 4].
+    st = p.ProduceState("wave73o-ok", week=17, p_points=410, terminal_version="v1")
+    st.prior_history = deepcopy(base_history)
+    resumed = asyncio.run(shop_target.resume_preview(_Run(v2), v1, st))
+    assert resumed is v2
+    assert st.consult_bought_slots == [[4, 4]]
+    assert st.consult_selected_target is not None
+    assert st.consult_selected_target["target"] == "星屑センセーション"
+    assert st.consult_selected_target["slot"] == [6, 4]
+    cs = p.parse_consult_screen(resumed)
+    assert p.ProduceGuard().check_tap(resumed, cs.confirm_el, "tap 交換する")["decision"] == "allow"
+
+    # 2. Negative fail-closed: trailing tap on an UNCONFIRMED slot [8, 4] must NOT be skipped.
+    st_unconfirmed = p.ProduceState("wave73o-unconfirmed", week=17, p_points=410, terminal_version="v1")
+    st_unconfirmed.prior_history = deepcopy(base_history)
+    st_unconfirmed.prior_history[-1]["recommendation"]["best"] = {
+        "kind": "buy_card",
+        "target": "ラブリーウインク+",
+        "price": 110,
+        "slot": [8, 4],
+        "terminal": True,
+    }
+    st_unconfirmed.prior_history[-1]["planned_tap"] = {"label": "ラブリーウインク", "point": [0.8222, 0.426]}
+    with pytest.raises(ValueError, match="selected offer changed"):
+        asyncio.run(shop_target.resume_preview(_Run(v2), v1, st_unconfirmed))
+
+    # 3. Negative fail-closed: intervening `confirm_exit` resets confirmed bought slots -> [4, 4] not skipped.
+    st_exited = p.ProduceState("wave73o-exited", week=17, p_points=410, terminal_version="v1")
+    st_exited.prior_history = [
+        base_history[0],
+        {
+            "step": 132,
+            "screen": "consult",
+            "week": 17,
+            "p_points": 510,
+            "recommendation": {"best": {"kind": "confirm_exit"}},
+            "planned_tap": {"label": "終了", "point": [0.7, 0.6]},
+        },
+        *deepcopy(base_history[1:]),
+    ]
+    with pytest.raises(ValueError, match="selected offer changed"):
+        asyncio.run(shop_target.resume_preview(_Run(v2), v1, st_exited))
+
+    # 4. Negative fail-closed: even after skipping [4, 4], mismatched preview still fails closed.
+    v1_bad = _wave73o_consult_preview_view(ts=1000.0, preview_name="ラブリーウインク+")
+    v2_bad = _wave73o_consult_preview_view(ts=1001.0, preview_name="ラブリーウインク+")
+    st_bad_prev = p.ProduceState("wave73o-bad-preview", week=17, p_points=410, terminal_version="v1")
+    st_bad_prev.prior_history = deepcopy(base_history)
+    with pytest.raises(ValueError, match="selected offer changed"):
+        asyncio.run(shop_target.resume_preview(_Run(v2_bad), v1_bad, st_bad_prev))

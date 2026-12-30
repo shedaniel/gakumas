@@ -13364,13 +13364,7 @@ def scout_scene(
             st.mark_consult_slot_bought(sel.get("slot"))
             st.consult_selected_target = None
         if confirm_primary and cs.selected_name and st.consult_bought_slots:
-            confirmed_slots = {
-                tuple(best["slot"])
-                for e in (*st.prior_history, *st.history)
-                if e.get("planned_tap") and e.get("week") == st.week
-                for best in [(e.get("recommendation") or {}).get("best") or {}]
-                if best.get("kind") == "confirm_exchange" and best.get("slot")
-            }
+            confirmed_slots = consult_confirmed_bought_slots((*st.prior_history, *st.history), st.week)
             sel_card_key = resolve.card_key(cs.selected_name)
             sel_drink_key = resolve.canonical("drink", cs.selected_name, plan=st.resolve_plan())
             live_selected_slots = {
@@ -19668,6 +19662,24 @@ async def _recover_reroll_confirm(
     return returned
 
 
+def consult_confirmed_bought_slots(
+    rows: Sequence[Mapping[str, Any]],
+    week: int,
+) -> set[tuple[int, ...]]:
+    """Return `相談` slots confirmed bought via `confirm_exchange` in the current same-week visit."""
+    bought: set[tuple[int, ...]] = set()
+    for row in rows:
+        if not (row.get("planned_tap") and row.get("week") == week):
+            continue
+        best = (row.get("recommendation") or {}).get("best") or {}
+        bkind = best.get("kind")
+        if bkind == "confirm_exit":
+            bought.clear()
+        elif bkind == "confirm_exchange" and best.get("slot"):
+            bought.add(tuple(int(v) for v in best["slot"]))
+    return bought
+
+
 def _replay_consult_bookkeeping(state: ProduceState) -> None:
     """Replay same-week `相談` slot-bought and skipped-action state from prior checkpoints."""
     for row in state.prior_history:
@@ -21164,6 +21176,8 @@ async def produce_play(r: Run) -> str:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: campaign verification failed ({exc})"
+            if not restored and opening == "popup_reward":
+                _replay_consult_bookkeeping(state)
             if not _campaign_week_matches(first_view, opening, state):
                 return "stopped safely: observed week disagrees with campaign checkpoint"
             if opening=="exam_ranking" and not dry_run:
