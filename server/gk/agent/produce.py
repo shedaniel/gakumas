@@ -6548,6 +6548,54 @@ def _event_choice_label_matches(prev_s: str, cur_s: str) -> bool:
 _SHORT_CHOICE_EXCLUDED_CHARS = frozenset(">»》<×✕+-/|()[]「」『』")
 
 
+def _aligned_short_choice_candidates(
+    v: View,
+    ev: EventScreen,
+    *,
+    states: Sequence[str],
+    allow_ascii: bool = True,
+) -> list[El]:
+    """Return unparsed 1-char button pills geometrically aligned with existing event choice pills."""
+    pill_siblings = [
+        c for c in ev.choices
+        if c.kind == "button" and c.box[0] < 0.18 and c.box[2] >= 0.50
+    ]
+    if not pill_siblings:
+        return []
+    excluded_ids = {id(c) for c in ev.choices} | {
+        id(el) for el in (ev.skip_el, ev.fast_forward_el, ev.advance_el) if el is not None
+    }
+    candidates: list[El] = []
+    for el in v.elements:
+        if id(el) in excluded_ids or el.kind != "button" or el.state not in states:
+            continue
+        ct = _clean(el.text)
+        if len(ct) != 1 or ct.isdigit() or ct in _SHORT_CHOICE_EXCLUDED_CHARS:
+            continue
+        if not allow_ascii and ct.isascii():
+            continue
+        bx, _, bw, bh = el.box
+        cy = el.centre[1]
+        if not (0.46 <= cy <= 0.78) or bx >= 0.18 or bw < 0.50:
+            continue
+        if not all(
+            abs(bx - c.box[0]) <= 0.04
+            and abs(bw - c.box[2]) <= 0.08
+            and abs(bh - c.box[3]) <= 0.025
+            for c in pill_siblings
+        ):
+            continue
+        if any(abs(cy - c.centre[1]) < 0.055 for c in ev.choices):
+            continue
+        if not any(
+            0.060 <= abs(cy - c.centre[1]) <= 0.100 or 0.140 <= abs(cy - c.centre[1]) <= 0.180
+            for c in ev.choices
+        ):
+            continue
+        candidates.append(el)
+    return candidates
+
+
 def _reconcile_short_primary_choice(
     v: View,
     ev: EventScreen,
@@ -6578,42 +6626,8 @@ def _reconcile_short_primary_choice(
     enabled = prior.get("enabled")
     if isinstance(enabled, list) and len(enabled) == len(labels) and not enabled[expected]:
         return v, ev, None
-    pill_siblings = [
-        c for c in ev.choices
-        if c.kind == "button" and c.box[0] < 0.18 and c.box[2] >= 0.50
-    ]
-    if not pill_siblings:
-        return v, ev, None
 
-    excluded_ids = {id(c) for c in ev.choices} | {
-        id(el) for el in (ev.skip_el, ev.fast_forward_el, ev.advance_el) if el is not None
-    }
-    candidates: list[El] = []
-    for el in v.elements:
-        if id(el) in excluded_ids or el.kind != "button" or el.state != "primary":
-            continue
-        ct = _clean(el.text)
-        if len(ct) != 1 or ct.isdigit() or ct in _SHORT_CHOICE_EXCLUDED_CHARS:
-            continue
-        bx, _, bw, bh = el.box
-        cy = el.centre[1]
-        if not (0.46 <= cy <= 0.78) or bx >= 0.18 or bw < 0.50:
-            continue
-        if not all(
-            abs(bx - c.box[0]) <= 0.04
-            and abs(bw - c.box[2]) <= 0.08
-            and abs(bh - c.box[3]) <= 0.025
-            for c in pill_siblings
-        ):
-            continue
-        if any(abs(cy - c.centre[1]) < 0.055 for c in ev.choices):
-            continue
-        if not any(
-            0.060 <= abs(cy - c.centre[1]) <= 0.100 or 0.140 <= abs(cy - c.centre[1]) <= 0.180
-            for c in ev.choices
-        ):
-            continue
-        candidates.append(el)
+    candidates = _aligned_short_choice_candidates(v, ev, states=("primary",), allow_ascii=True)
     if len(candidates) != 1:
         return v, ev, None
 
@@ -6654,6 +6668,87 @@ def _reconcile_short_primary_choice(
     ):
         return v, ev, None
     return reconciled_v, reconciled_ev, combined
+
+
+def _reconcile_short_event_choices(
+    v: View,
+    ev: EventScreen,
+    prior: Mapping[str, Any] | None,
+) -> tuple[View, EventScreen, Mapping[str, Any] | None, dict[int, str], list[El] | None]:
+    """Recover genuine 1-char non-ASCII choice pills (e.g. `猫`) dropped by Rust's `<= 1` char filter.
+
+    Fail-closed: requires wide left-aligned parsed choice pills, non-ASCII 1-char button
+    candidate(s) matching exact sibling pill geometry and regular stack spacing, no ambiguous
+    `primary` selection, and re-parsing verification after tagging for Rust `produce_event_decision`.
+    """
+    if not ev.choices:
+        return v, ev, prior, {}, None
+    candidates = _aligned_short_choice_candidates(
+        v, ev, states=("secondary", "primary", "dim"), allow_ascii=False,
+    )
+    if not candidates:
+        return v, ev, prior, {}, None
+    cand_primaries = [c for c in candidates if c.state == "primary"]
+    if (ev.selected_choice is not None and cand_primaries) or len(cand_primaries) > 1:
+        return v, ev, prior, {}, None
+
+    combined = sorted([*ev.choices, *candidates], key=lambda e: e.centre[1])
+    if len(combined) > 4 or not all(
+        0.060 <= combined[i + 1].centre[1] - combined[i].centre[1] <= 0.110
+        for i in range(len(combined) - 1)
+    ):
+        return v, ev, prior, {}, None
+
+    cand_ids = {id(c) for c in candidates}
+    short_tags = {
+        idx: f"#{idx + 1}"
+        for idx, el in enumerate(combined)
+        if id(el) in cand_ids
+    }
+    repl = {
+        id(combined[idx]): f"{combined[idx].text}{tag}"
+        for idx, tag in short_tags.items()
+    }
+    reconciled_v = View(
+        [replace(e, text=repl[id(e)]) if id(e) in repl else e for e in v.elements],
+        v.ts,
+    )
+    reconciled_ev = parse_event_screen(reconciled_v)
+    expected_sel_idx = next((i for i, el in enumerate(combined) if el.state == "primary"), None)
+    sel_ok = (
+        reconciled_ev.selected_choice is None
+        if expected_sel_idx is None
+        else (
+            reconciled_ev.selected_choice in reconciled_ev.choices
+            and reconciled_ev.choices.index(reconciled_ev.selected_choice) == expected_sel_idx
+        )
+    )
+    if (
+        len(reconciled_ev.choices) != len(combined)
+        or not sel_ok
+        or any(
+            abs(a.centre[1] - b.centre[1]) >= 0.001
+            for a, b in zip(reconciled_ev.choices, combined)
+        )
+    ):
+        return v, ev, prior, {}, None
+
+    reconciled_prior = prior
+    if (
+        isinstance(prior, Mapping)
+        and isinstance(prior.get("labels"), list)
+        and len(prior["labels"]) == len(combined)
+    ):
+        reconciled_prior = {
+            **prior,
+            "labels": [
+                f"{lbl}{short_tags[i]}"
+                if i in short_tags and _clean(str(lbl)) == _clean(combined[i].text)
+                else lbl
+                for i, lbl in enumerate(prior["labels"])
+            ],
+        }
+    return reconciled_v, reconciled_ev, reconciled_prior, short_tags, combined
 
 
 _DIM_ACTIVITY_COST_RE = re.compile(r"^[Pp]?[-−]?(\d{1,3})[Pp]?$")
@@ -6865,8 +6960,22 @@ def _review_event(
     prior = (previous.get("recommendation") or {}).get("review") if previous.get("screen") == "event_choice" else None
     v, ev = _reconcile_dim_activity_choices(v, ev, st, prior)
     v, ev, orig_choices = _reconcile_short_primary_choice(v, ev, prior)
+    short_tags: dict[int, str] = {}
+    if orig_choices is None:
+        v, ev, prior, short_tags, orig_choices = _reconcile_short_event_choices(v, ev, prior)
+    tap_choices = orig_choices if orig_choices is not None else ev.choices
+    display_choices = orig_choices if short_tags and orig_choices is not None else ev.choices
     if orig_choices is not None:
-        result["parsed"] = ev.to_dict()
+        if short_tags:
+            sel_i = ev.choices.index(ev.selected_choice) if ev.selected_choice in ev.choices else None
+            display_ev = replace(
+                ev,
+                choices=display_choices,
+                selected_choice=display_choices[sel_i] if sel_i is not None else None,
+            )
+            result["parsed"] = display_ev.to_dict()
+        else:
+            result["parsed"] = ev.to_dict()
     v = _separate_class_cost(v, ev, st)
     decide = getattr(_rust.load(), "produce_event_decision", None)
     if decide is None:
@@ -6881,18 +6990,20 @@ def _review_event(
         decide_v, json.dumps(_event_state(st)), st.scenario == DEFAULT_SCENARIO and st.difficulty == DEFAULT_DIFFICULTY,
         json.dumps(decide_prior) if decide_prior else None, produce_master._rust_master(),
     )
-    if disambig_tags and isinstance(rec.get("review"), Mapping):
+    if (disambig_tags or short_tags) and isinstance(rec.get("review"), Mapping):
         review_labels = rec["review"].get("labels")
         if isinstance(review_labels, list):
-            rec["review"] = {
-                **rec["review"],
-                "labels": [
-                    str(lbl).removesuffix(disambig_tags[i]) if i in disambig_tags else lbl
-                    for i, lbl in enumerate(review_labels)
-                ],
-            }
+            cleaned_labels: list[Any] = []
+            for i, lbl in enumerate(review_labels):
+                s = str(lbl)
+                if i in disambig_tags:
+                    s = s.removesuffix(disambig_tags[i])
+                if i in short_tags:
+                    s = s.removesuffix(short_tags[i])
+                cleaned_labels.append(s)
+            rec["review"] = {**rec["review"], "labels": cleaned_labels}
     result["recommendation"] = rec
-    _event_rows(ev.choices, rec["ranked"])
+    _event_rows(display_choices, rec["ranked"])
     all_enabled_scored = (
         rec["action"] in ("preview_choice", "confirm_choice")
         and any(r.get("available") for r in rec["ranked"])
@@ -6929,7 +7040,7 @@ def _review_event(
         try:
             term_res = terminal.event_choices(
                 st,
-                ev.choices,
+                display_choices,
                 rec["ranked"],
                 previews,
                 deals,
@@ -6979,7 +7090,7 @@ def _review_event(
                     review_obj = {
                         "week": st.week,
                         "plan": st.resolve_plan() if hasattr(st, "resolve_plan") else st.plan,
-                        "labels": [_clean(c.text) for c in ev_decided.choices],
+                        "labels": [_clean(c.text) for c in (display_choices if short_tags else ev_decided.choices)],
                         "enabled": [c.state != "dim" for c in ev.choices],
                         "previews": previews,
                         "expected": best_idx,
@@ -6988,9 +7099,8 @@ def _review_event(
                 rec["review"] = review_obj
                 rec["reason"] = "Select highest terminal E[Eval] answer for verification"
     if rec["action"] in ("preview_choice", "confirm_choice"):
-        tap_choices = orig_choices if orig_choices is not None else ev.choices
         pick = tap_choices[rec["choice_index"]]
-        rec["choice"] = ev.choices[rec["choice_index"]].text
+        rec["choice"] = display_choices[rec["choice_index"]].text
         result["planned_tap"] = {
             "label": pick.text, "point": list(pick.centre),
             "reason": "confirm event choice (2nd tap)" if rec["action"] == "confirm_choice"

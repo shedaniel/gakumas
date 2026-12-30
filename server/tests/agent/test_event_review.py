@@ -967,3 +967,244 @@ def test_wave72v_saved_frame_paused21_replay(monkeypatch, tmp_path):
     assert r1["recommendation"]["review"]["enabled"] == [False, False, True]
     assert r1["planned_tap"] is not None
     assert r1["planned_tap"]["label"] == "ハチミツ色"
+
+
+def _wave72z_outing_view(
+    *,
+    selected: int | None = None,
+    tooltip: str | None = None,
+    third_el: El | None = None,
+    extra_primary_third: bool = False,
+) -> View:
+    """Synthetic W13 おでかけ menu with 1-char 3rd choice (`猫`) matching live paused25 geometry."""
+    elements = [
+        El(kind="button", box=(0.0444, 0.0292, 0.2222, 0.0917), text="おでかけ", state="secondary"),
+        El(kind="button", box=(0.7333, 0.0292, 0.2222, 0.0917), text="審査基準 950", state="secondary"),
+        El(kind="button", box=(0.3907, 0.0833, 0.2204, 0.0333), text="80", state="dim"),
+        El(kind="button", box=(0.7889, 0.9187, 0.1741, 0.0375), text="早送り", state="primary"),
+        El(kind="text", box=(0.0963, 0.7594, 0.2944, 0.0333), text="そう、アニマル。"),
+        El(
+            kind="button",
+            box=(0.0741, 0.5167, 0.8519, 0.0583),
+            text="フクロウ",
+            state="primary" if selected == 0 else "secondary",
+        ),
+        El(
+            kind="button",
+            box=(0.0741, 0.5958, 0.8519, 0.0583),
+            text="カピバラ",
+            state="primary" if selected == 1 else "secondary",
+        ),
+    ]
+    if third_el is not None:
+        elements.append(third_el)
+    else:
+        elements.append(
+            El(
+                kind="button",
+                box=(0.0741, 0.6750, 0.8519, 0.0583),
+                text="猫",
+                state="primary" if (selected == 2 or extra_primary_third) else "secondary",
+            )
+        )
+    if tooltip is not None:
+        elements.append(
+            El(kind="button", box=(0.08, 0.405, 0.84, 0.055), text=tooltip, state="secondary")
+        )
+    return View(elements, ts=1.0)
+
+
+def test_wave72z_short_event_choice_preview_and_confirm(monkeypatch):
+    """Genuine 1-char non-ASCII aligned choice pill (`猫`) works across all preview and confirm taps."""
+    data = CONFIG.data
+    if not (data / "master/produce_hajime_legend.json").exists():
+        pytest.skip("requires produce-006 extract")
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    master = produce.produce_master.load_hajime_legend()
+    final_rows = [
+        r for r in master["events"]["suggestions"]
+        if r.get("kind") == "activity"
+        and "-final-" in r.get("id", "")
+        and r.get("plan") in (None, "ロジック")
+    ]
+    cost80 = [r for r in final_rows if r.get("p_point_cost") == 80]
+    cost0 = [r for r in final_rows if not r.get("p_point_cost")]
+    tips = [
+        cost80[0]["text"].replace(" / ", " "),
+        cost80[1]["text"].replace(" / ", " "),
+        cost0[0]["text"].replace(" / ", " "),
+    ]
+
+    st = produce.ProduceState(
+        run_id="wave72z-unit",
+        week=13,
+        idol="篠澤広【光景】",
+        plan="ロジック",
+        family="card_play_aggressive",
+        stamina=27,
+        max_stamina=27,
+        p_points=80,
+        stats={"vo": 991, "da": 958, "vi": 854},
+    )
+
+    # Step 1: unselected frame -> recovers 1-char 猫, previews slot 0.
+    r1 = produce.scout_scene(_wave72z_outing_view(), st)
+    assert r1["screen"] == "event_choice"
+    assert r1["recommendation"]["action"] == "preview_choice"
+    assert r1["recommendation"]["review"]["labels"] == ["フクロウ", "カピバラ", "猫"]
+    assert r1["planned_tap"] is not None
+    assert r1["planned_tap"]["label"] == "フクロウ"
+    st.history.append(r1)
+
+    # Step 2: slot 0 selected -> previews slot 1.
+    r2 = produce.scout_scene(_wave72z_outing_view(selected=0, tooltip=tips[0]), st)
+    assert r2["recommendation"]["action"] == "preview_choice"
+    assert r2["recommendation"]["choice"] == "カピバラ"
+    assert r2["planned_tap"]["label"] == "カピバラ"
+    st.history.append(r2)
+
+    # Step 3: slot 1 selected -> previews slot 2 (1-char 猫).
+    r3 = produce.scout_scene(_wave72z_outing_view(selected=1, tooltip=tips[1]), st)
+    assert r3["recommendation"]["action"] == "preview_choice"
+    assert r3["recommendation"]["choice"] == "猫"
+    assert r3["planned_tap"]["label"] == "猫"
+    st.history.append(r3)
+
+    # Step 4: slot 2 (1-char 猫 as primary) selected -> scores all 3 and selects winner.
+    r4 = produce.scout_scene(_wave72z_outing_view(selected=2, tooltip=tips[2]), st)
+    assert r4["recommendation"]["action"] in ("preview_choice", "confirm_choice")
+    assert len(r4["recommendation"]["ranked"]) == 3
+    assert any(row["target"] == "猫" for row in r4["recommendation"]["ranked"])
+    st.history.append(r4)
+
+    # Step 5: if winner was not slot 2, re-selecting winner confirms it cleanly.
+    if r4["recommendation"]["action"] == "preview_choice":
+        win_idx = r4["recommendation"]["choice_index"]
+        r5 = produce.scout_scene(_wave72z_outing_view(selected=win_idx, tooltip=tips[win_idx]), st)
+        assert r5["recommendation"]["action"] == "confirm_choice"
+        assert r5["planned_tap"] is not None
+        assert r5["planned_tap"]["label"] == r4["recommendation"]["choice"]
+
+
+@pytest.mark.parametrize(
+    "name,kwargs",
+    [
+        ("ascii_letter", {"third_el": El(kind="button", box=(0.0741, 0.6750, 0.8519, 0.0583), text="P", state="secondary")}),
+        ("digit_char", {"third_el": El(kind="button", box=(0.0741, 0.6750, 0.8519, 0.0583), text="8", state="secondary")}),
+        ("excluded_punct", {"third_el": El(kind="button", box=(0.0741, 0.6750, 0.8519, 0.0583), text=">", state="secondary")}),
+        ("narrow_pill", {"third_el": El(kind="button", box=(0.0741, 0.6750, 0.3000, 0.0583), text="猫", state="secondary")}),
+        ("misaligned_x", {"third_el": El(kind="button", box=(0.2000, 0.6750, 0.7000, 0.0583), text="猫", state="secondary")}),
+        ("bad_vertical_spacing", {"third_el": El(kind="button", box=(0.0741, 0.7600, 0.8519, 0.0583), text="猫", state="secondary")}),
+        ("text_kind_not_button", {"third_el": El(kind="text", box=(0.0741, 0.6750, 0.8519, 0.0583), text="猫")}),
+        ("ambiguous_second_primary", {"selected": 0, "extra_primary_third": True}),
+    ],
+)
+def test_wave72z_short_event_choice_fail_closed_negatives(monkeypatch, name, kwargs):
+    """Invalid 1-char candidates must fail closed and never be recovered or tapped."""
+    data = CONFIG.data
+    if not (data / "master/produce_hajime_legend.json").exists():
+        pytest.skip("requires produce-006 extract")
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    st = produce.ProduceState(
+        run_id=f"wave72z-neg-{name}",
+        week=13,
+        idol="篠澤広【光景】",
+        plan="ロジック",
+        stamina=27,
+        max_stamina=27,
+        p_points=80,
+        stats={"vo": 991, "da": 958, "vi": 854},
+    )
+    report = produce.scout_scene(_wave72z_outing_view(**kwargs), st)
+    assert report["screen"] == "event_choice"
+    assert report["recommendation"]["action"] == "wait_event_effects"
+    assert report["recommendation"]["reason"] == "Event does not match the scheduled activity"
+    assert report["planned_tap"] is None
+
+
+def test_wave72z_saved_frame_paused25_replay(monkeypatch, tmp_path):
+    """Replay live paused25 W13 おでかけ scene + restored Hiro campaign state (tmp_path-isolated)."""
+    import copy
+    import shutil
+    from pathlib import Path
+    from gk.agent import campaign_state
+
+    scene_path = Path("/tmp/speedrun_paused25_scene.json")
+    run_id = "20261230-181153-初-legend-篠澤広_光景_"
+    data = CONFIG.data
+    src_runs = data / "produce/runs"
+    if not scene_path.is_file() or not (src_runs / f"{run_id}.json").is_file():
+        pytest.skip("requires live paused25 evidence and campaign snapshot")
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    iso_runs = tmp_path / "produce/runs"
+    iso_runs.mkdir(parents=True)
+    for path in sorted(src_runs.glob("*.json")):
+        if path.stem <= run_id and "篠澤広_光景_" in path.stem:
+            shutil.copy2(path, iso_runs / path.name)
+
+    st = produce.ProduceState("wave72z-replay", idol="篠澤広【光景】", dry_run=False)
+    campaign_state.restore(tmp_path, st, expected_id=run_id)
+    raw = json.loads(scene_path.read_text())["payload"]
+
+    # Tap 1 (preview): recovers 1-char 猫, plans preview tap on フクロウ.
+    r1 = produce.scout_scene(raw, st)
+    assert r1["screen"] == "event_choice"
+    assert r1["recommendation"]["action"] == "preview_choice"
+    assert r1["recommendation"]["review"]["labels"] == ["フクロウ", "カピバラ", "猫"]
+    assert r1["planned_tap"] is not None
+    assert r1["planned_tap"]["label"] == "フクロウ"
+
+    # Tap 2 (preview -> next choice): selecting フクロウ with masterdata tooltip advances to カピバラ.
+    master = produce.produce_master.load_hajime_legend()
+    cost80_tip = next(
+        r["text"].replace(" / ", " ")
+        for r in master["events"]["suggestions"]
+        if r.get("kind") == "activity"
+        and "-final-" in r.get("id", "")
+        and r.get("plan") in (None, st.resolve_plan())
+        and r.get("p_point_cost") == 80
+    )
+    st.history.append(r1)
+    raw2 = copy.deepcopy(raw)
+    raw2["elements"] = [el for el in raw2["elements"] if el.get("text") != "P -80"]
+    for el in raw2["elements"]:
+        if el.get("kind") == "button" and el.get("text") == "フクロウ":
+            el["state"] = "primary"
+    raw2["elements"].append(
+        {"kind": "button", "box": [0.08, 0.405, 0.84, 0.055], "text": cost80_tip, "score": 0.99, "state": "secondary"}
+    )
+    r2 = produce.scout_scene(raw2, st)
+    assert r2["recommendation"]["action"] == "preview_choice"
+    assert r2["recommendation"]["choice"] == "カピバラ"
+    assert r2["planned_tap"] is not None
+    assert r2["planned_tap"]["label"] == "カピバラ"
+
+
+def test_wave72z_short_primary_choice_preserves_restored_target_and_raw_tap(state):
+    """`_reconcile_short_primary_choice()` keeps restored full label in `target`/`choice` while tapping raw OCR."""
+    # Step 1: review all 3 normal choices so slot 0 is the verified winner and ready to confirm.
+    state.history.append(produce.scout_scene(frame(), state))
+    state.history.append(produce.scout_scene(frame(selected=0, tip=EFFECTS[0]), state))
+    state.history.append(produce.scout_scene(frame(selected=1, tip=EFFECTS[1]), state))
+    r4 = produce.scout_scene(frame(selected=2, tip=EFFECTS[2]), state)
+    state.history.append(r4)
+    win_idx = r4["recommendation"]["choice_index"]
+    win_label = r4["recommendation"]["review"]["labels"][win_idx]
+
+    # Step 2: on the confirm frame, the selected primary pill's OCR collapses to 1 char from its label.
+    collapsed_char = win_label[-1]
+    collapsed_labels = list(LABELS)
+    collapsed_labels[win_idx] = collapsed_char
+    v = frame(selected=win_idx, tip=EFFECTS[win_idx], labels=collapsed_labels)
+    res = produce.scout_scene(v, state)
+    rec = res["recommendation"]
+    assert rec["action"] == "confirm_choice"
+    assert rec["choice_index"] == win_idx
+    assert rec["choice"] == win_label
+    win_row = next(r for r in rec["ranked"] if r["choice_index"] == win_idx)
+    assert win_row["target"] == win_label
+    assert res["planned_tap"] is not None
+    assert res["planned_tap"]["label"] == collapsed_char
