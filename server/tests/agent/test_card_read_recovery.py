@@ -171,3 +171,148 @@ def test_recorded_ambiguous_lift_can_be_dismissed_once_and_reranked(monkeypatch)
     road._deselect_lift.assert_awaited_once_with(run)
     run.tap.assert_not_awaited()
     run.poke.assert_not_awaited()
+
+
+def test_trained_hand_identify_accepts_verified_slot_override_and_preserves_hand(monkeypatch):
+    """Wave 72N: verified_slots override must satisfy identify() pre-lift and post-deselect checks."""
+    before = hand("ゆるふわおしゃべり", "眠気")
+    x0 = before["hand"][0][1]
+    verified_slots = [(x0, "ゆるふわおしゃべり+")]
+    resolved = road.apply_verified_slots(before["hand"], verified_slots)
+    assert [n for n, _ in resolved] == ["ゆるふわおしゃべり+", "眠気"]
+
+    run = runner(before["frame"])
+    state = SimpleNamespace(
+        hand=[0, 1],
+        cards=[SimpleNamespace(name=n) for n, _ in resolved],
+    )
+    records = {"ゆるふわおしゃべり+": {"source": "master", "effects": []}}
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _: None)
+    monkeypatch.setattr(road, "select_card", AsyncMock(return_value=("ok", "ゆるふわおしゃべり+")))
+    monkeypatch.setattr(trained_hand, "read_preview", AsyncMock(return_value=False))
+    monkeypatch.setattr(road, "_deselect_lift", AsyncMock())
+    monkeypatch.setattr(road, "wait_ready", AsyncMock(return_value=dict(before, hand=list(before["hand"]))))
+    monkeypatch.setattr(sim, "align_previews", lambda _s, _p: None)
+
+    proof = asyncio.run(
+        trained_hand.identify(
+            run, state, before, resolved, ["ゆるふわおしゃべり+", "眠気"], records, verified_slots=verified_slots
+        )
+    )
+    assert proof == {"0": {"name": "ゆるふわおしゃべり+", "custom": False}}
+    assert [n for n, _ in resolved] == ["ゆるふわおしゃべり+", "眠気"]
+    road._deselect_lift.assert_awaited_once_with(run)
+
+
+def test_trained_hand_identify_fails_closed_on_unverified_or_changed_hand(monkeypatch):
+    """Wave 72N fail-closed negatives: missing/shifted verified_slots or post-deselect hand change must raise."""
+    before = hand("ゆるふわおしゃべり", "眠気")
+    x0 = before["hand"][0][1]
+    verified_slots = [(x0, "ゆるふわおしゃべり+")]
+    resolved = road.apply_verified_slots(before["hand"], verified_slots)
+    run = runner(before["frame"])
+    state = SimpleNamespace(
+        hand=[0, 1],
+        cards=[SimpleNamespace(name=n) for n, _ in resolved],
+    )
+    records = {"ゆるふわおしゃべり+": {"source": "master", "effects": []}}
+    monkeypatch.setattr(battle_targets, "tooltip", lambda _: None)
+
+    # 1. Without verified_slots, raw hud["hand"] != hand still fails closed.
+    with pytest.raises(trained_hand.CardReadMismatch, match="incomplete hand for training preview"):
+        asyncio.run(trained_hand.identify(run, state, before, list(resolved), ["ゆるふわおしゃべり+"], records))
+
+    # 2. Shifted verified_slots outside tolerance fails closed.
+    with pytest.raises(trained_hand.CardReadMismatch, match="incomplete hand for training preview"):
+        asyncio.run(
+            trained_hand.identify(
+                run, state, before, list(resolved), ["ゆるふわおしゃべり+"], records,
+                verified_slots=[(x0 + 80.0, "ゆるふわおしゃべり+")],
+            )
+        )
+
+    # 3. Post-deselect hand change on another slot fails closed even with verified_slots.
+    changed = hand("ゆるふわおしゃべり", "ひと呼吸")
+    monkeypatch.setattr(road, "select_card", AsyncMock(return_value=("ok", "ゆるふわおしゃべり+")))
+    monkeypatch.setattr(trained_hand, "read_preview", AsyncMock(return_value=False))
+    monkeypatch.setattr(road, "_deselect_lift", AsyncMock())
+    monkeypatch.setattr(road, "wait_ready", AsyncMock(return_value=changed))
+    with pytest.raises(trained_hand.CardReadMismatch, match="hand changed during training preview"):
+        asyncio.run(
+            trained_hand.identify(
+                run, state, before, list(resolved), ["ゆるふわおしゃべり+", "眠気"], records,
+                verified_slots=verified_slots,
+            )
+        )
+
+    # 4. Post-deselect slot shift >= 4% frame width fails closed.
+    shifted = dict(before, hand=[(before["hand"][0][0], x0 + before["frame"].shape[1] * 0.06), before["hand"][1]])
+    monkeypatch.setattr(road, "wait_ready", AsyncMock(return_value=shifted))
+    with pytest.raises(trained_hand.CardReadMismatch, match="hand changed during training preview"):
+        asyncio.run(
+            trained_hand.identify(
+                run, state, before, list(resolved), ["ゆるふわおしゃべり+", "眠気"], records,
+                verified_slots=verified_slots,
+            )
+        )
+
+
+def test_wave72n_saved_lift_replay_verified_slot_training_preview(monkeypatch):
+    """Wave 72N saved-frame replay: W18 Final Turn 6 ゆるふわおしゃべり -> ゆるふわおしゃべり+ converges in 1 pass."""
+    import json
+    from gk.config import CONFIG
+
+    reading, lift_frame = archive("1798640838197105328")
+    cfg_path = next((CONFIG.data / "road/traces").glob("*-produce-final-1798640587.config.json"), None)
+    if not cfg_path:
+        pytest.skip("requires saved final config")
+    cfg = json.loads(cfg_path.read_text())
+
+    slot_x = reading["slot_x"]
+    raw_hand = [("ゆるふわおしゃべり", slot_x), ("眠気", 208.0), ("眠気", 332.0), ("眠気", 455.0)]
+    blank_frame = np.zeros_like(lift_frame)
+    before = {
+        "frame": blank_frame,
+        "hand": list(raw_hand),
+        "hand_partial": False,
+        "select": False,
+        "skip": (498.0, 586.0),
+        "deselect": (270.0, 300.0),
+        "turns_left": 7,
+        "hp": 37,
+        "genki": 1,
+        "score": 6536,
+        "type": "vi",
+        "mult": 1647,
+    }
+
+    # Pass 1: _checked_selection verifies ゆるふわおしゃべり+ and records verified_slots.
+    run1 = runner(lift_frame)
+    run1.service.reader = lambda _f: dict(reading["scene"])
+    slots = []
+    anchor = (lift_frame.shape[1] / 2, lift_frame.shape[0] / 3)
+    monkeypatch.setattr(road, "select_card", AsyncMock(return_value=("unknown", "ゆるふわおしゃべり+")))
+    monkeypatch.setattr(road, "read_hud", AsyncMock(return_value=dict(before, frame=lift_frame, select=True, deselect=anchor)))
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    _, verdict, title = asyncio.run(
+        road._checked_selection(run1, slot_x, "ゆるふわおしゃべり", cfg["deck"], cfg["deck"], slots, [], before, cfg["deck"])
+    )
+    assert (verdict, title) == ("replan", "ゆるふわおしゃべり+")
+    resolved = road.apply_verified_slots(raw_hand, slots)
+    assert resolved[0][0] == "ゆるふわおしゃべり+"
+
+    # Pass 2: trained_hand.identify accepts verified_slots and proves the ordinary copy on the saved lift frame.
+    mirror = road.Mirror(cfg["deck"], [16.47] * 12, 43, sim.load_cards())
+    mirror.sync_hand([n for n, _ in resolved])
+    records = trained_hand.lift_targets(cfg)
+    assert "ゆるふわおしゃべり+" in records
+    run2 = runner(lift_frame)
+    run2.service.reader = lambda _f: dict(reading["scene"])
+    monkeypatch.setattr(road, "select_card", AsyncMock(return_value=("ok", "ゆるふわおしゃべり+")))
+    monkeypatch.setattr(road, "_deselect_lift", AsyncMock())
+    monkeypatch.setattr(road, "wait_ready", AsyncMock(return_value=dict(before, hand=list(raw_hand))))
+    proof = asyncio.run(
+        trained_hand.identify(run2, mirror.s, before, resolved, cfg["deck"], records, verified_slots=slots)
+    )
+    assert proof == {"0": {"name": "ゆるふわおしゃべり+", "custom": False}}
+    assert resolved[0][0] == "ゆるふわおしゃべり+"

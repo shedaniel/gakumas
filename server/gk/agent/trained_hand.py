@@ -417,7 +417,7 @@ async def current_slots(r, hud, names):
     return hud
 
 
-async def identify(r, s, hud, hand, names, records):
+async def identify(r, s, hud, hand, names, records, verified_slots=()):
     """Before ranking, verify the physical copies of same-title cards in the current hand."""
     from gk.agent import road
 
@@ -425,9 +425,10 @@ async def identify(r, s, hud, hand, names, records):
     for pos, (name, x) in enumerate(hand):
         if name not in records:
             continue
+        hud_hand = road.apply_verified_slots(hud["hand"], verified_slots)
         if (hud.get("select") or not hud.get("skip") or hud.get("hand_partial")
                 or any(hud.get(k) is None for k in ("hp", "score", "turns_left"))
-                or [n for n, _ in hud["hand"]] != [n for n, _ in hand]
+                or [n for n, _ in hud_hand] != [n for n, _ in hand]
                 or [s.cards[i].name for i in s.hand] != [n for n, _ in hand]
                 or battle_targets.tooltip(hud["frame"])):
             raise CardReadMismatch(name,x,f"incomplete hand for training preview of {name}")
@@ -455,23 +456,25 @@ async def identify(r, s, hud, hand, names, records):
             # Reconfirm twice, without selecting again. Never bind a stale hand.
             fresh = await road.observe_late_hud(r, names, prior=hud)
             if fresh and fresh.get("turns_left")==hud.get("turns_left") and fresh["turns_left"]>0:
+                late_hand = road.apply_verified_slots(fresh["hand"], verified_slots)
                 if (all(fresh.get(k) is not None for k in ("hp","genki","score"))
-                        and [n for n,_ in fresh["hand"]]==[n for n,_ in hand]
+                        and [n for n,_ in late_hand]==[n for n,_ in hand]
                         and not any(abs(a-b)>=fresh["frame"].shape[1]*.04
-                                    for (_,a),(_,b) in zip(fresh["hand"],hand))):
+                                    for (_,a),(_,b) in zip(late_hand,hand))):
                     if any(fresh.get(k)!=hud.get(k) for k in ("hp","genki","score")):
                         await r.step("freshly verified resources after a delayed effect; reranking")
                         s.stamina, s.genki, s.score = fresh["hp"], fresh["genki"], fresh["score"]
                         hud.update(fresh)
+        fresh_hand = road.apply_verified_slots(fresh["hand"], verified_slots) if fresh else []
         if (not fresh or fresh.get("select") or not fresh.get("skip") or fresh.get("hand_partial")
                 or battle_targets.tooltip(fresh["frame"])
                 or any(fresh.get(k) != hud.get(k) for k in ("turns_left", "hp", "score", "genki"))
-                or [n for n, _ in fresh["hand"]] != [n for n, _ in hand]
+                or [n for n, _ in fresh_hand] != [n for n, _ in hand]
                 or any(abs(a-b) >= fresh["frame"].shape[1]*.04
-                       for (_, a), (_, b) in zip(fresh["hand"], hand))):
+                       for (_, a), (_, b) in zip(fresh_hand, hand))):
             raise CardReadMismatch(name,None,"hand changed during training preview")
         hud = fresh
-        hand[:] = fresh["hand"]
+        hand[:] = fresh_hand
     if proof:
         try:
             sim.align_previews(s, proof)

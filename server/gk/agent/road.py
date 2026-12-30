@@ -9064,7 +9064,9 @@ async def play_battle(
                 await r.step("confirmed unchanged training copies from the preceding extra play")
         if not proof and needed:
             try:
-                proof = await trained_hand.identify(r, m.s, hud, hand, names, needed)
+                proof = await trained_hand.identify(
+                    r, m.s, hud, hand, names, needed, verified_slots=verified_slots
+                )
             except trained_hand.CardReadMismatch as exc:
                 action = await reconsider_exam_lift(r,names,hud,exc.x)
                 if not action:
