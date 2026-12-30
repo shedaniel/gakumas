@@ -4578,3 +4578,204 @@ def test_wave73i_event_choice_trailing_chevron_scout_replay_and_fail_closed(monk
         neg_run.campaign_estimates = pre_cache
         with pytest.raises(Failed, match="campaign offer changed during calculation"):
             asyncio.run(terminal.scout(neg_run, make_w13_outing_view(t_neg), st_neg, 8, guard))
+
+
+def test_wave73m_strip_trailing_choice_ellipsis_and_equivalence():
+    """Wave 73M: trailing ellipsis/dot OCR jitter (`……`, `…`, `·`, `•`, `...`) on selected
+    event_choice buttons converges cleanly while short stems, `?`/`!`, upgrade/sign suffixes,
+    numeric diffs, and semantic swaps fail closed."""
+    from gk.agent import ocr_norm, produce
+
+    for raw, clean in (
+        ("月村さんとは……", "月村さんとは"),
+        ("月村さんとは…", "月村さんとは"),
+        ("月村さんとは·", "月村さんとは"),
+        ("月村さんとは•", "月村さんとは"),
+        ("月村さんとは・", "月村さんとは"),
+        ("月村さんとは･", "月村さんとは"),
+        ("月村さんとは...", "月村さんとは"),
+        ("月村さんとは‥", "月村さんとは"),
+        ("月村さんとは⋯", "月村さんとは"),
+        ("月村さんとは …", "月村さんとは"),
+    ):
+        assert ocr_norm.strip_trailing_choice_ellipsis(raw) == clean, raw
+        assert ocr_norm.strip_trailing_choice_artifacts(raw) == clean, raw
+
+    # Combined trailing confirm-chevron + trailing ellipsis.
+    assert ocr_norm.strip_trailing_choice_artifacts("月村さんとは…… >>") == "月村さんとは"
+    assert ocr_norm.strip_trailing_choice_artifacts("月村さんとは… +") == "月村さんとは"
+
+    for a, b in (
+        ("月村さんとは……", "月村さんとは"),
+        ("月村さんとは……", "月村さんとは…"),
+        ("月村さんとは……", "月村さんとは·"),
+        ("月村さんとは……", "月村さんとは•"),
+        ("月村さんとは……", "月村さんとは..."),
+        ("月村さんとは……", "月村さんとは…… >>"),
+        ("月村さんとは·", "月村さんとは•"),
+        ("日 月村さんとは……", "月村さんとは·"),
+        ("P-80月村さんとは……", "月村さんとは"),
+    ):
+        assert terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert terminal._event_choice_labels_equivalent(b, a), (b, a)
+        assert produce._converge_choice_icon_prefix(a, b) is not None, (a, b)
+        assert produce._converge_choice_icon_prefix(b, a) is not None, (b, a)
+
+    # Strictly fail-closed negative cases: standalone ellipsis, 1-char stems, `?`/`!`, upgrade/sign suffixes.
+    for unchanged in (
+        "……",
+        "...",
+        "·",
+        "A.",
+        "1.",
+        "どんなことを?",
+        "どんなことを？",
+        "はい!",
+        "カード強化+",
+        "体力回復-",
+        "プラン選択 A",
+        "選択肢 1",
+    ):
+        assert ocr_norm.strip_trailing_choice_ellipsis(unchanged) == unchanged, unchanged
+
+    for a, b in (
+        ("月村さんとは……", "別の話題にする"),
+        ("選択肢1……", "選択肢2……"),
+        ("選択肢1", "選択肢10"),
+        ("カード強化", "カード強化+"),
+        ("体力回復", "体力回復-"),
+        ("A.", "A"),
+        ("……", ""),
+        ("赤にする……", "青にする……"),
+    ):
+        assert not terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert not terminal._event_choice_labels_equivalent(b, a), (b, a)
+        assert produce._converge_choice_icon_prefix(a, b) is None, (a, b)
+        assert produce._converge_choice_icon_prefix(b, a) is None, (b, a)
+    assert produce._converge_choice_icon_prefix("月村さんとは……", "月村さんとは?") is None
+    assert produce._converge_choice_icon_prefix("はい……", "はい?") is None
+
+
+def test_wave73m_event_choice_trailing_ellipsis_replay_and_fail_closed(tmp_path):
+    """Wave 73M: `tmp_path`-isolated saved-frame replay of W13 おでかけ (`月村さんとは……` ->
+    `月村さんとは` / `月村さんとは•` / `月村さんとは·`) converges cleanly and passes `ProduceGuard == allow`,
+    while genuine mid-review text/numeric/selection changes remain fail-closed."""
+    from gk.agent import produce
+    from gk.agent.produce_guard import ProduceGuard
+    from gk.agent.scene import El, View
+
+    def make_paused38_view(
+        choice1_text: str,
+        *,
+        choice0_state: str = "secondary",
+        choice1_state: str = "primary",
+        choice2_text: str = "どんなことを?",
+    ) -> View:
+        return View(
+            [
+                El("button", (0.0444, 0.0292, 0.2222, 0.0917), "おでかけ", state="secondary", fill=(255, 255, 255)),
+                El("button", (0.2593, 0.049, 0.1519, 0.0292), "+15", state="secondary", fill=(255, 255, 255)),
+                El("button", (0.7333, 0.0292, 0.2222, 0.0917), "審查基準 950", state="secondary", fill=(255, 255, 255)),
+                El("button", (0.2352, 0.0854, 0.1519, 0.0292), "-80", state="secondary", fill=(255, 255, 255)),
+                El("icon", (0.2093, 0.1865, 0.15, 0.1062), "810"),
+                El("icon", (0.4333, 0.1865, 0.1426, 0.1052), "977"),
+                El("icon", (0.6556, 0.1865, 0.1463, 0.1052), "732"),
+                El(
+                    "button",
+                    (0.1407, 0.374, 0.7815, 0.125),
+                    "最大体力の60%分回復 Pドリンク（SR以上）を選択して獲得 やる気関係のスキルカードを選択して獲得",
+                    state="secondary",
+                    fill=(246, 245, 245),
+                ),
+                El("button", (0.0741, 0.5167, 0.8519, 0.0583), "安心しました", state=choice0_state, fill=(214, 214, 214)),
+                El("button", (0.8037, 0.5771, 0.1407, 0.0344), "P -80", state="dim", fill=(64, 61, 46)),
+                El("button", (0.0574, 0.5958, 0.8852, 0.0583), choice1_text, state=choice1_state, fill=(255, 156, 71)),
+                El("button", (0.0741, 0.675, 0.8519, 0.0583), choice2_text, state="secondary", fill=(208, 217, 218)),
+                El("button", (0.7889, 0.9187, 0.1741, 0.0375), "Ⅷ早送り", state="primary", fill=(238, 121, 55)),
+                El("text", (0.4093, 0.0479, 0.1907, 0.0312), "15/30"),
+                El("text", (0.5111, 0.0823, 0.1, 0.0312), "530"),
+                El("text", (0.2259, 0.2854, 0.1167, 0.0271), "/3000"),
+                El("text", (0.4389, 0.2833, 0.1259, 0.0312), "/3000"),
+                El("text", (0.6611, 0.2854, 0.1259, 0.0281), "/3000"),
+                El("text", (0.8648, 0.5042, 0.0556, 0.024), "80"),
+                El("text", (0.6944, 0.6594, 0.2259, 0.0271), "団トラプル追加"),
+                El("text", (0.1019, 0.7604, 0.5056, 0.0302), "そうですね……教室や寮では、"),
+                El("text", (0.1019, 0.7896, 0.4667, 0.0302), "よくおしゃべりしています。"),
+            ],
+            ts=1798668741.0,
+        )
+
+    def make_state_with_step21_review(labels: list[str] | None = None) -> produce.ProduceState:
+        st = produce.ProduceState(
+            run_id=f"wave73m-{tmp_path.name}",
+            idol="秦谷美鈴【ENDLESS DANCE】",
+            plan="ロジック",
+            week=13,
+            stamina=15,
+            max_stamina=30,
+            p_points=530,
+            stats={"vo": 810, "da": 977, "vi": 732},
+        )
+        st.history.append({
+            "screen": "event_choice",
+            "recommendation": {
+                "action": "preview_choice",
+                "choice_index": 1,
+                "review": {
+                    "enabled": [True, True, True],
+                    "expected": 1,
+                    "labels": labels or ["安心しました", "月村さんとは……", "どんなことを?"],
+                    "plan": "ロジック",
+                    "previews": [
+                        "最大体力の60%分回復Pドリンク(SR以上)を選択して獲得好印象関係のスキルカードを選択して獲得",
+                        None,
+                        None,
+                    ],
+                    "week": 13,
+                },
+            },
+        })
+        return st
+
+    guard = ProduceGuard()
+
+    # 1. All 3 incident OCR variants (steps 22, 23, 24/25) converge cleanly and allow previewing choice 2.
+    for variant in ("月村さんとは", "月村さんとは•", "月村さんとは·", "月村さんとは…"):
+        view = make_paused38_view(variant)
+        rep = produce.scout_scene(view, make_state_with_step21_review())
+        assert rep["screen"] == "event_choice"
+        assert rep["recommendation"]["action"] == "preview_choice", (variant, rep["recommendation"])
+        assert rep["recommendation"]["choice_index"] == 2
+        assert rep["recommendation"]["review"]["labels"][1] == "月村さんとは"
+        assert rep["recommendation"]["review"]["previews"][1] is not None
+        tap = rep["planned_tap"]
+        assert tap is not None and tap["label"] == "どんなことを?"
+        verdict = guard.check_tap(view, tap["label"], tap["reason"])
+        assert verdict["decision"] == "allow", verdict
+
+    # 2. Negative fail-closed: genuine mid-review label change must still reject.
+    rep_changed = produce.scout_scene(
+        make_paused38_view("別の選択肢です"),
+        make_state_with_step21_review(),
+    )
+    assert rep_changed["recommendation"]["action"] == "wait_event_effects"
+    assert rep_changed["recommendation"]["reason"] == "Event or selection changed unexpectedly"
+    assert rep_changed["planned_tap"] is None
+
+    # 3. Negative fail-closed: numeric change on ellipsis label must still reject.
+    rep_num = produce.scout_scene(
+        make_paused38_view("選択肢2·"),
+        make_state_with_step21_review(["安心しました", "選択肢1……", "どんなことを?"]),
+    )
+    assert rep_num["recommendation"]["action"] == "wait_event_effects"
+    assert rep_num["recommendation"]["reason"] == "Event or selection changed unexpectedly"
+    assert rep_num["planned_tap"] is None
+
+    # 4. Negative fail-closed: unexpected selection index must still reject.
+    rep_sel = produce.scout_scene(
+        make_paused38_view("月村さんとは·", choice0_state="primary", choice1_state="secondary"),
+        make_state_with_step21_review(),
+    )
+    assert rep_sel["recommendation"]["action"] == "wait_event_effects"
+    assert rep_sel["recommendation"]["reason"] == "Event or selection changed unexpectedly"
+    assert rep_sel["planned_tap"] is None

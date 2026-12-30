@@ -6424,9 +6424,9 @@ _CHOICE_COST_BADGE_RE = re.compile(r"^[Pp]?[-−+]\d{1,3}$")
 
 
 def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
-    """Strip circular icon glyph OCR noise (`日」`, `县`, `鸽`, `2`), merged cost badges (`-80`, `P-80`), trailing confirm-chevron glyphs (` +`, ` >>`), and Latin diacritic jitter (`Š`->`S`) on a shared choice label."""
-    a = ocr_norm.fold_latin_diacritics(_clean(ocr_norm.strip_trailing_choice_chevron(prev_text)))
-    b = ocr_norm.fold_latin_diacritics(_clean(ocr_norm.strip_trailing_choice_chevron(cur_text)))
+    """Strip circular icon glyph OCR noise (`日」`, `县`, `鸽`, `2`), merged cost badges (`-80`, `P-80`), trailing confirm-chevron/ellipsis artifacts (` +`, ` >>`, `……`, `·`), and Latin diacritic jitter (`Š`->`S`) on a shared choice label."""
+    a = ocr_norm.fold_latin_diacritics(_clean(ocr_norm.strip_trailing_choice_artifacts(prev_text)))
+    b = ocr_norm.fold_latin_diacritics(_clean(ocr_norm.strip_trailing_choice_artifacts(cur_text)))
     if not a or not b:
         return None
     if a == b:

@@ -15,6 +15,7 @@ from gk.exam import _rust
 
 WEEK_SCHEDULE_LESSON_LABEL_RE = re.compile(r"^(VO|DA|VI)[.・。,:･]?レツスン?$")
 _TRAILING_CHOICE_CHEVRON_RE = re.compile(r"\s+(?:[+＋]|>{1,2}|＞{1,2}|[»≫])$")
+_TRAILING_CHOICE_ELLIPSIS_RE = re.compile(r"(?:\s*[…‥⋯・･·•.．])+$")
 
 
 def strip_trailing_choice_chevron(text: str) -> str:
@@ -30,6 +31,26 @@ def strip_trailing_choice_chevron(text: str) -> str:
     if stripped != raw and len(re.sub(r"\s+", "", stripped)) >= 2:
         return stripped
     return raw
+
+
+def strip_trailing_choice_ellipsis(text: str) -> str:
+    """Strip trailing ellipsis/dot OCR jitter (`……`, `…`, `·`, `•`, `...`) on a choice label.
+
+    Requires at least 2 non-whitespace characters before the trailing ellipsis/dots so
+    standalone punctuation (`……`, `...`) and 1-char labels (`A.`) stay intact.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    stripped = _TRAILING_CHOICE_ELLIPSIS_RE.sub("", raw)
+    if stripped != raw and len(re.sub(r"\s+", "", stripped)) >= 2:
+        return stripped
+    return raw
+
+
+def strip_trailing_choice_artifacts(text: str) -> str:
+    """Strip trailing confirm-chevron and ellipsis/dot OCR artifacts from a choice label."""
+    return strip_trailing_choice_ellipsis(strip_trailing_choice_chevron(text))
 
 
 def strip_icon_glyphs(text: str, *, strip_p: bool = True) -> str:

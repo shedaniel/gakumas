@@ -332,9 +332,9 @@ def _strip_leading_choice_icons(text: str) -> str:
 
 
 def _event_choice_labels_equivalent(a: str, b: str) -> bool:
-    """Return True when two event_choice labels match up to icon-glyph, confirm-chevron, diacritic, or 1-char trailing truncation OCR jitter."""
-    ca = ocr_norm.strip_trailing_choice_chevron(a)
-    cb = ocr_norm.strip_trailing_choice_chevron(b)
+    """Return True when two event_choice labels match up to icon-glyph, confirm-chevron, trailing ellipsis, diacritic, or 1-char trailing truncation OCR jitter."""
+    ca = ocr_norm.strip_trailing_choice_artifacts(a)
+    cb = ocr_norm.strip_trailing_choice_artifacts(b)
     na, nb = _norm_tap_label(ca), _norm_tap_label(cb)
     if na == nb:
         return True
