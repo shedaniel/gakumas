@@ -12,6 +12,7 @@ _PASSIVE_SELECT_DESC_RE = re.compile(
     r"(?:[0-9０-９一二三四五]?枚|まで)?選択(?:時|して(?!くだ)|て獲得|し(?!てくだ)|肢を追加)"
 )
 _CHANGE_BLOCKED_WORDS = ("選択", "決定", "キャンセル", "受け取", "交換", "購入", "捨てる", "ますか")
+_CHANGE_RECEIPT_RE = re.compile(r"(.*?)(?:にチェ[ン]?ジ|にチエンジ)(?:しました|した)?[!。]?")
 _WRAPPED_CHANGE_SUFFIX_RE = re.compile(r"(?:し?ました|した)[!。]?")
 _FOLDED_CARD_CACHE: tuple[int, dict[str, set[str]]] | None = None
 
@@ -33,7 +34,12 @@ def _receipt_candidates(view, *, min_y: float | None = None) -> list[tuple[str, 
     )
     candidates: list[tuple[str, object]] = [(norm(e.text), e) for e in dialogue]
     for a, b in zip(dialogue, dialogue[1:]):
-        if abs(b.centre[1] - a.centre[1]) <= 0.06 and abs(b.box[0] - a.box[0]) <= 0.12:
+        if (
+            a.state not in ("dim", "disabled")
+            and b.state not in ("dim", "disabled")
+            and abs(b.centre[1] - a.centre[1]) <= 0.06
+            and abs(b.box[0] - a.box[0]) <= 0.12
+        ):
             candidates.append((norm(a.text) + norm(b.text), b))
     suffix_els = [
         e for e in view.elements
@@ -270,33 +276,81 @@ def reselect_for_resume(state, view, report):
     return None
 
 
+def _has_conflicting_outgoing(body: str, old_variants: tuple[str, ...]) -> bool:
+    """True when `body` explicitly names a different canonical outgoing card before `を`/`が`."""
+    folded_old = {ocr_norm.fold_jp_ocr(v) for v in old_variants}
+    for sep in re.finditer(r"[をが]", body):
+        head = body[:sep.start()].strip("「」")
+        if not head or "++" in head:
+            continue
+        if ocr_norm.fold_jp_ocr(head) in folded_old:
+            return False
+        if _canonical_card(head):
+            return True
+    return False
+
+
+def _match_active_receipt(
+    candidates: list[tuple[str, object]],
+    old_variants: tuple[str, ...],
+) -> tuple[object, str | None] | None:
+    """Select the best fail-closed receipt line for an active `pending_change`.
+
+    Evaluates all single-line and vertically wrapped candidates so a wrapped
+    replacement name (e.g. `Xをありがとうの言` + `葉+にチェンジしました`) is not
+    rejected prematurely by its single-line fragment `葉+にチェンジしました`.
+    """
+    matched_by_el: list[tuple[str, object]] = []
+    for text, el in candidates:
+        m = _CHANGE_RECEIPT_RE.fullmatch(text)
+        if not m or el.state in ("dim", "disabled"):
+            continue
+        matched_by_el.append((m[1], el))
+    if not matched_by_el:
+        return None
+    conflicting_els = {
+        id(el) for body, el in matched_by_el
+        if body and _has_conflicting_outgoing(body, old_variants)
+    }
+    non_empty_els = {id(el) for body, el in matched_by_el if body}
+    bare_match: tuple[object, str | None] | None = None
+    empty_match: tuple[object, None] | None = None
+    for body, el in matched_by_el:
+        if id(el) in conflicting_els:
+            continue
+        raw = body.lstrip("「")
+        prefix = _strip_old_prefix(raw, old_variants)
+        if prefix:
+            name = _canonical_card(prefix.strip("「」"))
+            if not name:
+                continue
+            if prefix != raw:
+                return el, name
+            if bare_match is None:
+                bare_match = (el, name)
+        elif id(el) not in non_empty_els and empty_match is None:
+            empty_match = (el, None)
+    return bare_match or empty_match
+
+
 def receipt(state, view):
     """An observed replacement is one for one. Preserve duplicate multiplicity and exact upgrades."""
     old = _source(state, view, "receipt")
     if not old or view.dialog:
         return None
     replacement = set()
-    lines = []
     candidates = _receipt_candidates(view)
     old_variants = (
         (old, f"{old}+")
         if not old.endswith("+") and state._deck_index(f"{old}+") is None and not _matching_custom_keys(state, old)
         else (old,)
     )
-    for text, el in candidates:
-        m = re.fullmatch(r"(.*?)(?:にチェ[ン]?ジ|にチエンジ)(?:しました|した)?[!。]?", text)
-        if not m:
-            continue
-        lines.append(el)
-        prefix = _strip_old_prefix(m[1].lstrip("「"), old_variants)
-        if prefix:
-            name = _canonical_card(prefix.strip("「」"))
-            if not name:
-                return None
-            replacement.add(name)
-        break
-    if len(lines) != 1 or lines[0].state in ("dim", "disabled"):
+    matched = _match_active_receipt(candidates, old_variants)
+    if matched is None:
         return None
+    tap_el, matched_name = matched
+    if matched_name:
+        replacement.add(matched_name)
     for e in view.elements:
         if e.kind in ("text", "button") and (name := _canonical_card(e.text)) and name not in old_variants:
             replacement.add(name)
@@ -305,7 +359,7 @@ def receipt(state, view):
     new = replacement.pop()
     db = rulelang.card_db()
     if (new in old_variants or new not in db or not slot20.plan_allows(state.plan, db[new].get("plan"))
-            or any(e.state == "primary" and e != lines[0] and resolve.card_key(e.text) != new
+            or any(e.state == "primary" and e != tap_el and resolve.card_key(e.text) != new
                    for e in view.all("button"))):
         return None
     i = state._deck_index(old)
@@ -315,7 +369,7 @@ def receipt(state, view):
     state.deck[i] = new
     _clear_replaced_custom_card(state, old)
     state.pending_change = None
-    return lines[0], {"action": "dismiss_popup", "cues": ["にチェンジ"], "outgoing": old,
+    return tap_el, {"action": "dismiss_popup", "cues": ["にチェンジ"], "outgoing": old,
                       "replacement": new, "deck_count": len(state.deck)}
 
 
@@ -377,8 +431,8 @@ def passive_receipt(state, view):
 
     matched = None
     for text, tap_el in candidates:
-        m = re.fullmatch(r"(.+?)(?:にチェ[ン]?ジ|にチエンジ)(?:しました|した)?[!。]?", text)
-        if not m:
+        m = _CHANGE_RECEIPT_RE.fullmatch(text)
+        if not m or not m[1]:
             continue
         if tap_el.state in ("dim", "disabled"):
             continue

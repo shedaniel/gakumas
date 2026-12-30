@@ -27704,6 +27704,7 @@ def test_wave72w_outing_drink_reveal_and_saved_paused22_replay(tmp_path: Path) -
     jsonl_path = runs_dir / f"{run_id}.jsonl"
     if not (json_path.exists() and jsonl_path.exists()):
         return
+
     import shutil
     from gk.agent import campaign_state
 
@@ -27740,3 +27741,168 @@ def test_wave72w_outing_drink_reveal_and_saved_paused22_replay(tmp_path: Path) -
     summary = asyncio.run(produce.produce_play(r))
     assert "produce complete" in summary
     assert [lbl for lbl, _, _ in r.taps] == ["厳選初星ブレンド"]
+
+
+def test_wave72x_wrapped_active_change_receipt_and_negatives():
+    """Wave 72X: active `card_change.receipt()` handles two-line wrapped replacement names
+    (e.g. `ゆるふわおしゃべり+をありがとうの言` + `葉+にチェンジしました`) while staying
+    strictly fail-closed on unrecognized names, conflicting outgoing cards, and dimmed lines."""
+    from gk.agent import card_change
+
+    base_deck = ["ゆるふわおしゃべり+", "リスタート", "距離感の基本"]
+
+    def _make_state(tag: str) -> produce.ProduceState:
+        st = produce.ProduceState(tag, plan="ロジック", week=11, deck=list(base_deck))
+        st.pending_change = ("ゆるふわおしゃべり+", "receipt", 100.0, tuple(st.deck))
+        return st
+
+    def _el(kind: str, text: str, box: tuple[float, float, float, float], state: str = "", tile_class: str = ""):
+        return produce.El(kind, box, text, state, tile_class=tile_class)
+
+    # 1. Positive: wrapped replacement name with dimmed speaker nameplate `ム` directly above line 1.
+    v_wrap = produce.View([
+        _el("button", "おでかけ", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+        _el("button", "ム", (0.0556, 0.7083, 0.3926, 0.0333), "dim"),
+        _el("tile", "", (0.3407, 0.4177, 0.3204, 0.2031), tile_class="card"),
+        _el("text", "ありがとうの言葉+", (0.35, 0.6229, 0.2981, 0.025)),
+        _el("text", "ゆるふわおしゃべり+をありがとうの言", (0.163, 0.7604, 0.6611, 0.024)),
+        _el("text", "葉+にチェンジしました", (0.1611, 0.7906, 0.4056, 0.0271)),
+    ], ts=105.0)
+    st_wrap = _make_state("w72x-wrap")
+    rep_wrap = produce.scout_scene(v_wrap, st_wrap)
+    assert rep_wrap["screen"] == "popup_reward"
+    assert rep_wrap["recommendation"]["action"] == "dismiss_popup"
+    assert rep_wrap["recommendation"]["outgoing"] == "ゆるふわおしゃべり+"
+    assert rep_wrap["recommendation"]["replacement"] == "ありがとうの言葉+"
+    assert rep_wrap["planned_tap"]["label"] == "葉+にチェンジしました"
+    assert st_wrap.pending_change is None
+    assert "ありがとうの言葉+" in st_wrap.deck and "ゆるふわおしゃべり+" not in st_wrap.deck
+    guard = produce.ProduceGuard()
+    assert guard.check_tap(v_wrap, rep_wrap["planned_tap"]["label"], rep_wrap["planned_tap"]["point"])["decision"] == "allow"
+
+    # 2. Positive: single-line full sentence directly under dimmed speaker nameplate `ム`.
+    v_single_under_dim = produce.View([
+        _el("button", "ム", (0.0556, 0.7083, 0.3926, 0.0333), "dim"),
+        _el("text", "ありがとうの言葉+", (0.35, 0.6229, 0.2981, 0.025)),
+        _el("text", "ゆるふわおしゃべり+をありがとうの言葉+にチェンジしました", (0.163, 0.7604, 0.6611, 0.024)),
+    ], ts=105.0)
+    st_single = _make_state("w72x-single")
+    got_single = card_change.receipt(st_single, v_single_under_dim)
+    assert got_single is not None
+    assert got_single[1]["replacement"] == "ありがとうの言葉+"
+
+    # 3. Positive: bare replacement announcement without outgoing prefix.
+    v_bare = produce.View([
+        _el("text", "ありがとうの言葉+にチェンジしました", (0.1611, 0.7906, 0.50, 0.0271)),
+    ], ts=105.0)
+    st_bare = _make_state("w72x-bare")
+    got_bare = card_change.receipt(st_bare, v_bare)
+    assert got_bare is not None
+    assert got_bare[1]["replacement"] == "ありがとうの言葉+"
+
+    # 4. Positive: empty-prefix announcement with separate card title.
+    v_empty = produce.View([
+        _el("text", "ありがとうの言葉+", (0.35, 0.6229, 0.2981, 0.025)),
+        _el("text", "にチェンジしました", (0.1611, 0.7906, 0.30, 0.0271)),
+    ], ts=105.0)
+    st_empty = _make_state("w72x-empty")
+    got_empty = card_change.receipt(st_empty, v_empty)
+    assert got_empty is not None
+    assert got_empty[1]["replacement"] == "ありがとうの言葉+"
+
+    # 5. Negative fail-closed: wrapped unrecognized replacement card name.
+    v_unknown = produce.View([
+        _el("text", "ゆるふわおしゃべり+を未知カー", (0.163, 0.7604, 0.60, 0.024)),
+        _el("text", "ドにチェンジしました", (0.1611, 0.7906, 0.40, 0.0271)),
+    ], ts=105.0)
+    st_unknown = _make_state("w72x-unknown")
+    assert card_change.receipt(st_unknown, v_unknown) is None
+    assert st_unknown.deck == base_deck
+
+    # 6. Negative fail-closed: wrapped conflicting outgoing card (`リスタートを` != `ゆるふわおしゃべり+`).
+    v_conflict = produce.View([
+        _el("text", "ありがとうの言葉+", (0.35, 0.6229, 0.2981, 0.025)),
+        _el("text", "リスタートを", (0.163, 0.7604, 0.30, 0.024)),
+        _el("text", "ありがとうの言葉+にチェンジしました", (0.1611, 0.7906, 0.50, 0.0271)),
+    ], ts=105.0)
+    st_conflict = _make_state("w72x-conflict")
+    assert card_change.receipt(st_conflict, v_conflict) is None
+    assert st_conflict.deck == base_deck
+
+    # 7. Negative fail-closed: non-dim unrecognized line directly above empty-prefix `にチェンジしました`.
+    v_bad_above_empty = produce.View([
+        _el("text", "ありがとうの言葉+", (0.35, 0.6229, 0.2981, 0.025)),
+        _el("text", "未知カード", (0.163, 0.7604, 0.30, 0.024)),
+        _el("text", "にチェンジしました", (0.1611, 0.7906, 0.30, 0.0271)),
+    ], ts=105.0)
+    st_bad_empty = _make_state("w72x-bad-empty")
+    assert card_change.receipt(st_bad_empty, v_bad_above_empty) is None
+    assert st_bad_empty.deck == base_deck
+
+    # 8. Negative fail-closed: dimmed receipt line must not be tapped.
+    v_dim = produce.View([
+        _el("text", "ありがとうの言葉+", (0.35, 0.6229, 0.2981, 0.025)),
+        _el("text", "ゆるふわおしゃべり+をありがとうの言", (0.163, 0.7604, 0.6611, 0.024)),
+        _el("text", "葉+にチェンジしました", (0.1611, 0.7906, 0.4056, 0.0271), "dim"),
+    ], ts=105.0)
+    st_dim = _make_state("w72x-dim")
+    assert card_change.receipt(st_dim, v_dim) is None
+    assert st_dim.deck == base_deck
+
+
+def test_wave72x_paused23_saved_frame_replay_live_and_resume(tmp_path):
+    """Wave 72X: isolated saved-frame replay of `/tmp/speedrun_paused23_scene.json` with
+    `campaign_state.restore` verifies both live (`pending_change` set) and resumed
+    (`pending_change=None`) paths plan the anchored dismiss tap and pass `ProduceGuard`."""
+    scene_path = Path("/tmp/speedrun_paused23_scene.json")
+    run_id = "20261230-174734-初-legend-篠澤広_光景_"
+    runs_dir = Path("/media/gakumas/data/produce/runs")
+    json_path = runs_dir / f"{run_id}.json"
+    jsonl_path = runs_dir / f"{run_id}.jsonl"
+    if not (scene_path.exists() and json_path.exists() and jsonl_path.exists()):
+        return
+
+    import shutil
+    from gk.agent import campaign_state
+
+    isolated_runs = tmp_path / "produce" / "runs"
+    isolated_runs.mkdir(parents=True)
+    # Copy the full read-only `campaign_parent` lineage into `tmp_path` so `restore()` verifies cleanly.
+    cur_id: str | None = run_id
+    seen_ids: set[str] = set()
+    while cur_id and cur_id not in seen_ids:
+        seen_ids.add(cur_id)
+        cur_json = runs_dir / f"{cur_id}.json"
+        if not cur_json.exists():
+            return
+        shutil.copy2(cur_json, isolated_runs / cur_json.name)
+        cur_jsonl = runs_dir / f"{cur_id}.jsonl"
+        if cur_jsonl.exists():
+            shutil.copy2(cur_jsonl, isolated_runs / cur_jsonl.name)
+        rec = json.loads(cur_json.read_text(encoding="utf-8"))
+        cur_id = rec.get("campaign_parent")
+
+    raw = json.loads(scene_path.read_text(encoding="utf-8"))
+    view = produce._as_view(raw.get("payload", raw))
+
+    for tag, with_pending in (("w72x-resume", False), ("w72x-live", True)):
+        st = produce.ProduceState(tag, scenario="初", difficulty="legend", idol="篠澤広【光景】")
+        st.dry_run = False
+        campaign_state.restore(tmp_path, st, expected_id=run_id)
+        before_old = st.deck.count("ゆるふわおしゃべり+")
+        before_new = st.deck.count("ありがとうの言葉+")
+        assert before_old >= 1
+        if with_pending:
+            st.pending_change = ("ゆるふわおしゃべり+", "receipt", view.ts - 5.0, tuple(st.deck))
+        rep = produce.scout_scene(view, st)
+        assert rep["screen"] == "popup_reward"
+        assert rep["recommendation"]["action"] == "dismiss_popup"
+        assert rep["recommendation"]["outgoing"] == "ゆるふわおしゃべり+"
+        assert rep["recommendation"]["replacement"] == "ありがとうの言葉+"
+        tap = rep["planned_tap"]
+        assert tap is not None and tap["label"] == "葉+にチェンジしました"
+        guard = produce.ProduceGuard()
+        assert guard.check_tap(view, tap["label"], tap["point"])["decision"] == "allow"
+        assert st.deck.count("ゆるふわおしゃべり+") == before_old - 1
+        assert st.deck.count("ありがとうの言葉+") == before_new + 1
+        assert st.pending_change is None
