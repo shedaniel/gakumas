@@ -10348,10 +10348,14 @@ def _verified_delete_receipt(view: View, target: str, state: ProduceState, label
 def _ranking_advanced(state: ProduceState) -> bool:
     """A lingering ranking screen is not a second authorization for Next."""
     for event in reversed(state.prior_history + state.history):
-        if event.get("screen") == "lesson_or_exam" or event.get("week") != state.week:
+        if event.get("week") != state.week:
             return False
-        if event.get("screen") == "exam_ranking" and event.get("planned_tap"):
-            return (event.get("recommendation") or {}).get("action") in ("advance_exam_ranking", "keep_final")
+        screen = event.get("screen")
+        action = (event.get("recommendation") or {}).get("action")
+        if screen not in ("exam_ranking", "unknown") or action == "recover_title_interruption":
+            return False
+        if screen == "exam_ranking" and event.get("planned_tap"):
+            return action in ("advance_exam_ranking", "keep_final")
     return False
 
 
