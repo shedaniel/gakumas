@@ -1208,3 +1208,147 @@ def test_wave72z_short_primary_choice_preserves_restored_target_and_raw_tap(stat
     assert win_row["target"] == win_label
     assert res["planned_tap"] is not None
     assert res["planned_tap"]["label"] == collapsed_char
+
+
+def _wave73e_activity_view(
+    *,
+    selected: int = 1,
+    tip_button_text: str = "最大体力の40%分回復 Pドリンク（SR以上）を選択して獲得",
+    nested_text: str | None = "やる気関係のスキルカードを選択して獲得",
+    nested_box: tuple[float, float, float, float] = (0.1741, 0.4583, 0.713, 0.0208),
+    cost_badge_text: str | None = "-80",
+    extra_tip_button: bool = False,
+) -> View:
+    elements = [
+        El(kind="button", box=(0.0444, 0.0292, 0.2222, 0.0917), text="おでかけ", state="secondary"),
+        El(kind="button", box=(0.7333, 0.0292, 0.2222, 0.0917), text="審査基準 300", state="secondary"),
+        El(kind="text", box=(0.4463, 0.05, 0.1519, 0.0281), text="22/31"),
+        El(kind="text", box=(0.5093, 0.0823, 0.1019, 0.0302), text="150"),
+        El(kind="button", box=(0.1407, 0.374, 0.7815, 0.125), text=tip_button_text, state="secondary"),
+        El(kind="button", box=(0.0741, 0.5167, 0.8519, 0.0583), text="コンセプトカフェに", state="primary" if selected == 0 else "secondary"),
+        El(kind="button", box=(0.0593, 0.5958, 0.8815, 0.0583), text="アイドルのライブに", state="primary" if selected == 1 else "secondary"),
+        El(kind="button", box=(0.0741, 0.675, 0.8519, 0.0583), text="水石展に", state="primary" if selected == 2 else "secondary"),
+        El(kind="button", box=(0.7889, 0.9187, 0.1741, 0.0375), text="早送り", state="primary"),
+    ]
+    if nested_text is not None:
+        elements.append(El(kind="text", box=nested_box, text=nested_text))
+    if cost_badge_text is not None:
+        elements.append(El(kind="button", box=(0.8019, 0.5771, 0.1407, 0.0344), text=cost_badge_text, state="dim"))
+    if extra_tip_button:
+        elements.append(El(kind="button", box=(0.1407, 0.30, 0.7815, 0.06), text="最大体力の40%分回復", state="secondary"))
+    return View(elements, ts=1)
+
+
+def _wave73e_state(monkeypatch) -> produce.ProduceState:
+    data = CONFIG.data
+    if not (data / "master/produce_hajime_legend.json").exists():
+        pytest.skip("requires produce-006 extract")
+    monkeypatch.setenv("GK_DATA", str(data))
+    st = produce.ProduceState(
+        run_id="wave73e-unit",
+        week=5,
+        plan="ロジック",
+        family="motivation",
+        stamina=22,
+        max_stamina=31,
+        p_points=150,
+    )
+    st.stats = dict(vo=233, da=566, vi=505)
+    st.history.append({
+        "screen": "event_choice",
+        "recommendation": {
+            "action": "preview_choice",
+            "choice_index": 1,
+            "review": {
+                "week": 5,
+                "plan": "ロジック",
+                "labels": ["コンセプトカフェに", "アイドルのライブに", "水石展に"],
+                "enabled": [True, True, True],
+                "previews": [
+                    "最大体力の40%分回復Pドリンク(SR以上)を選択して獲得好印象関係のスキルカードを選択して獲得",
+                    None,
+                    None,
+                ],
+                "expected": 1,
+            },
+        },
+    })
+    return st
+
+
+def test_wave73e_split_tooltip_and_bare_activity_cost_badge(monkeypatch):
+    """Fold nested tooltip text and strip masterdata-verified `-80` activity cost badge."""
+    st = _wave73e_state(monkeypatch)
+    report = produce.scout_scene(_wave73e_activity_view(), st)
+    rec = report["recommendation"]
+    assert report["screen"] == "event_choice"
+    assert rec["action"] == "preview_choice"
+    assert report["planned_tap"] is not None
+    assert report["planned_tap"]["label"] == "水石展に"
+    row1 = next(r for r in rec["ranked"] if r["choice_index"] == 1)
+    assert row1["matched_effect_id"] == "p_s_e_s-event-detail-produce_006-activity-early-plan2-get_card_play_aggressive"
+    assert row1["score"] is not None
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        # Text outside tooltip button bounds must NOT be folded.
+        {"nested_box": (0.1741, 0.78, 0.713, 0.0208)},
+        # Mismatched cost badge (`-50` vs masterdata `80`) must NOT be stripped.
+        {"cost_badge_text": "-50"},
+        # Ambiguous multiple tooltip buttons must fail closed.
+        {"extra_tip_button": True},
+        # Pure numeric token inside tooltip box must NOT be folded as effect text.
+        {"nested_text": "22/31"},
+    ],
+)
+def test_wave73e_split_tooltip_and_cost_badge_fail_closed(monkeypatch, kwargs):
+    """Reject out-of-box text, mismatched cost badges, ambiguous tooltip buttons, and numeric tokens."""
+    st = _wave73e_state(monkeypatch)
+    report = produce.scout_scene(_wave73e_activity_view(**kwargs), st)
+    assert report["screen"] == "event_choice"
+    assert report["recommendation"]["action"] == "wait_event_effects"
+    assert report["planned_tap"] is None
+
+
+def test_wave73e_saved_frame_paused30_replay(monkeypatch, tmp_path):
+    """Replay live paused30 W5 おでかけ scene + restored Sena campaign state (tmp_path-isolated)."""
+    import shutil
+    from pathlib import Path
+    from gk.agent import campaign_state
+    from gk.agent.produce_guard import ProduceGuard
+
+    scene_path = Path("/tmp/speedrun_paused30_scene.json")
+    run_id = "20261230-191428-初-legend-十王星南_赤裸々_"
+    data = CONFIG.data
+    src_runs = data / "produce/runs"
+    if not scene_path.is_file() or not (src_runs / f"{run_id}.jsonl").is_file():
+        pytest.skip("requires live paused30 evidence and campaign log")
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    iso_runs = tmp_path / "produce/runs"
+    iso_runs.mkdir(parents=True)
+    for ext in ("*.json", "*.jsonl"):
+        for path in sorted(src_runs.glob(ext)):
+            if path.stem <= run_id and "十王星南_赤裸々_" in path.stem:
+                shutil.copy2(path, iso_runs / path.name)
+
+    st = produce.ProduceState("wave73e-replay", idol="十王星南【赤裸々】", dry_run=False)
+    campaign_state.restore(tmp_path, st, expected_id=run_id)
+    raw = json.loads(scene_path.read_text())["payload"]
+    v = View.parse(raw)
+
+    report = produce.scout_scene(v, st)
+    rec = report["recommendation"]
+    assert report["screen"] == "event_choice"
+    assert rec["action"] == "preview_choice"
+    assert report["planned_tap"] is not None
+    assert report["planned_tap"]["label"] == "水石展に"
+    by_idx = {r["choice_index"]: r for r in rec["ranked"]}
+    assert by_idx[0]["matched_effect_id"] == "p_s_e_s-event-detail-produce_006-activity-early-plan2-get_review"
+    assert by_idx[1]["matched_effect_id"] == "p_s_e_s-event-detail-produce_006-activity-early-plan2-get_card_play_aggressive"
+    assert by_idx[1]["score"] is not None
+
+    verdict = ProduceGuard().check_tap(v, report["planned_tap"]["label"], report["planned_tap"]["reason"])
+    assert verdict["decision"] == "allow"

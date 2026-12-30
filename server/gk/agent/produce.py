@@ -6320,6 +6320,56 @@ def _event_options(
     return _event_rows(choices, ranked)
 
 
+def _merge_nested_event_tooltip_text(v: View, ev: EventScreen) -> tuple[View, EventScreen]:
+    """Fold loose `text` lines spatially inside a single preview tooltip button back into it."""
+    if not ev.selected_choice or not ev.choices or not ev.tooltip_text:
+        return v, ev
+    tip_clean = _clean(ev.tooltip_text)
+    choice_ids = {id(c) for c in ev.choices}
+    top_choice_y = min(c.y0 for c in ev.choices)
+    tip_buttons = [
+        e for e in v.all("button")
+        if id(e) not in choice_ids
+        and e.state not in ("primary", "dim")
+        and e.w >= 0.40
+        and e.h >= 0.05
+        and e.y1 <= top_choice_y + 0.02
+        and (ct := _clean(e.text))
+        and ct in tip_clean
+    ]
+    if len(tip_buttons) != 1:
+        return v, ev
+    tip_btn = tip_buttons[0]
+    btn_clean = _clean(tip_btn.text)
+    nested = [
+        t for t in v.all("text")
+        if t.x0 >= tip_btn.x0 - 0.01
+        and t.x1 <= tip_btn.x1 + 0.01
+        and t.y0 >= tip_btn.y0 - 0.005
+        and t.y1 <= tip_btn.y1 + 0.005
+        and (tct := _clean(t.text))
+        and tct not in btn_clean
+        and not re.fullmatch(r"[+-/]?\d+(?:/\d+)?", tct)
+    ]
+    if not nested:
+        return v, ev
+    nested.sort(key=lambda t: (t.y0, t.x0))
+    nested_ids = {id(t) for t in nested}
+    merged_text = " ".join([tip_btn.text.strip(), *(t.text.strip() for t in nested)])
+    trial = View(
+        [
+            replace(e, text=merged_text) if e is tip_btn else e
+            for e in v.elements
+            if id(e) not in nested_ids
+        ],
+        v.ts,
+    )
+    revised = parse_event_screen(trial)
+    if revised.selected_choice != ev.selected_choice or revised.choices != ev.choices:
+        return v, ev
+    return trial, revised
+
+
 def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
     """A disabled cost badge on the selected answer can merge into the preview tooltip."""
     if not ev.selected_choice:
@@ -6327,7 +6377,7 @@ def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
     if any(_clean(e.text) == "授業" for e in v.elements):
         event_kind, pat, field = "school", r"-[0-9]+", "stamina_cost"
     elif any(_clean(e.text) in ("おでかけ", "お出かけ") for e in v.elements):
-        event_kind, pat, field = "activity", r"[Pp]-[0-9]+", "p_point_cost"
+        event_kind, pat, field = "activity", r"[Pp]?-[0-9]+", "p_point_cost"
     else:
         return v
     choice = ev.selected_choice
@@ -6976,6 +7026,7 @@ def _review_event(
             result["parsed"] = display_ev.to_dict()
         else:
             result["parsed"] = ev.to_dict()
+    v, ev = _merge_nested_event_tooltip_text(v, ev)
     v = _separate_class_cost(v, ev, st)
     decide = getattr(_rust.load(), "produce_event_decision", None)
     if decide is None:
