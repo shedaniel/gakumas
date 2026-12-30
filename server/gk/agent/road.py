@@ -9450,7 +9450,7 @@ async def play_battle(
     for _ in range(4):  # 次へ → CLEAR (stars) → 一覧に戻る back to the idol's map
         if v.find("一覧に戻る") or v.find("CLEAR") or v.find("PERFECT") or v.find("試験終了"):
             break
-        if b := v.find("次へ", ("button",)):
+        if b := v.find("次へ", ("button",)) or road_ranking_next_button(v):
             if guard is not None:
                 guard.check_tap(v, b.text, "advance battle result")
             await r.tap(b, "next")
@@ -9568,6 +9568,105 @@ def on_map(v: View) -> bool:
 def results_ranking(v: View) -> bool:
     """The results' ranking page: rows of 「1st … NNN,NNNPt」 and our row's ログ button."""
     return bool(v.find("ログ")) and sum(1 for e in v.elements if re.search(r"\d[\d,]*\s*Pt", e.text)) >= 3
+
+
+_STAGE_RANK_ORDINAL_RE = re.compile(r"(?<![0-9A-Za-z])(?:1st|2nd|3rd|[4-6]th)(?![0-9A-Za-z])", re.IGNORECASE)
+_STAGE_RANK_PT_RE = re.compile(r"\d[\d,]*\s*Pt(?![A-Za-z])", re.IGNORECASE)
+_STAGE_RANKING_CUES: tuple[str, ...] = ("ログ", "順位", "結果")
+_STAGE_RANKING_FORBIDDEN_BUTTONS: tuple[str, ...] = (
+    "再挑戦",
+    "リトライ",
+    "挑戦する",
+    "購入",
+    "交換",
+    "削除",
+    "破棄",
+    "変換",
+    "売却",
+    "キャンセル",
+    "いいえ",
+    "ガチャ",
+    "ガシャ",
+    "消費",
+    "決定",
+    "決定する",
+    "実行する",
+    "はい",
+    "リタイア",
+    "あきらめる",
+    "諦める",
+)
+_STAGE_RANKING_FORBIDDEN_TEXT_CUES: tuple[str, ...] = (
+    "再挑戦",
+    "リトライ",
+    "挑戦する",
+    "購入",
+    "交換",
+    "削除",
+)
+
+
+def is_stage_ranking_result_screen(v: View) -> bool:
+    """Whether `v` is a non-dangerous post-stage ranking result screen (e.g. Idol Road `1st`..`6th` + `Pt` + `ログ`).
+
+    Strictly fail-closed: requires no dialog, no danger cues, not in-battle, no forbidden action
+    buttons (`再挑戦`/`購入`/`交換`/`削除`/etc.), at least 2 distinct ordinal rank markers (`1st`..`6th`),
+    at least 2 `Pt` score entries, and a ranking cue (`ログ`/`順位`/`結果`).
+    """
+    from gk.agent import produce_guard
+
+    if v.dialog:
+        return False
+    if produce_guard.classify_danger(v).dangerous:
+        return False
+    if in_battle(v):
+        return False
+    for b in v.all("button"):
+        bt = norm(b.text)
+        if any(cue in bt for cue in _STAGE_RANKING_FORBIDDEN_BUTTONS):
+            return False
+    text_els = [e for e in v.elements if e.kind in ("text", "button") and e.text]
+    if any(cue in norm(e.text) for e in text_els for cue in _STAGE_RANKING_FORBIDDEN_TEXT_CUES):
+        return False
+    ordinals = {m.group(0).lower() for e in text_els for m in _STAGE_RANK_ORDINAL_RE.finditer(e.text)}
+    if len(ordinals) < 2:
+        return False
+    pt_count = sum(1 for e in text_els if _STAGE_RANK_PT_RE.search(e.text))
+    if pt_count < 2:
+        return False
+    return any(any(cue in norm(e.text) for cue in _STAGE_RANKING_CUES) for e in text_els)
+
+
+def road_ranking_next_button(v: View) -> El | None:
+    """Return the unique bottom primary `→ 次へ` button on a verified Idol Road / stage ranking screen.
+
+    Accepts either a readable bottom non-dim `次へ`/`終了`/`次`/`完了する` button or, when OCR mangles
+    `→ 次へ` to short noise (e.g. `刁`, `7`), a unique wide bottom `primary` button (`centre.y >= 0.80`,
+    `width >= 0.25`) that is not a forbidden tap label. Strictly fail-closed via
+    `is_stage_ranking_result_screen(v)`; zero hardcoded coordinates or idol names.
+    """
+    if not is_stage_ranking_result_screen(v):
+        return None
+    from gk.agent import produce_guard
+
+    for e in v.all("button"):
+        t = norm(e.text).lstrip("→>＞ ")
+        if (
+            e.state != "dim"
+            and e.centre[1] >= 0.80
+            and t in ("次へ", "終了", "次", "完了する")
+            and "履歴" not in norm(e.text)
+        ):
+            return e
+    primaries = [
+        b
+        for b in v.all("button")
+        if b.state == "primary"
+        and b.centre[1] >= 0.80
+        and b.box[2] >= 0.25
+        and not produce_guard.is_forbidden_tap_label(b.text)
+    ]
+    return primaries[0] if len(primaries) == 1 else None
 
 
 def shows_idol(v: View, idol: str) -> bool:
@@ -9817,9 +9916,10 @@ async def open_idol(r: Run, idol: str) -> View:
             return v
         if is_turn_end_modal(v) and (b := v.find("はい", ("button",))):  # SKIP with plays left
             await r.tap(b, "end the turn")
-        elif ((b := v.find("次へ", ("button",))) and not v.find("挑戦する")) or results_ranking(v):
-            # a finished battle's results; 次へ is not always read on the ranking page: it sits at (270, 870)
-            await (r.tap(b, "next (results)") if b else r.poke(270, 870))
+        elif (b := v.find("次へ", ("button",))) and not v.find("挑戦する"):
+            await r.tap(b, "next (results)")
+        elif b := road_ranking_next_button(v):
+            await r.tap(b, "next (ranking results)")
         elif _is_choice_overlay(v):
             if getattr(r, "road_choices", None) and getattr(r, "road_pre", (None, None))[0] is not None:
                 await pick_choice(r, v)  # a card-choice popup mid-battle
@@ -9877,8 +9977,11 @@ async def open_idol(r: Run, idol: str) -> View:
             await r.tap(b, "resume the cut-off stage")
             # a battle cut off on its last turn can come back as its results (次へ): open_idol's next call
             # taps through them
-            v = await r.scene(lambda v: in_battle(v) or bool(v.find("次へ", ("button",))) or results_ranking(v),
-                              "the resumed battle", timeout=40)
+            v = await r.scene(
+                lambda v: in_battle(v) or bool(v.find("次へ", ("button",))) or bool(road_ranking_next_button(v)),
+                "the resumed battle",
+                timeout=40,
+            )
             if in_battle(v):
                 r.road_resumed = True
                 return v
@@ -9886,10 +9989,8 @@ async def open_idol(r: Run, idol: str) -> View:
                 if b := v.find("一覧に戻る", ("button",)):
                     await r.tap(b, "back to the map")
                     break
-                if b := v.find("次へ", ("button",)):
+                if b := v.find("次へ", ("button",)) or road_ranking_next_button(v):
                     await r.tap(b, "next (results)")
-                elif results_ranking(v):
-                    await r.poke(270, 870)
                 await nap(r, 1.5)
                 v = await r.scene()
             v = await r.scene(lambda v: on_map(v) or bool(v.find("合計")), "the map", timeout=20)
@@ -10267,6 +10368,26 @@ async def road_clear(r: Run) -> str:
             done.append(f"{stage}: {rank}位 in {tries[stage]}")
             if pick and stage == pick:  # back to where the map was (not after some other battle, e.g. a resumed one)
                 pick = current if current and current != pick else None
+            for _ in range(3):
+                if v.find("一覧に戻る", ("button",)) or on_map(v):
+                    break
+                if nxt := v.find("次へ", ("button",)) or road_ranking_next_button(v):
+                    await r.tap(nxt, "next")
+                    try:
+                        v = await r.scene(
+                            lambda v: bool(
+                                v.find("一覧に戻る", ("button",))
+                                or v.find("次へ", ("button",))
+                                or road_ranking_next_button(v)
+                                or on_map(v)
+                            ),
+                            "一覧に戻る or 次へ",
+                            timeout=15,
+                        )
+                    except Failed:
+                        break
+                else:
+                    break
             if stage and stage >= upto:
                 if b := v.find("一覧に戻る", ("button",)):
                     await r.tap(b, "back to the map")
@@ -10294,11 +10415,18 @@ async def road_clear(r: Run) -> str:
             b = v.find("再挑戦", ("button",))
             if not b:
                 for _ in range(3):
-                    if b := v.find("次へ", ("button",)):
-                        await r.tap(b, "next")
+                    if nxt := v.find("次へ", ("button",)) or road_ranking_next_button(v):
+                        await r.tap(nxt, "next")
                     try:  # without a tap the screen read is the one already taken: wait for the buttons
-                        v = await r.scene(lambda v: bool(v.find("再挑戦", ("button",)) or v.find("次へ", ("button",))),
-                                          "再挑戦 or 次へ", timeout=15)
+                        v = await r.scene(
+                            lambda v: bool(
+                                v.find("再挑戦", ("button",))
+                                or v.find("次へ", ("button",))
+                                or road_ranking_next_button(v)
+                            ),
+                            "再挑戦 or 次へ",
+                            timeout=15,
+                        )
                     except Failed:
                         break
                     if b := v.find("再挑戦", ("button",)):

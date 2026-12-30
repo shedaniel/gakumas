@@ -459,3 +459,79 @@ def test_stage_clear_return_replays_clipped_ocr_saved_scene():
         assert end.is_home
         assert [label for label, _ in run.taps] == ["覧に戻る", "home"]
         assert all("再挑戦" not in label for label, _ in run.taps)
+
+
+def _road24_paused_ranking_scene_payload() -> dict:
+    # Exact scene captured from /tmp/road24_paused_scene.json (Idol Road Stage 24 ranking screen
+    # where PP-OCR misread the bottom orange `→ 次へ` button as `刁`).
+    return {
+        "ms": 417,
+        "size": [540, 960],
+        "misses": 19,
+        "elements": [
+            {"kind": "text", "box": [0.0426, 0.2625, 0.1463, 0.0635], "text": "1st", "score": 0.986},
+            {"kind": "text", "box": [0.2926, 0.2562, 0.2111, 0.0312], "text": "氷渡 香名江", "score": 0.93},
+            {"kind": "text", "box": [0.2981, 0.2958, 0.1926, 0.025], "text": "692,035Pt", "score": 0.954},
+            {"kind": "text", "box": [0.8463, 0.2802, 0.0685, 0.024], "text": "ログ", "score": 0.996},
+            {"kind": "button", "box": [0.2259, 0.5708, 0.5296, 0.0625], "text": "天城さくら", "score": 1.0, "fill": [124, 114, 87], "state": "dim"},
+            {"kind": "text", "box": [0.1759, 0.149, 0.037, 0.0177], "text": "位", "score": 0.999},
+            {"kind": "text", "box": [0.3, 0.3698, 0.1648, 0.0292], "text": "白草 四音", "score": 0.971},
+            {"kind": "text", "box": [0.063, 0.3854, 0.1352, 0.0458], "text": "2nd", "score": 0.973},
+            {"kind": "text", "box": [0.2926, 0.4062, 0.2, 0.0302], "text": "215,927Pt", "score": 0.982},
+            {"kind": "text", "box": [0.0463, 0.4875, 0.1463, 0.0583], "text": "3rd", "score": 0.957},
+            {"kind": "text", "box": [0.2963, 0.4823, 0.1704, 0.0292], "text": "神崎 けい", "score": 0.931},
+            {"kind": "text", "box": [0.2981, 0.5208, 0.1944, 0.025], "text": "127,710pt", "score": 0.966},
+            {"kind": "text", "box": [0.5, 0.5271, 0.0574, 0.0156], "text": "「", "score": 0.769},
+            {"kind": "text", "box": [0.0611, 0.6135, 0.1185, 0.0417], "text": "4th", "score": 0.993},
+            {"kind": "text", "box": [0.2963, 0.6323, 0.1741, 0.0281], "text": "39,046Pt", "score": 0.976},
+            {"kind": "text", "box": [0.5, 0.6375, 0.0278, 0.0208], "text": "ı", "score": 0.721},
+            {"kind": "text", "box": [0.0426, 0.7094, 0.15, 0.0646], "text": "5th", "score": 0.969},
+            {"kind": "text", "box": [0.2926, 0.7042, 0.2074, 0.0344], "text": "高円寺レイ", "score": 1.0},
+            {"kind": "text", "box": [0.2944, 0.7448, 0.1759, 0.0281], "text": "19,667Pt", "score": 0.953},
+            {"kind": "text", "box": [0.2907, 0.8167, 0.2093, 0.0344], "text": "春野 しおり", "score": 0.922},
+            {"kind": "button", "box": [0.3222, 0.875, 0.3556, 0.0625], "text": "刁", "score": 0.829, "fill": [255, 109, 66], "state": "primary"},
+        ],
+        "ocr_ms": 301,
+        "by": "remote",
+        "ts": 1798595714.7595406,
+    }
+
+
+def test_stage_ranking_replays_paused_road24_scene_to_home():
+    from gk.agent import road
+
+    views = [View.parse(_road24_paused_ranking_scene_payload())]
+    saved = Path("/tmp/road24_paused_scene.json")
+    if saved.exists():
+        raw = json.loads(saved.read_text())
+        views.append(View.parse(raw.get("payload", raw)))
+
+    for v in views:
+        assert _is_stage_ranking_result_screen(v)
+        assert not produce_guard.classify_danger(v).dangerous
+        target = road.road_ranking_next_button(v)
+        assert target is not None
+        assert target.state == "primary"
+        assert norm(target.text) == "刁"
+        assert target.box == pytest.approx((0.3222, 0.875, 0.3556, 0.0625), abs=1e-4)
+        guard = produce_guard.ProduceGuard()
+        assert guard.check_tap(v, target.text, "advance Idol Road ranking")["decision"] == "allow"
+
+        perfect = View(_stage24_perfect_clear_elements(), ts=v.ts + 1.0)
+        stage_list = View([El("icon", (0.08, 0.925, 0.08, 0.046), "home")], ts=v.ts + 2.0)
+        run = FakeHomeRun(
+            {
+                "ranking": v,
+                "perfect": perfect,
+                "stage_list": stage_list,
+                "home": View(_home_elements(), ts=v.ts + 3.0),
+            },
+            {
+                ("ranking", "刁"): "perfect",
+                ("perfect", "→一覧に戻る"): "stage_list",
+                ("stage_list", "home"): "home",
+            },
+        )
+        end = asyncio.run(run.home())
+        assert end.is_home
+        assert [label for label, _ in run.taps] == ["刁", "→一覧に戻る", "home"]

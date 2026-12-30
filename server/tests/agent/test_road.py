@@ -6549,3 +6549,216 @@ def test_lift_preview_cost_badge_and_selec1_ocr_and_fail_closed(monkeypatch):
     assert road.selected_label(frame, make_view("オトメゴコロ++", "OTHER"), 65.9, "オトメゴコロ+") is None
     assert road.selected_label(frame, make_view("眠気", "SELEC1"), 65.9, "オトメゴコロ+") is None
     assert road.selected_label(frame, view_ok, 65.9, "オトメゴコロ") is None
+
+
+def _road24_paused_ranking_view():
+    from gk.agent.scene import View
+
+    return View.parse({
+        "ms": 417,
+        "size": [540, 960],
+        "misses": 19,
+        "elements": [
+            {"kind": "text", "box": [0.0426, 0.2625, 0.1463, 0.0635], "text": "1st", "score": 0.986},
+            {"kind": "text", "box": [0.2926, 0.2562, 0.2111, 0.0312], "text": "氷渡 香名江", "score": 0.93},
+            {"kind": "text", "box": [0.2981, 0.2958, 0.1926, 0.025], "text": "692,035Pt", "score": 0.954},
+            {"kind": "text", "box": [0.8463, 0.2802, 0.0685, 0.024], "text": "ログ", "score": 0.996},
+            {"kind": "button", "box": [0.2259, 0.5708, 0.5296, 0.0625], "text": "天城さくら", "score": 1.0, "fill": [124, 114, 87], "state": "dim"},
+            {"kind": "text", "box": [0.1759, 0.149, 0.037, 0.0177], "text": "位", "score": 0.999},
+            {"kind": "text", "box": [0.3, 0.3698, 0.1648, 0.0292], "text": "白草 四音", "score": 0.971},
+            {"kind": "text", "box": [0.063, 0.3854, 0.1352, 0.0458], "text": "2nd", "score": 0.973},
+            {"kind": "text", "box": [0.2926, 0.4062, 0.2, 0.0302], "text": "215,927Pt", "score": 0.982},
+            {"kind": "text", "box": [0.0463, 0.4875, 0.1463, 0.0583], "text": "3rd", "score": 0.957},
+            {"kind": "text", "box": [0.2963, 0.4823, 0.1704, 0.0292], "text": "神崎 けい", "score": 0.931},
+            {"kind": "text", "box": [0.2981, 0.5208, 0.1944, 0.025], "text": "127,710pt", "score": 0.966},
+            {"kind": "text", "box": [0.0611, 0.6135, 0.1185, 0.0417], "text": "4th", "score": 0.993},
+            {"kind": "text", "box": [0.2963, 0.6323, 0.1741, 0.0281], "text": "39,046Pt", "score": 0.976},
+            {"kind": "text", "box": [0.0426, 0.7094, 0.15, 0.0646], "text": "5th", "score": 0.969},
+            {"kind": "text", "box": [0.2926, 0.7042, 0.2074, 0.0344], "text": "高円寺レイ", "score": 1.0},
+            {"kind": "text", "box": [0.2944, 0.7448, 0.1759, 0.0281], "text": "19,667Pt", "score": 0.953},
+            {"kind": "button", "box": [0.3222, 0.875, 0.3556, 0.0625], "text": "刁", "score": 0.829, "fill": [255, 109, 66], "state": "primary"},
+        ],
+        "ts": 1798595714.7595406,
+    })
+
+
+def test_road_ranking_next_button_matches_mangled_ocr_and_fails_closed():
+    from gk.agent import produce_guard
+    from gk.agent.scene import El, View
+
+    v = _road24_paused_ranking_view()
+    btn = road.road_ranking_next_button(v)
+    assert btn is not None
+    assert btn.text == "刁"
+    assert btn.state == "primary"
+    assert btn.box == pytest.approx((0.3222, 0.875, 0.3556, 0.0625), abs=1e-4)
+    assert produce_guard.ProduceGuard().check_tap(v, btn.text, "advance battle result")["decision"] == "allow"
+
+    # Fail-closed: open dialog
+    with_dialog = View([*v.elements, El("dialog", (0.1, 0.3, 0.8, 0.4), "確認")], ts=v.ts)
+    assert road.road_ranking_next_button(with_dialog) is None
+
+    # Fail-closed: danger cues
+    for danger in ("ジュエルを消費", "購入確認", "データ削除", "AP回復"):
+        dangerous = View([*v.elements, El("text", (0.2, 0.1, 0.6, 0.04), danger)], ts=v.ts)
+        assert road.road_ranking_next_button(dangerous) is None
+
+    # Fail-closed: two wide bottom primary buttons (ambiguous)
+    two_primaries = View(
+        [*v.elements, El("button", (0.04, 0.875, 0.28, 0.0625), "別", "primary")],
+        ts=v.ts,
+    )
+    assert road.road_ranking_next_button(two_primaries) is None
+
+    # Fail-closed: dim bottom button only
+    dim_only = View(
+        [e for e in v.elements if e.text != "刁"]
+        + [El("button", (0.3222, 0.875, 0.3556, 0.0625), "刁", "dim")],
+        ts=v.ts,
+    )
+    assert road.road_ranking_next_button(dim_only) is None
+
+    # Fail-closed: non-ranking screen
+    non_ranking = View(
+        [
+            El("text", (0.2, 0.2, 0.5, 0.04), "ホーム"),
+            El("button", (0.3222, 0.875, 0.3556, 0.0625), "刁", "primary"),
+        ],
+        ts=v.ts,
+    )
+    assert road.road_ranking_next_button(non_ranking) is None
+
+
+def test_open_idol_advances_mangled_ranking_without_hardcoded_poke(monkeypatch):
+    import asyncio
+    from gk.agent.scene import El, View
+
+    ranking = _road24_paused_ranking_view()
+    perfect = View(
+        [
+            El("text", (0.19, 0.14, 0.62, 0.06), "PERFECT"),
+            El("button", (0.03, 0.88, 0.26, 0.05), "再挑戦", "secondary"),
+            El("button", (0.32, 0.875, 0.36, 0.06), "→ 一覧に戻る", "primary"),
+        ],
+        ts=2.0,
+    )
+    idol_map = View(
+        [
+            El("text", (0.1, 0.1, 0.4, 0.04), "氷渡 香名江"),
+            El("text", (0.1, 0.2, 0.4, 0.04), "ステージ別ランキング"),
+            El("button", (0.3, 0.85, 0.4, 0.06), "挑戦する", "primary"),
+        ],
+        ts=3.0,
+    )
+
+    async def _fast_nap(_r, _s):
+        return None
+
+    monkeypatch.setattr(road, "nap", _fast_nap)
+
+    class _FakeRun:
+        def __init__(self):
+            self.screens = [ranking, perfect, idol_map]
+            self.idx = 0
+            self.taps: list[tuple[str, str]] = []
+            self.pokes: list[tuple[int, int]] = []
+            self.tapped_at = 0.0
+
+        async def frame(self):
+            import numpy as np
+            return np.zeros((960, 540, 3), np.uint8)
+
+        async def scene(self, pred=None, _want="", timeout=15):
+            v = self.screens[min(self.idx, len(self.screens) - 1)]
+            if pred is None or pred(v):
+                return v
+            raise AssertionError(f"predicate missed on {v.name}")
+
+        async def tap(self, el, why="", *_args):
+            self.taps.append((el.text, why))
+            self.idx += 1
+
+        async def poke(self, x, y, *_args):
+            self.pokes.append((x, y))
+            raise AssertionError(f"unexpected hardcoded poke({x}, {y})")
+
+    r = _FakeRun()
+    out = asyncio.run(road.open_idol(r, "氷渡香名江"))
+    assert road.on_map(out)
+    assert r.pokes == []
+    assert [t for t, _ in r.taps] == ["刁", "→ 一覧に戻る"]
+
+
+def test_road_clear_spend_all_advances_mangled_ranking_to_retry(monkeypatch):
+    import asyncio
+    from gk.agent.scene import El, View
+
+    ranking = _road24_paused_ranking_view()
+    perfect = View(
+        [
+            El("text", (0.19, 0.14, 0.62, 0.06), "PERFECT"),
+            El("button", (0.03, 0.88, 0.26, 0.05), "再挑戦", "secondary"),
+            El("button", (0.32, 0.875, 0.36, 0.06), "→ 一覧に戻る", "primary"),
+        ],
+        ts=2.0,
+    )
+    battle = View(
+        [
+            El("button", (0.87, 0.58, 0.10, 0.06), "SKIP", "secondary"),
+            El("text", (0.05, 0.05, 0.2, 0.03), "残りターン 10"),
+        ],
+        ts=3.0,
+    )
+
+    battle_calls = 0
+
+    async def _fake_open_idol(_r, _idol):
+        return battle
+
+    async def _fake_play_battle(r, _budget):
+        nonlocal battle_calls
+        battle_calls += 1
+        if battle_calls == 2:
+            r.idx += 1  # battle finished -> second mangled ranking screen
+        r.road_rank = 1
+        r.road_retired = False
+        return "合格: 1st 692,035Pt"
+
+    monkeypatch.setattr(road, "open_idol", _fake_open_idol)
+    monkeypatch.setattr(road, "play_battle", _fake_play_battle)
+    monkeypatch.setattr(road, "battle_stage", lambda _r, s: s or 24)
+
+    class _FakeRun:
+        def __init__(self):
+            self.args = {
+                "idol": "氷渡香名江",
+                "upto": "24",
+                "rank": "1",
+                "stage": "24",
+                "tries": "2",
+                "use_sets": "0",
+            }
+            self.screens = [ranking, perfect, battle, ranking, perfect]
+            self.idx = 0
+            self.taps: list[tuple[str, str]] = []
+            self.steps: list[str] = []
+            self.tapped_at = 0.0
+
+        async def scene(self, pred=None, _want="", timeout=15):
+            v = self.screens[min(self.idx, len(self.screens) - 1)]
+            if pred is None or pred(v):
+                return v
+            raise AssertionError(f"predicate missed on idx={self.idx}")
+
+        async def tap(self, el, why="", *_args):
+            self.taps.append((el.text, why))
+            self.idx += 1
+
+        async def step(self, msg, *_args):
+            self.steps.append(msg)
+
+    r = _FakeRun()
+    res = asyncio.run(road.road_clear(r))
+    assert battle_calls == 2
+    assert res == "24: 1位 in 2"
+    assert [t for t, _ in r.taps] == ["刁", "再挑戦", "刁", "→ 一覧に戻る"]

@@ -645,69 +645,7 @@ def _reward_received_close_button(v: View) -> El | None:
     return ok_btns[0] if len(ok_btns) == 1 else None
 
 
-_STAGE_RANK_ORDINAL_RE = re.compile(r"(?<![0-9A-Za-z])(?:1st|2nd|3rd|[4-6]th)(?![0-9A-Za-z])", re.IGNORECASE)
-_STAGE_RANK_PT_RE = re.compile(r"\d[\d,]*\s*Pt(?![A-Za-z])", re.IGNORECASE)
-_STAGE_RANKING_CUES: tuple[str, ...] = ("ログ", "順位", "結果")
-_STAGE_RANKING_FORBIDDEN_BUTTONS: tuple[str, ...] = (
-    "再挑戦",
-    "リトライ",
-    "挑戦する",
-    "購入",
-    "交換",
-    "削除",
-    "破棄",
-    "変換",
-    "売却",
-    "キャンセル",
-    "いいえ",
-    "ガチャ",
-    "ガシャ",
-    "消費",
-    "決定",
-    "決定する",
-    "実行する",
-    "はい",
-    "リタイア",
-    "あきらめる",
-    "諦める",
-)
-_STAGE_RANKING_FORBIDDEN_TEXT_CUES: tuple[str, ...] = (
-    "再挑戦",
-    "リトライ",
-    "挑戦する",
-    "購入",
-    "交換",
-    "削除",
-)
-
-
-def _is_stage_ranking_result_screen(v: View) -> bool:
-    """Whether `v` is a non-dangerous post-stage ranking result screen (e.g. Idol Road `1st`..`6th` + `Pt` + `ログ`).
-
-    Strictly fail-closed: requires no dialog, no danger cues, not in-battle, no forbidden action
-    buttons (`再挑戦`/`購入`/`交換`/`削除`/etc.), at least 2 distinct ordinal rank markers (`1st`..`6th`),
-    at least 2 `Pt` score entries, and a ranking cue (`ログ`/`順位`/`結果`).
-    """
-    if v.dialog:
-        return False
-    if produce_guard.classify_danger(v).dangerous:
-        return False
-    if road.in_battle(v):
-        return False
-    for b in v.all("button"):
-        bt = norm(b.text)
-        if any(cue in bt for cue in _STAGE_RANKING_FORBIDDEN_BUTTONS):
-            return False
-    text_els = [e for e in v.elements if e.kind in ("text", "button") and e.text]
-    if any(cue in norm(e.text) for e in text_els for cue in _STAGE_RANKING_FORBIDDEN_TEXT_CUES):
-        return False
-    ordinals = {m.group(0).lower() for e in text_els for m in _STAGE_RANK_ORDINAL_RE.finditer(e.text)}
-    if len(ordinals) < 2:
-        return False
-    pt_count = sum(1 for e in text_els if _STAGE_RANK_PT_RE.search(e.text))
-    if pt_count < 2:
-        return False
-    return any(any(cue in norm(e.text) for cue in _STAGE_RANKING_CUES) for e in text_els)
+_is_stage_ranking_result_screen = road.is_stage_ranking_result_screen
 
 
 async def _completion_target(run: Run, v: View) -> El | None:
@@ -727,21 +665,19 @@ async def _completion_target(run: Run, v: View) -> El | None:
 async def _stage_ranking_target(run: Run, v: View) -> El | None:
     """Locate the bottom primary orange advance button on a verified stage ranking result screen.
 
-    Reuses `_completion_target` (OCR `次へ`/`終了` or `contest.orange_button` on the live frame)
-    and falls back to a unique detected wide bottom `primary` button when OCR garbles the label
-    (e.g. `→ 次へ` misread as `"7"`). Zero hardcoded coordinates.
+    Delegates to `road.road_ranking_next_button(v)` (readable `次へ`/`終了` or unique wide bottom
+    `primary` button when OCR garbles `→ 次へ` as e.g. `刁`/`7`), and falls back to
+    `_completion_target` (`contest.orange_button` on the live frame) when the button element is
+    absent from the scene. Zero hardcoded coordinates.
     """
-    if not _is_stage_ranking_result_screen(v):
+    if not road.is_stage_ranking_result_screen(v):
         return None
+    if btn := road.road_ranking_next_button(v):
+        return btn
     target = await _completion_target(run, v)
     if target is not None and target.centre[1] >= 0.80:
         return target
-    primaries = [
-        b
-        for b in v.all("button")
-        if b.state == "primary" and b.centre[1] >= 0.80 and b.box[2] >= 0.25
-    ]
-    return primaries[0] if len(primaries) == 1 else None
+    return None
 
 
 _STAGE_CLEAR_CUE_RE = re.compile(r"(?<![A-Z])(?:PERFECT|CLEAR|FAIL)(?![A-Z])")
