@@ -9528,6 +9528,39 @@ def _has_top_hud_reread_context(v: View) -> bool:
     )
 
 
+def _hud_horizontal_limits(
+    v: View,
+    x0: float,
+    x1: float,
+    y0: float,
+    y1: float,
+) -> tuple[float, float]:
+    """Return `(left_limit, right_limit)` clamped against neighbouring top-HUD text/button boxes."""
+    left_limit = max(
+        (
+            e.box[0] + e.box[2] + 0.005
+            for e in v.elements
+            if e.kind in ("text", "button")
+            and e.box[0] + e.box[2] < x0
+            and e.box[1] < y1
+            and e.box[1] + e.box[3] > y0
+        ),
+        default=0.0,
+    )
+    right_limit = min(
+        (
+            e.box[0] - 0.005
+            for e in v.elements
+            if e.kind in ("text", "button")
+            and e.box[0] > x1
+            and e.box[1] < y1
+            and e.box[1] + e.box[3] > y0
+        ),
+        default=1.0,
+    )
+    return left_limit, right_limit
+
+
 def _week_stamina_crop_plan(
     v: View,
 ) -> tuple[tuple[float, float, float, float], El | None] | None:
@@ -9561,49 +9594,44 @@ def _week_stamina_crop_plan(
         el = candidates[0]
         bx, by, bw, bh = el.box
         if re.fullmatch(r"[/|｜]\d{1,3}", norm(el.text)):
-            left_limit = max(
-                (
-                    e.box[0] + e.box[2] + 0.005
-                    for e in v.elements
-                    if e.kind in ("text", "button")
-                    and e.box[0] + e.box[2] < bx
-                    and e.box[1] < by + bh
-                    and e.box[1] + e.box[3] > by
-                ),
-                default=0.0,
-            )
+            left_limit, _ = _hud_horizontal_limits(v, bx, bx + bw, by, by + bh)
             crop_x0 = max(left_limit, bx - 1.2 * bw)
             return (crop_x0, by, (bx + bw) - crop_x0, bh), el
         return el.box, el
-    if candidates or p_el is None:
+    if candidates:
+        return None
+    bare_cands = [
+        e for e in v.elements
+        if e.kind in ("text", "button")
+        and 0.28 <= e.centre[0] <= 0.72
+        and 0.0 < e.centre[1] < 0.075
+        and e.box[2] > 0 and e.box[3] > 0
+        and e is not p_el
+        and re.fullmatch(r"\d{1,3}", norm(e.text))
+        and (p_el is None or e.centre[1] < p_el.centre[1])
+    ]
+    if len(bare_cands) == 1:
+        el = bare_cands[0]
+        bx, by, bw, bh = el.box
+        crop_y0 = max(0.0, by - max(0.4 * bh, 0.008))
+        crop_y1 = min(0.10, by + bh + max(0.3 * bh, 0.006))
+        if p_el is not None:
+            crop_y1 = min(crop_y1, p_el.box[1])
+        left_limit, right_limit = _hud_horizontal_limits(v, bx, bx + bw, crop_y0, crop_y1)
+        pad_x = max(1.8 * bw, 0.095)
+        crop_x0 = max(left_limit, bx - pad_x)
+        crop_x1 = min(right_limit, bx + bw + pad_x)
+        if crop_x1 > crop_x0 and crop_y1 > crop_y0:
+            return (crop_x0, crop_y0, crop_x1 - crop_x0, crop_y1 - crop_y0), el
+        return None
+    if bare_cands or p_el is None:
         return None
     px, py, pw, ph = p_el.box
     if py <= 0.0 or pw <= 0.0 or ph <= 0.0:
         return None
     crop_h = min(0.055, max(0.038, 1.45 * ph))
     crop_y0 = max(0.0, py - crop_h)
-    left_limit = max(
-        (
-            e.box[0] + e.box[2] + 0.005
-            for e in v.elements
-            if e.kind in ("text", "button")
-            and e.box[0] + e.box[2] < px
-            and e.box[1] < py + ph
-            and e.box[1] + e.box[3] > crop_y0
-        ),
-        default=0.0,
-    )
-    right_limit = min(
-        (
-            e.box[0] - 0.005
-            for e in v.elements
-            if e.kind in ("text", "button")
-            and e.box[0] > px + pw
-            and e.box[1] < py + ph
-            and e.box[1] + e.box[3] > crop_y0
-        ),
-        default=1.0,
-    )
+    left_limit, right_limit = _hud_horizontal_limits(v, px, px + pw, crop_y0, py + ph)
     crop_x1 = min(right_limit, px + pw + max(0.015, 0.15 * pw))
     crop_w = min(0.24, max(pw * 1.5, ph * 7.0))
     crop_x0 = max(left_limit, crop_x1 - crop_w)
