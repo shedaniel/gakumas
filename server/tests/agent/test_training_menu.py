@@ -1381,3 +1381,241 @@ def test_wave70q_maxed_grid_with_dropped_cap_badge_verifies_and_fails_closed(mon
         assert rep_live["recommendation"]["best"]["kind"] in ("select_custom_card", "exit")
         assert rep_live["planned_tap"] is not None
         assert guard.check_tap(v_live, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+
+
+def _render_price_pill_frame(
+    digits_str: str,
+    *,
+    with_p_coin: bool = True,
+    touch_right_edge: bool = False,
+    corrupt_blob: bool = False,
+    width: int = 540,
+    height: int = 960,
+    btn_box: tuple[float, float, float, float] = (0.0593, 0.3865, 0.2741, 0.0708),
+) -> np.ndarray:
+    """Render a synthetic 特別指導 option button with a white price pill, yellow P-coin, and digits."""
+    import cv2
+    from gk.agent import cards
+
+    frame = np.full((height, width, 3), 230, dtype=np.uint8)
+    bx, by, bw, bh = btn_box
+    x0, y0 = round(bx * width), round(by * height)
+    x1, y1 = round((bx + bw) * width), round((by + bh) * height)
+    # Pink-orange card body
+    frame[y0:y1, x0:x1] = (119, 60, 255)
+    # White price pill in the lower portion of the button
+    pw, ph = x1 - x0, y1 - y0
+    px0, px1 = x0 + round(0.15 * pw), x0 + round(0.85 * pw)
+    py0, py1 = y0 + round(0.71 * ph), y0 + round(0.99 * ph)
+    frame[py0:py1, px0:px1] = (255, 255, 255)
+    pill_h = py1 - py0
+    if with_p_coin:
+        cy = py0 + pill_h // 2
+        cx = px0 + round(0.55 * pill_h)
+        cv2.circle(frame, (cx, cy), max(4, round(0.38 * pill_h)), (0, 220, 240), -1)
+    dh = max(10, round(0.62 * pill_h))
+    dw = max(7, round(0.45 * pill_h))
+    gap = max(2, round(0.12 * pill_h))
+    if touch_right_edge:
+        cur_x = px1 - dw
+    else:
+        total_w = len(digits_str) * dw + max(0, len(digits_str) - 1) * gap
+        cur_x = px0 + round(0.58 * (px1 - px0)) - total_w // 2
+    dy = py0 + (pill_h - dh) // 2
+    for ch in digits_str:
+        ref = cards.DIGITS[ch]
+        glyph = cv2.resize(ref, (dw, dh), interpolation=cv2.INTER_AREA)
+        mask = glyph > 127
+        roi = frame[dy:dy + dh, cur_x:cur_x + dw]
+        roi[mask] = (45, 45, 45)
+        cur_x += dw + gap
+    if corrupt_blob:
+        frame[dy:dy + dh, px0 + round(0.32 * (px1 - px0)):px0 + round(0.78 * (px1 - px0))] = (45, 45, 45)
+    return frame
+
+
+def test_wave71l_menu_button_price_from_frame_and_dropped_price_match():
+    """Wave 71L: synthetic unit tests for pixel price pill reading & strict fail-closed guards."""
+    from gk.agent import training
+
+    btn_box = (0.0593, 0.3865, 0.2741, 0.0708)
+    for expected in (20, 40, 70, 120):
+        frame = _render_price_pill_frame(str(expected), btn_box=btn_box)
+        assert training.menu_button_price_from_frame(frame, btn_box) == expected
+
+    # Fail-closed negatives for menu_button_price_from_frame
+    assert training.menu_button_price_from_frame(None, btn_box) is None
+    assert training.menu_button_price_from_frame(np.zeros((960, 540, 3), dtype=np.uint8), btn_box) is None
+    assert training.menu_button_price_from_frame(_render_price_pill_frame("40", with_p_coin=False), btn_box) is None
+    assert training.menu_button_price_from_frame(_render_price_pill_frame("40", touch_right_edge=True), btn_box) is None
+    assert training.menu_button_price_from_frame(_render_price_pill_frame("40", corrupt_blob=True), btn_box) is None
+
+    # _match_menu_button_dropped_price positive & fail-closed negatives
+    step = {"option_label": "元気分パラメータ+", "cost": 40}
+    all_labels = ["元気分パラメータ+", "やる気分パラメータ追加", "体力消費コスト値-"]
+    frame_40 = _render_price_pill_frame("40", btn_box=btn_box)
+    frame_70 = _render_price_pill_frame("70", btn_box=btn_box)
+
+    btn_dropped = El("button", btn_box, "元気分パラメータ", "primary")
+    plus_inside = El("text", (0.1852, 0.4167, 0.0204, 0.0094), "+")
+    other_btn = El("button", (0.363, 0.3865, 0.2741, 0.0708), "やる気分パラメー 夕追加 70", "primary")
+    menu_ok = [btn_dropped, plus_inside, other_btn]
+    assert training._match_menu_button_dropped_price(menu_ok, [btn_dropped, other_btn], frame_40, step, all_labels) is btn_dropped
+
+    # Wrong price in frame -> fail closed
+    assert training._match_menu_button_dropped_price(menu_ok, [btn_dropped, other_btn], frame_70, step, all_labels) is None
+    # Conflicting OCR price on button -> never override OCR with frame pill
+    btn_wrong_ocr = El("button", btn_box, "元気分パラメータ 50", "primary")
+    assert training._match_menu_button_dropped_price([btn_wrong_ocr, other_btn], [btn_wrong_ocr, other_btn], frame_40, step, all_labels) is None
+    # Conflicting contained OCR price -> fail closed
+    wrong_price_inside = El("text", (0.1852, 0.435, 0.04, 0.015), "50")
+    assert training._match_menu_button_dropped_price([btn_dropped, plus_inside, wrong_price_inside, other_btn], [btn_dropped, other_btn], frame_40, step, all_labels) is None
+    # Wrong contained sign ('-' instead of '+') -> fail closed
+    minus_inside = El("text", (0.1852, 0.4167, 0.0204, 0.0094), "-")
+    assert training._match_menu_button_dropped_price([btn_dropped, minus_inside, other_btn], [btn_dropped, other_btn], frame_40, step, all_labels) is None
+    # Wrong effect label -> fail closed
+    btn_wrong_lbl = El("button", btn_box, "好調+", "primary")
+    assert training._match_menu_button_dropped_price([btn_wrong_lbl, other_btn], [btn_wrong_lbl, other_btn], frame_40, step, all_labels) is None
+    # Overlapping button -> fail closed
+    overlap_btn = El("button", (0.10, 0.39, 0.20, 0.06), "元気分パラメータ", "primary")
+    assert training._match_menu_button_dropped_price([btn_dropped, overlap_btn], [btn_dropped, overlap_btn], frame_40, step, all_labels) is None
+
+
+def test_wave71l_run30_paused10_dropped_price_replay_and_fail_closed(monkeypatch, tmp_path):
+    """Wave 71L: saved-frame replay of Run #30 W9 特別指導 paused10 (元気な挨拶+) + fail-closed checks."""
+    import json
+    from pathlib import Path
+    import cv2
+    from gk.agent import training
+    from gk.agent.produce_guard import ProduceGuard
+
+    scene_path = Path("/tmp/run30_kotone_paused10_scene.json")
+    frame_path = Path("/tmp/run30_kotone_paused10.jpg")
+    live_runs_dir = Path("/media/gakumas/data/produce/runs")
+    cid = "20261230-043041-初-legend-藤田ことね_ガラクタロード_"
+    saved_json = live_runs_dir / f"{cid}.json"
+    if not (scene_path.is_file() and frame_path.is_file() and saved_json.is_file()):
+        pytest.skip("Run #30 paused10 fixtures not present")
+
+    # Isolate the Run #30 campaign lineage up to `cid` in tmp_path so newer live segments never break restore.
+    iso_data_dir = tmp_path / "data"
+    iso_runs_dir = iso_data_dir / "produce" / "runs"
+    iso_runs_dir.mkdir(parents=True, exist_ok=True)
+    queue = [cid]
+    copied: set[str] = set()
+    while queue:
+        seg_id = queue.pop()
+        if not seg_id or seg_id in copied:
+            continue
+        seg_json = live_runs_dir / f"{seg_id}.json"
+        if not seg_json.is_file():
+            continue
+        copied.add(seg_id)
+        seg_text = seg_json.read_text(encoding="utf-8")
+        (iso_runs_dir / f"{seg_id}.json").write_text(seg_text, encoding="utf-8")
+        seg_jsonl = live_runs_dir / f"{seg_id}.jsonl"
+        if seg_jsonl.is_file():
+            (iso_runs_dir / f"{seg_id}.jsonl").write_text(seg_jsonl.read_text(encoding="utf-8"), encoding="utf-8")
+        seg_data = json.loads(seg_text)
+        for key in ("campaign_parent", "campaign_origin"):
+            parent = seg_data.get(key)
+            if isinstance(parent, str) and parent:
+                queue.append(parent)
+        for src in seg_data.get("campaign_sources") or ():
+            if isinstance(src, str) and src:
+                queue.append(src)
+
+    # Verify exact pixel pill reading on all 3 live menu buttons
+    frame = cv2.imread(str(frame_path))
+    v_live = View.parse(json.loads(scene_path.read_text(encoding="utf-8"))["payload"])
+    menu_btns = sorted(
+        (e for e in v_live.all("button") if 0.36 < e.centre[1] < 0.48),
+        key=lambda e: e.centre[0],
+    )
+    assert [training.menu_button_price_from_frame(frame, b.box) for b in menu_btns] == [40, 70, 20]
+
+    def _fake_rank(_cfg, card_name, steps, audit, _deals, **_kwargs):
+        target = next((s for s in steps if s["option_label"] == "やる気分パラメータ追加"), steps[0])
+        audit["ranked"].append({
+            "target": card_name,
+            "candidate": target["step_label"],
+            "mean_score": 17000.0,
+            "delta_vs_base": 444.31,
+            "win_rate_vs_base": 0.78,
+            "se": 75.0,
+            "cost": target["cost"],
+            "effects": target["record"]["effects"],
+        })
+        return (target, 444.31)
+
+    monkeypatch.setattr(produce, "_rank_training", _fake_rank)
+    training.clear_rank_cache()
+
+    def _restore_state(view: View, fr: np.ndarray) -> produce.ProduceState:
+        saved = json.loads((iso_runs_dir / f"{cid}.json").read_text(encoding="utf-8"))
+        st = produce.ProduceState(
+            run_id="wave71l-replay",
+            scenario=saved["scenario"],
+            difficulty=saved["difficulty"],
+            idol=saved["idol"],
+            plan=saved["plan"],
+            dry_run=True,
+        )
+        st.run_data_dir = iso_data_dir
+        v2 = View(view.elements, view.ts + 1.0)
+        produce._restore_training_menu(iso_data_dir, st, cid, (view, v2), frames=(fr, fr))
+        return st
+
+    # 1. Positive replay: produces tap_customize on カスタマイズ passing ProduceGuard
+    st_ok = _restore_state(v_live, frame)
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v_live, st_ok, deals=32, guard=guard, training_frame=frame)
+    assert rep["screen"] == "consult"
+    assert rep["recommendation"]["best"]["kind"] == "tap_customize"
+    assert rep["recommendation"]["best"]["target"] == "元気な挨拶+"
+    assert rep["recommendation"]["best"]["option"] == "やる気分パラメータ追加"
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["label"] == "カスタマイズ"
+    assert guard.check_tap(v_live, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Fail-closed negative: conflicting OCR price on button 0 ('元気分パラメータ 50')
+    els_wrong_ocr = [
+        El(e.kind, e.box, "元気分パラメータ 50", e.state, e.badge, e.tile_class, e.ref)
+        if e is menu_btns[0] else e
+        for e in v_live.elements
+    ]
+    v_wrong_ocr = View(els_wrong_ocr, v_live.ts)
+    rep_wrong_ocr = produce.scout_scene(v_wrong_ocr, _restore_state(v_live, frame), deals=32, guard=guard, training_frame=frame)
+    assert rep_wrong_ocr["planned_tap"] is None
+    assert rep_wrong_ocr["recommendation"]["best"]["reason"] == "training menu effect or price differs from master"
+
+    # 3. Fail-closed negative: wrong effect sign inside button 0 ('+' -> '-')
+    els_wrong_sign = [
+        El(e.kind, e.box, "-", e.state, e.badge, e.tile_class, e.ref)
+        if e.kind == "text" and e.text == "+" else e
+        for e in v_live.elements
+    ]
+    v_wrong_sign = View(els_wrong_sign, v_live.ts)
+    rep_wrong_sign = produce.scout_scene(v_wrong_sign, _restore_state(v_live, frame), deals=32, guard=guard, training_frame=frame)
+    assert rep_wrong_sign["planned_tap"] is None
+    assert rep_wrong_sign["recommendation"]["best"]["reason"] == "training menu effect or price differs from master"
+
+    # 4. Fail-closed negative: genuinely wrong price in the frame (copy button 1's 70 pill onto button 0)
+    H, W = frame.shape[:2]
+    frame_wrong_pill = frame.copy()
+    b0x, b0y, b0w, b0h = (round(a * b) for a, b in zip(menu_btns[0].box, (W, H, W, H)))
+    b1x, b1y, b1w, b1h = (round(a * b) for a, b in zip(menu_btns[1].box, (W, H, W, H)))
+    py_off = round(b0h * 0.55)
+    frame_wrong_pill[b0y + py_off:b0y + b0h, b0x:b0x + b0w] = frame[b1y + py_off:b1y + b0h, b1x:b1x + b0w]
+    assert training.menu_button_price_from_frame(frame_wrong_pill, menu_btns[0].box) == 70
+    rep_wrong_pill = produce.scout_scene(v_live, _restore_state(v_live, frame), deals=32, guard=guard, training_frame=frame_wrong_pill)
+    assert rep_wrong_pill["planned_tap"] is None
+    assert rep_wrong_pill["recommendation"]["best"]["reason"] == "training menu effect or price differs from master"
+
+    # 5. Fail-closed negative: erased / unreadable price pill on button 0
+    frame_blank_pill = frame.copy()
+    frame_blank_pill[b0y + py_off:b0y + b0h, b0x:b0x + b0w] = 255
+    assert training.menu_button_price_from_frame(frame_blank_pill, menu_btns[0].box) is None
+    rep_blank_pill = produce.scout_scene(v_live, _restore_state(v_live, frame), deals=32, guard=guard, training_frame=frame_blank_pill)
+    assert rep_blank_pill["planned_tap"] is None
+    assert rep_blank_pill["recommendation"]["best"]["reason"] == "training menu effect or price differs from master"

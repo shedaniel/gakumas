@@ -744,6 +744,16 @@ def plan_menu(v, cs, st, result, frame, deals):
             if split_btn is not None:
                 controls = [split_btn]
         if not controls:
+            pill_btn = _match_menu_button_dropped_price(
+                menu,
+                [e for e in menu if e.kind == "button"],
+                frame,
+                step,
+                all_labels,
+            )
+            if pill_btn is not None:
+                controls = [pill_btn]
+        if not controls:
             controls = [
                 e for e in menu
                 if e.kind == "text"
@@ -1313,6 +1323,178 @@ def _reconstruct_split_option_button(
         ordered = _order_option_parts(label_els)
         joined = "".join(norm(ocr_norm.strip_icon_glyphs(e.text)) for e in ordered)
         if _option_label_matches(joined, step["option_label"], all_labels):
+            matched.append(btn)
+    return matched[0] if len(matched) == 1 else None
+
+
+def menu_button_price_from_frame(
+    frame: np.ndarray | None,
+    box: tuple[float, float, float, float],
+) -> int | None:
+    """Read the integer P-point price from the white P-coin pill inside a 特別指導 option button.
+
+    Strictly fail-closed: locates the white pill in the lower portion of `box`, verifies the
+    yellow P-coin on the left, requires every interior ink component to the right of the coin
+    to pass digit geometry/alignment checks and `lesson_hud._match_digit`, and returns `None`
+    on any missing, clipped, merged, or ambiguous glyph.
+    """
+    from gk.agent import cards, lesson_hud
+
+    if (
+        frame is None
+        or not hasattr(frame, "shape")
+        or len(frame.shape) < 3
+        or not cards.DIGITS
+    ):
+        return None
+    height, width = frame.shape[:2]
+    bx, by, bw, bh = box
+    x0, y0 = max(0, round(bx * width)), max(0, round(by * height))
+    x1, y1 = min(width, round((bx + bw) * width)), min(height, round((by + bh) * height))
+    pw, ph = x1 - x0, y1 - y0
+    if pw < 24 or ph < 20:
+        return None
+    py0 = y0 + round(ph * 0.55)
+    crop = frame[py0:y1, x0:x1]
+    if crop.size == 0:
+        return None
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    peak_v = float(np.percentile(hsv[:, :, 2], 95))
+    if peak_v < 110.0:
+        return None
+    white = ((hsv[:, :, 1] < 40) & (hsv[:, :, 2] > max(105.0, 0.85 * peak_v))).astype(np.uint8)
+    n, labels, wstats, _ = cv2.connectedComponentsWithStats(white, connectivity=8)
+    if n <= 1:
+        return None
+    best_idx = max(range(1, n), key=lambda i: int(wstats[i][4]))
+    wx, wy, ww, wh, warea = (int(val) for val in wstats[best_idx])
+    if ww < 0.45 * pw or not (0.18 * ph <= wh <= 0.45 * ph) or warea < 0.55 * ww * wh:
+        return None
+    pill_comp = (labels[wy:wy + wh, wx:wx + ww] == best_idx).astype(np.uint8)
+    contours, _ = cv2.findContours(pill_comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    pill_interior = np.zeros_like(pill_comp)
+    cv2.drawContours(pill_interior, contours, -1, 1, cv2.FILLED)
+    pill_hsv = hsv[wy:wy + wh, wx:wx + ww]
+    yellow = (
+        (pill_hsv[:, :, 0] >= 16)
+        & (pill_hsv[:, :, 0] <= 42)
+        & (pill_hsv[:, :, 1] > 90)
+        & (pill_hsv[:, :, 2] > 0.55 * peak_v)
+    )
+    yellow[:, int(ww * 0.50):] = False
+    yx = np.where(yellow.any(axis=0))[0]
+    if len(yx) == 0 or int(yellow.sum()) < max(8, round(0.15 * wh * wh)):
+        return None
+    p_right = int(yx[-1]) + max(2, round(0.08 * wh))
+    if not (0.08 * ww <= p_right <= 0.48 * ww):
+        return None
+    sub_hsv = pill_hsv[:, p_right:]
+    sub_mask = pill_interior[:, p_right:]
+    if sub_hsv.size == 0:
+        return None
+    ink = (
+        (sub_mask > 0)
+        & ((sub_hsv[:, :, 2] < 0.72 * peak_v) | (sub_hsv[:, :, 1] > 80))
+    ).astype(np.uint8)
+    dn, _, dstats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    sh, sw = ink.shape
+    min_speck_area = max(4, round(0.03 * wh * wh))
+    comps: list[tuple[int, int, int, int]] = []
+    for cx, cy, cw, ch, area in (tuple(int(val) for val in s) for s in dstats[1:]):
+        if area < min_speck_area or ch < 0.25 * wh:
+            continue
+        if cx <= 0 or cy <= 0 or cx + cw >= sw or cy + ch >= sh:
+            return None
+        if (
+            not (0.12 * wh <= cw <= 0.85 * wh)
+            or not (0.40 * wh <= ch <= 0.90 * wh)
+            or area < max(6, round(0.05 * wh * wh))
+        ):
+            return None
+        comps.append((cx, cy, cw, ch))
+    if not (1 <= len(comps) <= 4):
+        return None
+    comps.sort(key=lambda t: t[0])
+    heights = [c[3] for c in comps]
+    centres = [c[1] + c[3] / 2.0 for c in comps]
+    if max(heights) - min(heights) > max(2, 0.25 * wh):
+        return None
+    if max(centres) - min(centres) > max(2, 0.20 * wh):
+        return None
+    digits: list[str] = []
+    for cx, cy, cw, ch in comps:
+        glyph = cv2.resize(ink[cy:cy + ch, cx:cx + cw] * 255, cards.GLYPH, interpolation=cv2.INTER_AREA)
+        matched_digit = lesson_hud._match_digit(glyph)
+        if matched_digit is None:
+            return None
+        digits.append(matched_digit)
+    return int("".join(digits))
+
+
+def _match_menu_button_dropped_price(
+    menu: list[El],
+    all_buttons: list[El],
+    frame: np.ndarray | None,
+    step: dict,
+    all_labels: list[str],
+) -> El | None:
+    """Match a non-overlapping 特別指導 menu button whose OCR dropped the price digits.
+
+    Never overrides any OCR-read digit in the button or inside its box: requires zero digits
+    in `btn.text`, corroborates the label (joining any contained non-digit fragments such as a
+    split `+`/`-`), and verifies the exact price either from contained price text or via
+    `menu_button_price_from_frame`.
+    """
+    cost_str = str(step["cost"])
+    matched: list[El] = []
+    for btn in menu:
+        if btn.kind != "button" or btn.state not in ("primary", "dim"):
+            continue
+        others = [b for b in all_buttons if b is not btn]
+        if any(_boxes_overlap(btn.box, other.box) for other in others):
+            continue
+        if re.search(r"\d", norm(btn.text)):
+            continue
+        btn_label = norm(ocr_norm.strip_icon_glyphs(btn.text))
+        if not btn_label:
+            continue
+        inside = [
+            e for e in menu
+            if e.kind == "text"
+            and _text_contained_in_button(e, btn)
+            and not any(
+                ob.box[0] <= e.centre[0] <= ob.box[0] + ob.box[2]
+                and ob.box[1] <= e.centre[1] <= ob.box[1] + ob.box[3]
+                for ob in others
+            )
+        ]
+        digit_els = [e for e in inside if re.search(r"\d", norm(e.text))]
+        extra_els = [
+            e for e in inside
+            if not re.search(r"\d", norm(e.text))
+            and norm(ocr_norm.strip_icon_glyphs(e.text))
+        ]
+        if extra_els:
+            ordered = _order_option_parts(extra_els)
+            label_text = btn_label + "".join(norm(ocr_norm.strip_icon_glyphs(e.text)) for e in ordered)
+        else:
+            label_text = btn_label
+        if not _option_label_matches(label_text, step["option_label"], all_labels):
+            continue
+        if digit_els:
+            prices = [
+                m[1]
+                for e in digit_els
+                if (m := re.fullmatch(r"(?:P(?:ポイント)?)?(\d+)", norm(e.text)))
+            ]
+            if len(prices) != len(digit_els) or prices != [cost_str]:
+                continue
+            matched.append(btn)
+            continue
+        pill_price = menu_button_price_from_frame(frame, btn.box)
+        if pill_price == step["cost"]:
             matched.append(btn)
     return matched[0] if len(matched) == 1 else None
 
