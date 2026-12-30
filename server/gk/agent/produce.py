@@ -9418,14 +9418,15 @@ def _has_top_hud_reread_context(v: View) -> bool:
     )
 
 
-async def _reread_week_stamina(r: Run, v: View) -> View:
-    """Re-read top-bar stamina with 2x/3x padded crops when map or picker OCR drops or misreads `/`."""
-    reader = getattr(getattr(r, "service", None), "reader", None)
-    if not hasattr(r, "frame") or not reader or not _has_top_hud_reread_context(v):
-        return v
+def _week_stamina_crop_plan(
+    v: View,
+) -> tuple[tuple[float, float, float, float], El | None] | None:
+    """Compute top-bar stamina crop box and optional element to replace when OCR drops or misreads stamina."""
+    if not _has_top_hud_reread_context(v):
+        return None
     ws = parse_week_status(v)
     if ws.stamina is not None and ws.max_stamina is not None:
-        return v
+        return None
     p_el = None
     if ws.p_points is not None:
         p_cands = [
@@ -9446,26 +9447,92 @@ async def _reread_week_stamina(r: Run, v: View) -> View:
         and re.fullmatch(r"[^\d\s/]{0,2}(?:\d{4,7}|\d{1,3}[/|｜lI!]\d{1,3}|[/|｜]\d{1,3})", norm(e.text))
         and (p_el is None or e.centre[1] < p_el.centre[1])
     ]
-    if len(candidates) != 1:
-        return v
-    el = candidates[0]
-    bx, by, bw, bh = el.box
-    if re.fullmatch(r"[/|｜]\d{1,3}", norm(el.text)):
-        left_limit = max(
-            (
-                e.box[0] + e.box[2] + 0.005
-                for e in v.elements
-                if e.kind in ("text", "button")
-                and e.box[0] + e.box[2] < bx
-                and e.box[1] < by + bh
-                and e.box[1] + e.box[3] > by
-            ),
-            default=0.0,
-        )
-        crop_x0 = max(left_limit, bx - 1.2 * bw)
-        crop_box = (crop_x0, by, (bx + bw) - crop_x0, bh)
+    if len(candidates) == 1:
+        el = candidates[0]
+        bx, by, bw, bh = el.box
+        if re.fullmatch(r"[/|｜]\d{1,3}", norm(el.text)):
+            left_limit = max(
+                (
+                    e.box[0] + e.box[2] + 0.005
+                    for e in v.elements
+                    if e.kind in ("text", "button")
+                    and e.box[0] + e.box[2] < bx
+                    and e.box[1] < by + bh
+                    and e.box[1] + e.box[3] > by
+                ),
+                default=0.0,
+            )
+            crop_x0 = max(left_limit, bx - 1.2 * bw)
+            return (crop_x0, by, (bx + bw) - crop_x0, bh), el
+        return el.box, el
+    if candidates or p_el is None:
+        return None
+    px, py, pw, ph = p_el.box
+    if py <= 0.0 or pw <= 0.0 or ph <= 0.0:
+        return None
+    crop_h = min(0.055, max(0.038, 1.45 * ph))
+    crop_y0 = max(0.0, py - crop_h)
+    left_limit = max(
+        (
+            e.box[0] + e.box[2] + 0.005
+            for e in v.elements
+            if e.kind in ("text", "button")
+            and e.box[0] + e.box[2] < px
+            and e.box[1] < py + ph
+            and e.box[1] + e.box[3] > crop_y0
+        ),
+        default=0.0,
+    )
+    right_limit = min(
+        (
+            e.box[0] - 0.005
+            for e in v.elements
+            if e.kind in ("text", "button")
+            and e.box[0] > px + pw
+            and e.box[1] < py + ph
+            and e.box[1] + e.box[3] > crop_y0
+        ),
+        default=1.0,
+    )
+    crop_x1 = min(right_limit, px + pw + max(0.015, 0.15 * pw))
+    crop_w = min(0.24, max(pw * 1.5, ph * 7.0))
+    crop_x0 = max(left_limit, crop_x1 - crop_w)
+    if crop_x1 <= crop_x0 or py <= crop_y0:
+        return None
+    return (crop_x0, crop_y0, crop_x1 - crop_x0, py - crop_y0), None
+
+
+def _apply_reread_stamina(
+    v: View,
+    joined: str | None,
+    crop_box: tuple[float, float, float, float],
+    replace_el: El | None,
+) -> View | None:
+    if not joined:
+        return None
+    if replace_el is not None:
+        elements = [
+            El(e.kind, crop_box, joined, e.state, e.badge, e.tile_class) if e is replace_el else e
+            for e in v.elements
+        ]
     else:
-        crop_box = el.box
+        elements = [*v.elements, El("text", crop_box, joined)]
+    updated = View(elements, v.ts)
+    updated_ws = parse_week_status(updated)
+    if updated_ws.stamina is not None and updated_ws.max_stamina is not None:
+        return updated
+    return None
+
+
+async def _reread_week_stamina(r: Run, v: View) -> View:
+    """Re-read top-bar stamina with 2x/3x padded crops when map or picker OCR drops or misreads `/`."""
+    reader = getattr(getattr(r, "service", None), "reader", None)
+    if not hasattr(r, "frame") or not reader:
+        return v
+    plan = _week_stamina_crop_plan(v)
+    if plan is None:
+        return v
+    crop_box, replace_el = plan
     from gk.agent.actions import Failed
     try:
         frame = await r.frame()
@@ -9473,14 +9540,8 @@ async def _reread_week_stamina(r: Run, v: View) -> View:
         return v
     for scale in (2, 3):
         joined = await _reread_crop_text(frame, crop_box, reader, scale=scale)
-        if not joined:
-            continue
-        updated = View(
-            [El(e.kind, crop_box, joined, e.state, e.badge, e.tile_class) if e is el else e for e in v.elements],
-            v.ts,
-        )
-        updated_ws = parse_week_status(updated)
-        if updated_ws.stamina is not None and updated_ws.max_stamina is not None:
+        updated = _apply_reread_stamina(v, joined, crop_box, replace_el)
+        if updated is not None:
             return updated
     return v
 

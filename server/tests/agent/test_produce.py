@@ -27906,3 +27906,175 @@ def test_wave72x_paused23_saved_frame_replay_live_and_resume(tmp_path):
         assert st.deck.count("ゆるふわおしゃべり+") == before_old - 1
         assert st.deck.count("ありがとうの言葉+") == before_new + 1
         assert st.pending_change is None
+
+
+def test_wave72y_week_stamina_crop_plan_p_anchor_and_negatives():
+    """Wave 72Y: when full-frame OCR completely drops top-HUD stamina on `week_schedule`,
+    `_week_stamina_crop_plan` derives a P-point-anchored, neighbor-bounded crop above `p_el`
+    and fails closed whenever the anchor is missing/ambiguous, a dialog is open, or reread OCR is invalid."""
+    base_els = [
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "最終まで 5週", "secondary"),
+        El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審査基準 950", "secondary"),
+        El("icon", (0.2352, 0.4562, 0.1463, 0.1094), "991"),
+        El("icon", (0.4296, 0.4583, 0.1500, 0.1062), "958"),
+        El("icon", (0.6074, 0.4583, 0.1685, 0.1052), "854"),
+        El("text", (0.1981, 0.8292, 0.1519, 0.0281), "おでかけ"),
+        El("text", (0.4556, 0.8271, 0.0889, 0.0312), "相談"),
+        El("text", (0.6500, 0.8281, 0.1500, 0.0292), "活動支給"),
+    ]
+    for p_el in (
+        El("button", (0.4796, 0.0729, 0.1315, 0.0333), "80", "dim"),
+        El("text", (0.5450, 0.0760, 0.0550, 0.0250), "80"),
+    ):
+        v = View([*base_els, p_el], 100.0)
+        plan = produce._week_stamina_crop_plan(v)
+        assert plan is not None
+        crop_box, replace_el = plan
+        assert replace_el is None
+        cx0, cy0, cw, ch = crop_box
+        # Strictly above P-points and bounded between left/right top-bar cards.
+        assert 0.2666 <= cx0 < cx0 + cw <= 0.7333
+        assert 0.0 <= cy0 < cy0 + ch <= p_el.box[1] + 1e-6
+        updated = produce._apply_reread_stamina(v, "27/27", crop_box, replace_el)
+        assert updated is not None
+        ws = produce.parse_week_status(updated)
+        assert (ws.stamina, ws.max_stamina, ws.p_points) == (27, 27, 80)
+        # Invalid/blank/slashless reread OCR must fail closed.
+        for bad in (None, "", "??", "27", "80"):
+            assert produce._apply_reread_stamina(v, bad, crop_box, replace_el) is None
+
+    # Fail-closed negative 1: missing P-points anchor -> None (no hardcoded coordinates).
+    assert produce._week_stamina_crop_plan(View(base_els, 100.0)) is None
+
+    # Fail-closed negative 2: ambiguous duplicate P-points elements -> None.
+    v_dup_p = View([
+        *base_els,
+        El("button", (0.4796, 0.0729, 0.1315, 0.0333), "80", "dim"),
+        El("text", (0.4900, 0.0760, 0.0600, 0.0250), "80"),
+    ], 100.0)
+    assert produce._week_stamina_crop_plan(v_dup_p) is None
+
+    # Fail-closed negative 3: ambiguous multiple partial stamina candidates -> None.
+    v_dup_stam = View([
+        *base_els,
+        El("button", (0.4796, 0.0729, 0.1315, 0.0333), "80", "dim"),
+        El("text", (0.4400, 0.0350, 0.0700, 0.0250), "/27"),
+        El("text", (0.5200, 0.0350, 0.0700, 0.0250), "/30"),
+    ], 100.0)
+    assert produce._week_stamina_crop_plan(v_dup_stam) is None
+
+    # Fail-closed negative 4: dialog present -> None.
+    v_dialog = View([
+        *base_els,
+        El("button", (0.4796, 0.0729, 0.1315, 0.0333), "80", "dim"),
+        El("dialog", (0.10, 0.25, 0.80, 0.50), "確認"),
+    ], 100.0)
+    assert produce._week_stamina_crop_plan(v_dialog) is None
+
+
+def test_wave72y_reread_week_stamina_async_recovers_and_holds_on_blank():
+    """Wave 72Y: async `_reread_week_stamina` recovers dropped stamina via P-anchor crop and
+    leaves the view unchanged (holding fail-closed) if crop OCR returns blank/noise."""
+    import asyncio
+    import numpy as np
+    from types import SimpleNamespace
+
+    v = View([
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "最終まで 5週", "secondary"),
+        El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審査基準 950", "secondary"),
+        El("button", (0.4796, 0.0729, 0.1315, 0.0333), "80", "dim"),
+        El("icon", (0.2352, 0.4562, 0.1463, 0.1094), "991"),
+        El("icon", (0.4296, 0.4583, 0.1500, 0.1062), "958"),
+        El("icon", (0.6074, 0.4583, 0.1685, 0.1052), "854"),
+        El("text", (0.1981, 0.8292, 0.1519, 0.0281), "おでかけ"),
+        El("text", (0.4556, 0.8271, 0.0889, 0.0312), "相談"),
+        El("text", (0.6500, 0.8281, 0.1500, 0.0292), "活動支給"),
+    ], 100.0)
+    dummy_frame = np.zeros((960, 540, 3), dtype=np.uint8)
+
+    class _FakeRun:
+        def __init__(self, reader):
+            self.service = SimpleNamespace(reader=reader)
+        async def frame(self):
+            return dummy_frame
+
+    ok_reader = lambda _img: {"elements": [{"kind": "text", "box": [0.1, 0.2, 0.8, 0.6], "text": "27/27"}]}
+    updated = asyncio.run(produce._reread_week_stamina(_FakeRun(ok_reader), v))
+    ws = produce.parse_week_status(updated)
+    assert (ws.stamina, ws.max_stamina) == (27, 27)
+
+    blank_reader = lambda _img: {"elements": []}
+    unchanged = asyncio.run(produce._reread_week_stamina(_FakeRun(blank_reader), v))
+    assert unchanged is v
+    ws_blank = produce.parse_week_status(unchanged)
+    assert ws_blank.stamina is None and ws_blank.max_stamina is None
+
+
+def test_wave72y_paused24_saved_frame_replay(tmp_path):
+    """Wave 72Y: isolated saved-frame replay of `/tmp/speedrun_paused24.{jpg,json}` with
+    `campaign_state.restore` confirms raw OCR holds fail-closed while P-anchored stamina
+    reread recovers `27/27`, plans a valid W13 activity, and passes `ProduceGuard`."""
+    scene_path = Path("/tmp/speedrun_paused24_scene.json")
+    frame_path = Path("/tmp/speedrun_paused24.jpg")
+    run_id = "20261230-175729-初-legend-篠澤広_光景_"
+    runs_dir = Path("/media/gakumas/data/produce/runs")
+    json_path = runs_dir / f"{run_id}.json"
+    jsonl_path = runs_dir / f"{run_id}.jsonl"
+    if not (scene_path.exists() and frame_path.exists() and json_path.exists() and jsonl_path.exists()):
+        return
+
+    import asyncio
+    import shutil
+    from types import SimpleNamespace
+    import cv2
+    from gk.agent import campaign_state
+
+    isolated_runs = tmp_path / "produce" / "runs"
+    isolated_runs.mkdir(parents=True)
+    cur_id: str | None = run_id
+    seen_ids: set[str] = set()
+    while cur_id and cur_id not in seen_ids:
+        seen_ids.add(cur_id)
+        cur_json = runs_dir / f"{cur_id}.json"
+        if not cur_json.exists():
+            return
+        shutil.copy2(cur_json, isolated_runs / cur_json.name)
+        cur_jsonl = runs_dir / f"{cur_id}.jsonl"
+        if cur_jsonl.exists():
+            shutil.copy2(cur_jsonl, isolated_runs / cur_jsonl.name)
+        rec = json.loads(cur_json.read_text(encoding="utf-8"))
+        cur_id = rec.get("campaign_parent")
+
+    raw = json.loads(scene_path.read_text(encoding="utf-8"))
+    view = produce._as_view(raw.get("payload", raw))
+    frame = cv2.imread(str(frame_path))
+    assert frame is not None
+
+    # Raw frame without stamina reread stays fail-closed.
+    st_raw = produce.ProduceState("w72y-raw", scenario="初", difficulty="legend", idol="篠澤広【光景】")
+    st_raw.dry_run = False
+    campaign_state.restore(tmp_path, st_raw, expected_id=run_id)
+    rep_raw = produce.scout_scene(view, st_raw, deals=2)
+    assert rep_raw["screen"] == "week_schedule"
+    assert rep_raw["planned_tap"] is None
+    assert rep_raw["recommendation"]["reason"] == "incomplete week_schedule HUD"
+
+    class _FakeRun:
+        service = SimpleNamespace(reader=produce._get_fallback_p_points_reader())
+        async def frame(self):
+            return frame
+
+    updated = asyncio.run(produce._reread_week_stamina(_FakeRun(), view))
+    ws = produce.parse_week_status(updated)
+    assert (ws.stamina, ws.max_stamina, ws.p_points, ws.week) == (27, 27, 80, 13)
+
+    st = produce.ProduceState("w72y-replay", scenario="初", difficulty="legend", idol="篠澤広【光景】")
+    st.dry_run = False
+    campaign_state.restore(tmp_path, st, expected_id=run_id)
+    rep = produce.scout_scene(updated, st, deals=2)
+    assert rep["screen"] == "week_schedule"
+    assert rep["recommendation"]["kind"] in ("allowance", "outing", "consult")
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] in ("活動支給", "おでかけ", "相談")
+    guard = produce.ProduceGuard()
+    assert guard.check_tap(updated, tap["label"], tap["point"])["decision"] == "allow"
