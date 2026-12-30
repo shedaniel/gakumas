@@ -28360,3 +28360,193 @@ def test_wave73a_paused26_saved_frame_replay(tmp_path):
     assert tap is not None and tap["label"] in ("Vo.レッスン", "Da.レッスン", "Viレッスン")
     guard = produce.ProduceGuard()
     assert guard.check_tap(updated, tap["label"], tap["point"])["decision"] == "allow"
+
+
+@pytest.mark.parametrize("prompt_text", ["タップして次へ", "TAPで次へ", "タップで次へ"])
+def test_wave73f_dim_tap_to_next_prompt_allowed_on_popup_reward(prompt_text):
+    """Wave 73F: passive `タップして次へ` / `TAPで次へ` prompts tinted `state='dim'` by dark
+    backgrounds are accepted on verified non-danger, non-dialog `popup_reward` screens."""
+    import asyncio
+    from types import SimpleNamespace
+
+    scene = {
+        "ts": 100.0,
+        "elements": [
+            {"kind": "button", "box": [0.337, 0.9062, 0.3333, 0.0938], "text": prompt_text,
+             "state": "dim", "badge": True, "fill": [142, 41, 42]},
+            {"kind": "text", "box": [0.2056, 0.549, 0.1167, 0.024], "text": "審查基準"},
+            {"kind": "text", "box": [0.5611, 0.5917, 0.1241, 0.0281], "text": "位以上"},
+            {"kind": "text", "box": [0.1556, 0.7229, 0.1148, 0.0302], "text": "294"},
+            {"kind": "text", "box": [0.4093, 0.7146, 0.1852, 0.0448], "text": "792%"},
+        ],
+    }
+    v = produce._as_view(scene)
+    st = produce.ProduceState("w73f-unit", week=9, stamina=31, max_stamina=31, p_points=150)
+    guard = produce.ProduceGuard()
+    rep = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v, st, 4, guard))
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == prompt_text
+    assert not produce._anchored_tap(v, tap)
+    assert produce._anchored_tap_to_next_prompt(v, tap)
+    assert guard.check_tap(scene, tap["label"], tap.get("reason", ""))["decision"] == "allow"
+
+
+def test_wave73f_dim_tap_to_next_prompt_fail_closed():
+    """Wave 73F: fail-closed negatives — disabled prompts, non-prompt dim buttons, active
+    dialogs, danger cues, blocked reward controls, duplicate prompts, and offset/drag taps
+    must all be rejected."""
+    import asyncio
+    from types import SimpleNamespace
+
+    # 1. Explicit `state="disabled"` must never be tapped.
+    disabled_scene = {
+        "ts": 100.0,
+        "elements": [
+            {"kind": "button", "box": [0.337, 0.9062, 0.3333, 0.0938], "text": "タップして次へ",
+             "state": "disabled"},
+            {"kind": "text", "box": [0.2056, 0.549, 0.1167, 0.024], "text": "審查基準"},
+        ],
+    }
+    v_dis = produce._as_view(disabled_scene)
+    st = produce.ProduceState("w73f-dis", week=9)
+    guard = produce.ProduceGuard()
+    rep_dis = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v_dis, st, 4, guard))
+    assert rep_dis["planned_tap"] is None
+    assert not produce._anchored_tap_to_next_prompt(
+        v_dis, {"label": "タップして次へ", "point": [0.50365, 0.9531]}
+    )
+
+    # 2. Non-prompt `state="dim"` buttons (e.g. `決定`, `次へ`, `購入`) are rejected.
+    non_prompt_v = produce._as_view({
+        "ts": 100.0,
+        "elements": [
+            {"kind": "button", "box": [0.337, 0.9062, 0.3333, 0.0938], "text": "決定", "state": "dim"},
+        ],
+    })
+    assert not produce._anchored_tap_to_next_prompt(
+        non_prompt_v, {"label": "決定", "point": [0.50365, 0.9531]}
+    )
+
+    # 3. Active modal dialog present alongside `state="dim"` `タップして次へ` is rejected.
+    dialog_v = produce._as_view({
+        "ts": 100.0,
+        "elements": [
+            {"kind": "dialog", "box": [0.1, 0.3, 0.8, 0.4], "text": "確認"},
+            {"kind": "button", "box": [0.337, 0.9062, 0.3333, 0.0938], "text": "タップして次へ",
+             "state": "dim"},
+        ],
+    })
+    assert not produce._anchored_tap_to_next_prompt(
+        dialog_v, {"label": "タップして次へ", "point": [0.50365, 0.9531]}
+    )
+
+    # 4. Danger cue on screen rejects tap in `_scout_live_scene`.
+    danger_scene = {
+        "ts": 100.0,
+        "elements": [
+            {"kind": "button", "box": [0.337, 0.9062, 0.3333, 0.0938], "text": "タップして次へ",
+             "state": "dim"},
+            {"kind": "text", "box": [0.2, 0.4, 0.6, 0.04], "text": "ジュエルを使用してAP回復"},
+        ],
+    }
+    v_danger = produce._as_view(danger_scene)
+    rep_danger = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v_danger, st, 4, guard))
+    assert rep_danger["planned_tap"] is None
+
+    # 5. Blocked reward control (`キャンセル`) alongside dim `タップして次へ` rejects tap.
+    blocked_scene = {
+        "ts": 100.0,
+        "elements": [
+            {"kind": "button", "box": [0.337, 0.9062, 0.3333, 0.0938], "text": "タップして次へ",
+             "state": "dim"},
+            {"kind": "button", "box": [0.1, 0.8, 0.25, 0.06], "text": "キャンセル", "state": "primary"},
+            {"kind": "text", "box": [0.2056, 0.549, 0.1167, 0.024], "text": "審查基準"},
+        ],
+    }
+    v_blocked = produce._as_view(blocked_scene)
+    assert produce._is_blocked_reward_view(v_blocked)
+    rep_blocked = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v_blocked, st, 4, guard))
+    assert rep_blocked["planned_tap"] is None
+
+    # 6. Duplicate/ambiguous prompt, offset point, drag_to, or retry_point are rejected.
+    dup_v = produce._as_view({
+        "ts": 100.0,
+        "elements": [
+            {"kind": "button", "box": [0.337, 0.9062, 0.3333, 0.0938], "text": "タップして次へ", "state": "dim"},
+            {"kind": "text", "box": [0.337, 0.9062, 0.3333, 0.0938], "text": "タップして次へ"},
+        ],
+    })
+    assert not produce._anchored_tap_to_next_prompt(
+        dup_v, {"label": "タップして次へ", "point": [0.50365, 0.9531]}
+    )
+    single_v = produce._as_view({
+        "ts": 100.0,
+        "elements": [
+            {"kind": "button", "box": [0.337, 0.9062, 0.3333, 0.0938], "text": "タップして次へ", "state": "dim"},
+        ],
+    })
+    assert not produce._anchored_tap_to_next_prompt(
+        single_v, {"label": "タップして次へ", "point": [0.55, 0.9531]}
+    )
+    assert not produce._anchored_tap_to_next_prompt(
+        single_v, {"label": "タップして次へ", "point": [0.50365, 0.9531], "drag_to": [0.5, 0.5]}
+    )
+    assert not produce._anchored_tap_to_next_prompt(
+        single_v, {"label": "タップして次へ", "point": [0.50365, 0.9531], "retry_point": [0.5, 0.9]}
+    )
+
+
+def test_wave73f_paused31_saved_frame_replay(tmp_path):
+    """Wave 73F: isolated saved-frame replay of `/tmp/speedrun_paused31_scene.json` with
+    `campaign_state.restore` confirms `_scout_live_scene` plans `タップして次へ` on the
+    W10 Midterm Exam pre-battle summary screen and passes `ProduceGuard`."""
+    scene_path = Path("/tmp/speedrun_paused31_scene.json")
+    run_id = "20261230-193754-初-legend-十王星南_赤裸々_"
+    runs_dir = Path("/media/gakumas/data/produce/runs")
+    json_path = runs_dir / f"{run_id}.json"
+    jsonl_path = runs_dir / f"{run_id}.jsonl"
+    if not (scene_path.exists() and json_path.exists() and jsonl_path.exists()):
+        return
+
+    import asyncio
+    import shutil
+    from types import SimpleNamespace
+    from gk.agent import campaign_state
+
+    isolated_runs = tmp_path / "produce" / "runs"
+    isolated_runs.mkdir(parents=True)
+    cur_id: str | None = run_id
+    seen_ids: set[str] = set()
+    while cur_id and cur_id not in seen_ids:
+        seen_ids.add(cur_id)
+        cur_json = runs_dir / f"{cur_id}.json"
+        if not cur_json.exists():
+            return
+        shutil.copy2(cur_json, isolated_runs / cur_json.name)
+        cur_jsonl = runs_dir / f"{cur_id}.jsonl"
+        if cur_jsonl.exists():
+            shutil.copy2(cur_jsonl, isolated_runs / cur_jsonl.name)
+        rec = json.loads(cur_json.read_text(encoding="utf-8"))
+        cur_id = rec.get("campaign_parent")
+
+    raw = json.loads(scene_path.read_text(encoding="utf-8"))
+    sc = raw.get("payload", raw)
+    v = produce._as_view(sc)
+
+    st = produce.ProduceState("w73f-replay", scenario="初", difficulty="legend", idol="十王星南【赤裸々】")
+    st.dry_run = False
+    campaign_state.restore(tmp_path, st, expected_id=run_id)
+
+    guard = produce.ProduceGuard()
+    rep = asyncio.run(produce._scout_live_scene(SimpleNamespace(), v, st, 16, guard))
+    assert rep["screen"] == "popup_reward"
+    assert rep["recommendation"]["action"] == "dismiss_popup"
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == "タップして次へ"
+    assert abs(tap["point"][0] - 0.50365) < 1e-4
+    assert abs(tap["point"][1] - 0.9531) < 1e-4
+    assert guard.check_tap(sc, tap["label"], tap.get("reason", ""))["decision"] == "allow"

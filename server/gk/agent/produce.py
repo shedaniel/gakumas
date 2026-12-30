@@ -8870,6 +8870,31 @@ def _anchored_home_resume_control(v: View, tap: Mapping[str, Any]) -> bool:
     return len(matches) == 1
 
 
+def _anchored_tap_to_next_prompt(v: View, tap: Mapping[str, Any]) -> bool:
+    """Verify a passive `タップして次へ`/`TAPで次へ` prompt against `v`, allowing tinted `dim` fill."""
+    if v.dialog:
+        return False
+    label = _clean(str(tap.get("label") or ""))
+    point = tap.get("point")
+    if (
+        not label
+        or not point
+        or tap.get("drag_to")
+        or "retry_point" in tap
+        or not _is_tap_to_next_text(label)
+    ):
+        return False
+    matches = [
+        e
+        for e in v.elements
+        if e.kind in ("button", "text")
+        and e.state != "disabled"
+        and _clean(e.text) == label
+        and all(abs(a - b) < 0.001 for a, b in zip(point, e.centre, strict=True))
+    ]
+    return len(matches) == 1
+
+
 def _dialogue_line(v: View) -> El | None:
     """Pick the longest safe dialogue body line when no skip/fast-forward control is anchored."""
     if v.dialog or any(e.kind == "tile" for e in v.elements):
@@ -11779,6 +11804,13 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                 and rec.get("action") == "enter_produce"
                 and not (report.get("screen_info") or {}).get("danger", {}).get("dangerous")
                 and _anchored_home_resume_control(v, tap)
+            ) or (
+                report["screen"] == "popup_reward"
+                and rec.get("action") == "dismiss_popup"
+                and not v.dialog
+                and not (report.get("screen_info") or {}).get("danger", {}).get("dangerous")
+                and not _is_blocked_reward_view(v)
+                and _anchored_tap_to_next_prompt(v, tap)
             ):
                 report["planned_tap"] = tap
             else:
