@@ -144,12 +144,15 @@ Because Produce spends real AP and sits one misclick away from irreversible acco
 | Paid currency / jewel (ジュエル / 石) spends | Verified in-produce **相談** / **特別指導** actions using **Pポイント** (including `交換確認`, `相談終了確認`, and in-produce `強化`/`削除` card pickers) |
 | AP回復 / APドリンク / stamina-refill dialogs | Normal produce navigation, card/drink picks, lessons, exams, and `プロデュース再開` |
 | Real-money / shop purchases & パス購入 | Bare Home screen passive chrome (while taps touching `ショップ`/`ガシャ`/`ガチャ`/`パス`/`ジュエル`/`購入` remain hard-blocked) |
+| Following a producer from a rental prompt | Cancel the prompt when the controller verifies the dialog and its cancel button |
 | ガシャ pulls | — |
 | メモリー削除 / 変換 & サポート変換 | — |
 | おまかせ編成 overwrites & 獲得量上昇アイテム ticks | — |
 | Blind confirms (`はい` / `OK` / `決定`) on unexpected or caution popups | — |
 
 If `check_tap` or `classify_danger` triggers, it raises `GuardBlocked` with the matched text, danger category, and reason, records a structured entry in the run's **Guard Audit** log, and cleanly aborts the procedure before any tap is sent to the game.
+
+The [offline replay suite](../docs/waves/wave-75a.md) checks saved screens with repeatable OCR mistakes. It verifies that a normal choice stays recognizable and that a risky action stays blocked. The separate friend-following command still requires an explicit producer ID.
 
 ### Checking offers and training choices
 

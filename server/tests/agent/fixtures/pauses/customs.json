@@ -1,0 +1,91 @@
+{
+  "アイドル宣言+": {
+    "id": "p_card-00-men-2_012",
+    "upgrade": 1,
+    "max": 1,
+    "lines": [
+      "スキルカード使用数追加+1",
+      "スキルカードを2枚引く",
+      "消費体力減少1ターン"
+    ],
+    "flags": [
+      "once",
+      "unique"
+    ],
+    "stamina": 0,
+    "force_stamina": 0,
+    "cost": null,
+    "options": [
+      {
+        "id": "p_card_custom-070-g_effect-stamina_consumption_down_turn_add-2",
+        "label": "消費体力減少+",
+        "points": [
+          70
+        ],
+        "grow": [
+          [
+            [
+              "StaminaConsumptionDownTurnAdd",
+              2
+            ]
+          ]
+        ]
+      },
+      {
+        "id": "p_card_custom-070-g_effect-effect_add-e_effect-exam_block-0004",
+        "label": "元気追加",
+        "points": [
+          70
+        ],
+        "grow": [
+          [
+            [
+              "EffectAdd",
+              0
+            ]
+          ]
+        ]
+      }
+    ],
+    "variants": [
+      {
+        "picks": [
+          0,
+          1
+        ],
+        "lines": [
+          "スキルカード使用数追加+1",
+          "スキルカードを2枚引く",
+          "消費体力減少1ターン",
+          "元気+4"
+        ],
+        "flags": [
+          "once",
+          "unique"
+        ],
+        "stamina": 0,
+        "force_stamina": 0,
+        "cost": null
+      },
+      {
+        "picks": [
+          1,
+          0
+        ],
+        "lines": [
+          "スキルカード使用数追加+1",
+          "スキルカードを2枚引く",
+          "消費体力減少3ターン"
+        ],
+        "flags": [
+          "once",
+          "unique"
+        ],
+        "stamina": 0,
+        "force_stamina": 0,
+        "cost": null
+      }
+    ],
+    "gaps": []
+  }
+}

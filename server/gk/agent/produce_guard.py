@@ -909,13 +909,24 @@ def check_tap(
         bool(allow_cancel),
         bool(allow_unknown_dialog),
     )
+    # Rental follow is an account change. Only the separate, ID-verified
+    # follow-friends flow may follow someone. Preserve any stronger Rust veto.
+    if raw["allowed"] and _is_follow_tap(label_raw):
+        raw.update(allowed=False, decision="block", category="rental_follow",
+                   matched_text=label_raw, block_reason="Produce cannot follow another producer")
     return _audit_decision(raw, label_raw, reason_str, ts, audit_log)
 
 
+def _is_follow_tap(label: str) -> bool:
+    from gk.agent.friends import _norm_follow_label
+
+    return "フォロー" in _norm_follow_label(label)
+
+
 def is_forbidden_tap_label(label: str) -> bool:
-    """Return True when `label` alone violates Rust `guard::check_tap`'s forbidden-label veto."""
+    """Return True when the label alone violates a Produce tap guard."""
     raw = _rust.load().guard_check_tap([], str(label or ""), "label_check", False, False)
-    return not bool(raw["allowed"])
+    return not bool(raw["allowed"]) or _is_follow_tap(label)
 
 
 def _audit_decision(raw, label_raw, reason_str, ts, audit_log):

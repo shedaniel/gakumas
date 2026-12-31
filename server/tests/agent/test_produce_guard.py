@@ -5,6 +5,7 @@ import pytest
 
 from gk.agent.produce_guard import GuardBlocked, ProduceGuard, check_tap, classify_danger
 from gk.agent.scene import El, View
+from tests.agent.pause_replay import pause
 
 
 def _view(*items: tuple[str, str]) -> View:
@@ -1578,35 +1579,7 @@ def test_wave72u_mid_consult_exchange_confirm_resume_and_fail_closed():
 def _wave73r_step104_stat_toast_view(ts: float = 1798675159.45) -> View:
     """Exact OCR scene from Speedrun Idol #7 step 104 (events.jsonl seq 3883, scene-178.jpg):
     W12 Vi.レッスン post-reward support-ability stat toast where PP-OCR misread `+2` as `￥2`."""
-    return View(
-        [
-            El(kind="button", box=(0.0444, 0.0187, 0.2241, 0.0927), text="Vi.レッスン"),
-            El(kind="button", box=(0.3889, 0.0729, 0.2222, 0.0333), text="85"),
-            El(
-                kind="button",
-                box=(0.037, 0.3417, 0.6574, 0.0938),
-                text="アクティブスキルカード獲 得時、ビジュア形上昇￥2",
-            ),
-            El(
-                kind="text",
-                box=(0.2722, 0.449, 0.6148, 0.0208),
-                text="元気効果のスキルカード獲得時、ピジュアルが200以上",
-            ),
-            El(kind="text", box=(0.2278, 0.4688, 0.0926, 0.0219), text="の場合、"),
-            El(kind="text", box=(0.2556, 0.4917, 0.463, 0.0177), text="+ランダムなPドリンク（SR以上）を獲得"),
-            El(kind="text", box=(0.2537, 0.5125, 0.2741, 0.0177), text="(プロデュース中4回)"),
-            El(kind="button", box=(0.7796, 0.8146, 0.137, 0.025), text="あと1回"),
-            El(kind="button", box=(0.3222, 0.825, 0.3556, 0.0615), text="受け取る", state="primary"),
-            El(kind="button", box=(0.7741, 0.8385, 0.15, 0.0365), text="再抽選"),
-            El(kind="text", box=(0.4426, 0.0365, 0.163, 0.0354), text="31/31"),
-            El(kind="text", box=(0.7833, 0.0271, 0.1204, 0.0219), text="審查基準"),
-            El(kind="text", box=(0.7481, 0.0667, 0.063, 0.0198), text="950"),
-            El(kind="tile", box=(0.2185, 0.6406, 0.1778, 0.1), text="ゆるふわおしゃべり"),
-            El(kind="tile", box=(0.4111, 0.6406, 0.1778, 0.1), text="前途洋々"),
-            El(kind="tile", box=(0.6056, 0.6406, 0.1778, 0.1), text="おまもりミラクル"),
-        ],
-        ts=ts,
-    )
+    return pause("73r", ts=ts)
 
 
 def test_wave73r_stat_toast_yen_ocr_replay_and_unit_normalization():
@@ -2179,38 +2152,7 @@ def test_wave74e_tmp_path_isolated_training_confirm_replay_and_fail_closed(tmp_p
     st.tokubetsu_pending_cost = 70
     st.tokubetsu_selected_slot = (6, 6)
 
-    # Exact elements from `/tmp/speedrun_paused60_scene.json` (self-contained, zero `/tmp` dependency).
-    modal_view = View(
-        [
-            El("button", (0.0556, 0.025, 0.3963, 0.099), "-70 P", "secondary"),
-            El("button", (0.037, 0.1417, 0.7667, 0.049), "カスタマイズ実行確認", "secondary"),
-            El("text", (0.3796, 0.2781, 0.2407, 0.0281), "消費体力減少+"),
-            El("text", (0.413, 0.3208, 0.0259, 0.0156), "P"),
-            El("text", (0.4889, 0.3167, 0.0593, 0.025), "70"),
-            El("button", (0.0741, 0.6604, 0.4852, 0.075), "320", "secondary"),
-            El("button", (0.5593, 0.6604, 0.3667, 0.075), "250", "secondary"),
-            El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
-            El("button", (0.5222, 0.8771, 0.35, 0.0583), "実行する", "primary"),
-            El("text", (0.4611, 0.0563, 0.1333, 0.0219), "14/30"),
-            El("text", (0.5056, 0.0844, 0.1019, 0.0302), "320"),
-            El("text", (0.0852, 0.2188, 0.8222, 0.0208), "Pポイントを消費して以下のカスタマイズを実行します"),
-            El("text", (0.0759, 0.3573, 0.1204, 0.0302), "実行後"),
-            El("text", (0.2926, 0.4, 0.2667, 0.0302), "アイドル宣言+"),
-            El("text", (0.3648, 0.4281, 0.4815, 0.0271), "スキルカード使用数追加+1"),
-            El("text", (0.3222, 0.4573, 0.3981, 0.024), "スキルカードを2枚引く"),
-            El("text", (0.2204, 0.4885, 0.037, 0.0167), "0"),
-            El("text", (0.363, 0.4792, 0.0685, 0.0354), "C"),
-            El("text", (0.4167, 0.4844, 0.3352, 0.0271), "消費体力减少3夕ー"),
-            El("text", (0.2963, 0.5156, 0.3648, 0.0208), "重複不可レッスン中1回"),
-            El("text", (0.3593, 0.7729, 0.3111, 0.0208), "次回以降表示しない"),
-            El("text", (0.1889, 0.8104, 0.6241, 0.0229), "「メニュー>設定」からいつでも変更できます。"),
-            El("badge", (0.237, 0.45, 0.0204, 0.0115), ""),
-            El("tile", (0.0778, 0.4031, 0.2, 0.1125), "アイドル宣言+", tile_class="card"),
-            El("tile", (0.0519, 0.9062, 0.0889, 0.0552), "ブーストエキス", tile_class="drink"),
-        ],
-        ts=1798692269.326801,
-        size=(540, 960),
-    )
+    modal_view = pause(60, ts=1798692269.326801)
 
     monkeypatch.setattr(training, "tile_evidence", lambda _frame, _tile: (True, False))
     dummy_frame = np.zeros((960, 540, 3), dtype=np.uint8)
