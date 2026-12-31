@@ -50,7 +50,7 @@ _ACTIONS = {
         "ack_custom_receipt": "advance_reward", "exit": "exit_visit", "confirm_exit": "exit_visit",
     },
     "event_choice": {
-        "preview_choice": "select_offer", "confirm_choice": "confirm_offer", "skip": "advance_dialogue",
+        "preview_choice": "select_offer", "skip": "advance_dialogue",
         "fast_forward": "advance_dialogue", "advance": "advance_dialogue",
     },
     "week_schedule": {
@@ -69,8 +69,8 @@ _ACTIONS = {
 }
 
 
-def capability_for(report: Mapping, state: ProduceState) -> dict | None:
-    """Translate controller output only. A wait, unknown action or untagged modal has no authority."""
+def action_for(report: Mapping) -> str | None:
+    """Use the same structured action for capability lookup and offline audit groups."""
     screen = report.get("screen")
     rec = report.get("recommendation")
     if not isinstance(rec, Mapping):
@@ -81,10 +81,23 @@ def capability_for(report: Mapping, state: ProduceState) -> dict | None:
         action = (rec.get("best") or {}).get("kind", rec.get("action", rec.get("kind")))
     else:
         action = rec.get("action", "pick" if rec.get("pick") else "")
-    if not isinstance(action, str):
+    return action if isinstance(action, str) else None
+
+
+def capability_for(report: Mapping, state: ProduceState) -> dict | None:
+    """Translate controller output only. A wait, unknown action or untagged modal has no authority."""
+    action = action_for(report)
+    if action is None:
         return None
+    screen = report.get("screen")
+    rec = report["recommendation"]
     if screen == "setup_modal" and action == "dismiss_setup_modal":
         return rec.get("capability")
+    if screen == "event_choice" and action == "confirm_choice":
+        index = rec.get("choice_index")
+        if type(index) is int and index >= 0:
+            return {"kind": "confirm_choice", "choice_index": index}
+        return None
     if screen == "card_pick" and action == "reroll_offer":
         count = (report.get("parsed") or {}).get("rerolls_left", rec.get("prior_count"))
         return {"kind": "free_reroll", "prior_count": count}

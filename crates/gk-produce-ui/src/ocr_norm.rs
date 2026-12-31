@@ -530,6 +530,33 @@ pub(crate) fn norm_ocr(text: &str) -> String {
     normalize_text(text, &TextNormOptions::OCR_STRIP_SPACES)
 }
 
+/// Whole control labels only. Never strip arbitrary prefixes from prose or prices.
+pub(crate) fn dialogue_control(label: &str) -> &str {
+    if label.eq_ignore_ascii_case("DSKIP") || label.eq_ignore_ascii_case("SKIP") {
+        "SKIP"
+    } else if matches!(label, "以早送り" | "Ⅷ早送り" | "ゆ早送り" | "D早送り") {
+        "早送り"
+    } else {
+        label
+    }
+}
+
+/// Recover only the lesson glyphs after an intact stat and before an intact スン.
+/// A selected tile must independently corroborate any noisy read.
+pub(crate) fn lesson_stat(label: &str) -> Option<&str> {
+    let stat = label.get(..2)?;
+    if !matches!(stat, "Vo" | "Da" | "Vi") {
+        return None;
+    }
+    let suffix = label[2..].strip_prefix('.').unwrap_or(&label[2..]);
+    let glyphs = suffix.strip_suffix("スン")?;
+    let mut chars = glyphs.chars();
+    if !matches!(chars.next()?, 'レ' | 'l' | 'L' | '!' | 'y') {
+        return None;
+    }
+    matches!(chars.as_str(), "" | "ッ" | "ツ" | "y" | "·ツ" | "·y").then_some(stat)
+}
+
 /// Strip isolated runs of `'P'` (`(?<![A-Za-z])P+(?![A-Za-z])`).
 fn strip_isolated_p(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();

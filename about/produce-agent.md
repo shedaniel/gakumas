@@ -158,11 +158,13 @@ Why the Challenge P-items were never equipped before: the agent looked for them 
 
 ## Hard safety guardrails (`gk-produce` / `produce_guard.py`)
 
-Because Produce spends real AP and sits one misclick away from irreversible account actions, **every** screen and tap passes through the shared Rust guardrail engine in **`crates/gk-produce/src/guard.rs`** (exposed via `gk_py` behind the thin `server/gk/agent/produce_guard.py` facade so desktop automation and future Android companion advisors share one rule set):
+Because Produce spends real AP and sits one misclick away from irreversible account actions, **every** screen and tap passes through the shared Rust guardrail engine in **`crates/gk-produce-ui/src/guard.rs`** (exposed via `gk_py` behind the thin `server/gk/agent/produce_guard.py` facade so desktop automation and future Android companion advisors share one rule set):
 
 Produce also checks whether the planned action fits the current phase and whether the detected control matches the tap. For example, a card effect that mentions acquiring a drink cannot act as a confirmation button. Returning Home cancels the previous phase's permissions.
 
 This second check runs in **shadow mode** by default. Account danger still stops input. Other mismatches appear under `account_guard` in the tap audit so they can be reviewed before enforcement. The original guard remains mandatory. [Setup and offline checks](../docs/setup.md#7-check-it-works) cover both modes.
+
+The [offline replay](../docs/waves/wave-75i.md) checks archived plans against the exact screen the controller saw. It lists an example for each kind of denial and counts missing evidence separately. This lets us investigate cases such as a selected answer or a passive reward message without interacting with the account.
 
 | Always blocked (`GuardBlocked` → immediate abort) | Explicitly permitted |
 |---|---|

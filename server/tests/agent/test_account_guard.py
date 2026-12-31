@@ -33,7 +33,6 @@ AGENT = Path(produce.__file__).parent
     ("consult", "ack_custom_receipt", "advance_reward"),
     ("consult", "exit confirm_exit", "exit_visit"),
     ("event_choice", "preview_choice", "select_offer"),
-    ("event_choice", "confirm_choice", "confirm_offer"),
     ("event_choice", "skip fast_forward advance", "advance_dialogue"),
     ("week_schedule", "confirm_selected", "confirm_schedule"),
     ("week_schedule", "lesson class allowance consult special_guidance exam outing rest oikomi", "select_schedule"),
@@ -80,6 +79,8 @@ def test_structured_recommendations_and_no_authority_from_prose():
     def cap(screen, **rec):
         return ag.capability_for({"screen": screen, "recommendation": rec, "parsed": {"rerolls_left": 3}}, state)
 
+    assert cap("event_choice", action="confirm_choice") is None
+    assert cap("event_choice", action="confirm_choice", choice_index=0) == {"kind": "confirm_choice", "choice_index": 0}
     assert cap("change_pick", action="") == {"kind": "select_offer"}
     assert cap("upgrade_pick", upgrade="chosen") == {"kind": "select_offer"}
     assert cap("delete_pick", delete="chosen") == {"kind": "select_offer"}

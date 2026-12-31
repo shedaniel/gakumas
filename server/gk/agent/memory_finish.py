@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 import cv2
 
-from gk.agent import contest, day_reset, farm, produce_guard, road
+from gk.agent import account_guard, contest, day_reset, farm, produce_guard, road
 from gk.agent.scene import El, View, fix_ocr, like, norm
 
 if TYPE_CHECKING:
@@ -1236,22 +1236,16 @@ async def _guarded_tap(
             tap_reason=reason,
             report=report,
         )
-    if guard is not None:
-        guard.check_tap(
-            v,
-            el.text,
-            reason,
-            allow_cancel=allow_cancel,
-            allow_unknown_dialog=allow_unknown_dialog,
-        )
-    else:
-        produce_guard.check_tap(
-            v,
-            el.text,
-            reason,
-            allow_cancel=allow_cancel,
-            allow_unknown_dialog=allow_unknown_dialog,
-        )
+    guard = guard or produce_guard.ProduceGuard()
+    audit = guard.check_tap(
+        v,
+        el.text,
+        reason,
+        allow_cancel=allow_cancel,
+        allow_unknown_dialog=allow_unknown_dialog,
+    )
+    capability = {"kind": "cancel" if allow_cancel else "finish_memory"}
+    account_guard.check(v, el, point or el.centre, None, capability, "post_produce", guard.audit_log, audit)
     if hold is not None:
         try:
             await r.tap(el, reason, point=point, hold=hold)

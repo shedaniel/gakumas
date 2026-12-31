@@ -1,6 +1,8 @@
 //! Independent, reason-free second gate for Produce input. The legacy guard
 //! still owns transaction-specific proofs (training receipts, retry, rerolls).
 use crate::guard::{self, norm_guard_text, DangerReport, SceneItem};
+use crate::ocr_norm::{dialogue_control, lesson_stat};
+use crate::screen::{self, ScreenKind};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -8,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub enum Capability {
     SelectOffer,
     ConfirmOffer,
+    ConfirmChoice { choice_index: usize },
     SkipOffer,
     SpendPPoints,
     ExitVisit,
@@ -82,6 +85,7 @@ impl Lease {
             AdvanceReward | AdvanceDialogue => matches!(self, Self::InProduce | Self::PostProduce),
             SelectOffer
             | ConfirmOffer
+            | ConfirmChoice { .. }
             | SkipOffer
             | SpendPPoints
             | ExitVisit
@@ -115,14 +119,19 @@ fn bound_item<'a>(
     items: &'a [SceneItem],
     target: &TapTarget,
     label: &str,
+    cap: &Capability,
 ) -> Option<&'a SceneItem> {
     // A passive OCR fragment cannot overrule a differently labelled button beneath it.
+    let dialogue = *cap == Capability::AdvanceDialogue && !items.iter().any(|e| e.kind == "dialog");
     let mut bound = None;
     for e in items
         .iter()
         .filter(|e| active(e) && contains(e, target.point))
     {
-        if norm_guard_text(&e.text) != label {
+        let observed = norm_guard_text(&e.text);
+        if observed != label
+            && !(dialogue && dialogue_control(&observed) == dialogue_control(label))
+        {
             if e.kind == "button" {
                 return None;
             }
@@ -146,7 +155,6 @@ fn selected_tile(items: &[SceneItem], label: &str, point: [f32; 2]) -> bool {
     let Some(e) = badges.next() else { return false };
     if badges.next().is_some()
         || !active(e)
-        || norm_guard_text(&e.text) != label
         || items
             .iter()
             .any(|it| it.kind == "dialog" || (it.kind == "button" && contains(it, point)))
@@ -156,11 +164,64 @@ fn selected_tile(items: &[SceneItem], label: &str, point: [f32; 2]) -> bool {
     let Some([x, y, w, h]) = e.box_xywh.filter(|b| guard::valid_box_xywh(*b)) else {
         return false;
     };
-    on_screen([x + w, y + h])
-        && on_screen([x, y])
-        && (x..=x + w).contains(&point[0])
-        && point[1] < y
-        && y - point[1] <= w.max(3.0 * h)
+    if !on_screen([x + w, y + h])
+        || !on_screen([x, y])
+        || !(x..=x + w).contains(&point[0])
+        || point[1] >= y
+        || y - point[1] > w.max(3.0 * h)
+    {
+        return false;
+    }
+    if norm_guard_text(&e.text) == label {
+        return true;
+    }
+    // A zoomed OCR read may repair a lesson name. Require the same stat on the
+    // original frame, at the tap, directly over the unique selection badge.
+    let Some(stat) = lesson_stat(label) else {
+        return false;
+    };
+    let mut hits = items.iter().filter(|it| {
+        matches!(it.kind.as_str(), "text" | "icon") && active(it) && contains(it, point)
+    });
+    hits.next()
+        .is_some_and(|it| lesson_stat(&norm_guard_text(&it.text)) == Some(stat))
+        && hits.next().is_none()
+}
+
+fn recognized(items: &[SceneItem], kind: ScreenKind) -> bool {
+    screen::classify_produce_screen(items, &Default::default(), Default::default()) == kind
+}
+
+fn selected_choice(items: &[SceneItem], item: &SceneItem, index: usize) -> bool {
+    let parsed = screen::parse_event_choices(items);
+    parsed.has_fast_forward
+        && !parsed.ambiguous_selection
+        && parsed.choices.len() >= 2
+        && parsed.selected_index == Some(index)
+        && parsed
+            .selected_choice
+            .is_some_and(|target| std::ptr::eq(item, &items[target.index]))
+        && recognized(items, ScreenKind::EventChoice)
+}
+
+// Day-reset already checks the full prompt on two reads. Require independent
+// evidence for 決定 here so an ordinary network retry cannot acknowledge a modal.
+fn download_confirmation(norm: &[guard::NormItem<'_>], dialogs: &[usize]) -> bool {
+    const TITLE: &str = "データダウンロード";
+    dialogs.len() <= 1
+        && dialogs.iter().all(|&i| norm[i].norm_text == TITLE)
+        && norm.iter().any(|it| it.norm_text == TITLE)
+        && norm
+            .iter()
+            .filter(|it| it.norm_text.contains("決定"))
+            .count()
+            == 1
+        && !norm
+            .iter()
+            .any(|it| it.norm_text.contains("ダウンロード中"))
+        && norm
+            .iter()
+            .any(|it| it.norm_text.contains("ダウンロードを行います"))
 }
 
 fn accepts(
@@ -239,6 +300,16 @@ fn accepts(
                 && (!offer || matches!(label, "強化" | "削除"))
         }
         ConfirmOffer => button && (ack || offer || label == ">>"),
+        ConfirmChoice { choice_index } => {
+            button
+                && dialogs.is_empty()
+                && !guard::is_confirm_label(label)
+                && !guard::is_escape_label(label)
+                && !offer
+                && !next
+                && !start
+                && selected_choice(items, item, *choice_index)
+        }
         SkipOffer => button && (ack || matches!(label, "スキップ" | "受け取らない" | "獲得しない")),
         SpendPPoints => {
             button
@@ -285,11 +356,23 @@ fn accepts(
             crate::screen::is_week_action_item(item, 0.0)
                 || (button && (ack || matches!(label, "開始する" | "挑戦する" | "進む")))
         }
-        AdvanceReward => next || label == "OK" || matches!(label, "受け取る" | "獲得" | "獲得する"),
+        AdvanceReward => {
+            next || label == "OK"
+                || matches!(label, "受け取る" | "獲得" | "獲得する")
+                || (item.kind == "text"
+                    && dialogs.is_empty()
+                    && !guard::is_confirm_label(label)
+                    && !guard::is_escape_label(label)
+                    && recognized(items, ScreenKind::PopupReward))
+        }
         AdvanceDialogue => {
+            let control = dialogue_control(label);
+            if control != label && !dialogs.is_empty() {
+                return false;
+            }
             next || start
                 || matches!(
-                    label,
+                    control,
                     "SKIP"
                         | "スキップ"
                         | "早送り"
@@ -345,7 +428,11 @@ fn accepts(
                     "タイトルへ" | "タイトルへ戻る" | "タイトルに戻る" | "ログインボーナス"
                 )
         }
-        RetryNetwork => button && matches!(label, "リトライ" | "再接続" | "再試行"),
+        RetryNetwork => {
+            button
+                && (matches!(label, "リトライ" | "再接続" | "再試行")
+                    || (label == "決定" && download_confirmation(&norm, &dialogs)))
+        }
     }
 }
 
@@ -364,7 +451,8 @@ pub fn authorize(items: &[SceneItem], req: &TapRequest) -> AccountDecision {
             && guard::is_escape_label(&label)
             && target.drag_to.is_none()
             && on_screen(target.point)
-            && bound_item(items, target, &label).is_some_and(|e| e.kind == "button"))
+            && bound_item(items, target, &label, &Capability::Cancel)
+                .is_some_and(|e| e.kind == "button"))
     {
         return decision(Some(DenyClass::AccountDanger), "dangerous scene");
     }
@@ -396,7 +484,7 @@ pub fn authorize(items: &[SceneItem], req: &TapRequest) -> AccountDecision {
     if *cap == Capability::ConfirmSchedule && selected_tile(items, &label, target.point) {
         return decision(None, "selected schedule tile");
     }
-    let Some(item) = bound_item(items, target, &label) else {
+    let Some(item) = bound_item(items, target, &label, cap) else {
         return decision(Some(DenyClass::Target), "no matching active item at point");
     };
     if !accepts(items, item, &label, cap, danger.in_consult_shop) {
@@ -558,6 +646,34 @@ mod tests {
         assert!(!authorize(&[button("OK")], &req).allowed);
         req.lease = InProduce;
         assert!(!authorize(&[], &req).allowed);
+    }
+
+    #[test]
+    fn passive_reward_does_not_override_control_or_dialog() {
+        let req = request(AdvanceReward, InProduce, "メモリー効果");
+        let text = SceneItem::with_box("text", &req.target.label, [0.3, 0.7, 0.4, 0.1]);
+        assert!(authorize(std::slice::from_ref(&text), &req).allowed);
+        for extra in [
+            button(&text.text),
+            button("決定"),
+            SceneItem::new("dialog", ""),
+            SceneItem::text("ジュエルを消費"),
+        ] {
+            assert!(!authorize(&[extra, text.clone()], &req).allowed);
+        }
+    }
+
+    #[test]
+    fn selected_choice_requires_the_controller_index() {
+        let a = SceneItem::with_box("button", "英語", [0.1, 0.5, 0.8, 0.06]);
+        let b =
+            SceneItem::with_box("button", "スポーツ", [0.1, 0.6, 0.8, 0.06]).with_state("primary");
+        let mut req = request(ConfirmChoice { choice_index: 1 }, InProduce, &b.text);
+        req.target.point = [0.5, 0.63];
+        let items = [a, b, SceneItem::text("早送り")];
+        assert!(authorize(&items, &req).allowed);
+        req.capability = Some(ConfirmChoice { choice_index: 0 });
+        assert!(!authorize(&items, &req).allowed);
     }
 
     #[test]
