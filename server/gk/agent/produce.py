@@ -37,8 +37,9 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gk.agent import activity_schedule, campaign_state, final_retry, growth, ocr_norm, road, slot20
+from gk.agent import activity_schedule, campaign_state, final_retry, growth, handlers, ocr_norm, road, slot20
 from gk.gateway import produceweb
+from gk.agent.handlers.base import HandlerContext
 from gk.agent.produce_guard import (
     DangerReport,
     GuardBlocked,
@@ -13966,36 +13967,8 @@ def scout_scene(
         return result
 
     if info.kind == "event_choice":
-        ev = parse_event_screen(v)
-        result["parsed"] = ev.to_dict()
-        if ev.choices:
-            _review_event(v, ev, st, result, deals=deals)
-        elif ev.skip_el is not None:
-            result["recommendation"] = {"action": "skip"}
-            result["planned_tap"] = {"label": ev.skip_el.text, "point": list(ev.skip_el.centre), "reason": "skip dialogue"}
-        elif ev.fast_forward_el is not None:
-            result["recommendation"] = {"action": "fast_forward"}
-            result["planned_tap"] = {"label": ev.fast_forward_el.text, "point": list(ev.fast_forward_el.centre), "reason": "fast-forward dialogue"}
-        elif ev.advance_el is not None:
-            result["recommendation"] = {"action": "advance"}
-            result["planned_tap"] = {"label": ev.advance_el.text, "point": list(ev.advance_el.centre), "reason": "advance event"}
-        else:
-            bottom_ctrl = next(
-                (
-                    e for e in v.elements
-                    if e.centre[1] >= 0.88
-                    and any(tok in _clean(e.text).upper() for tok in ("AUTO", "オート", "ログ"))
-                ),
-                None,
-            )
-            if bottom_ctrl is not None:
-                result["recommendation"] = {"action": "skip"}
-                result["planned_tap"] = {
-                    "label": "SKIP",
-                    "point": [0.30, round(bottom_ctrl.centre[1], 4)],
-                    "reason": "skip dialogue (bottom bar fallback)",
-                }
-        return result
+        ctx = HandlerContext(deals=deals, guard=guard, persist=state is not None)
+        return handlers.REGISTRY[info.kind].plan(v, info, st, result, ctx)
 
     if info.kind == "popup_reward":
         if "victory_live_start" in info.cues:
