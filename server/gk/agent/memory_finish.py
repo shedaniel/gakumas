@@ -613,13 +613,14 @@ def _find_button(
     return cands[0][2]
 
 
-def _is_vivid_green_fill(fill: tuple[int, int, int] | None) -> bool:
-    """True for the active circular mint-green `生成` button fill that vision classifies as `dim`.
+def _is_vivid_generate_fill(fill: tuple[int, int, int] | None) -> bool:
+    """True for active non-orange vivid fills of the circular `生成` button tagged `dim` by vision.
 
     `vision._button_fill_and_state` requires HSV `V > 220` for `"primary"` (tuned for bright orange
-    buttons), so the mint-green `生成` circle (e.g. RGB `[44, 192, 136]`, `S≈197`, `V=192`) is
-    tagged `"dim"`. Require bright, vivid green-dominant RGB so disabled gray/muted/dimmed-orange
-    buttons remain strictly rejected.
+    buttons), so active circular `生成` buttons in non-orange rarity palettes — e.g. mint-green
+    `[44, 192, 136]` (`V=192`) or S-rank iridescent magenta-purple `[205, 108, 194]` (`V=205`) —
+    are tagged `"dim"`. Require bright, vivid cool/magenta RGB so disabled gray, desaturated, dark,
+    and dimmed-orange/red/yellow (`r >= g >= b`) buttons remain strictly rejected.
     """
     if fill is None or len(fill) != 3:
         return False
@@ -627,22 +628,22 @@ def _is_vivid_green_fill(fill: tuple[int, int, int] | None) -> bool:
     max_c = max(r, g, b)
     min_c = min(r, g, b)
     chroma = max_c - min_c
+    if max_c < 140 or chroma < 60 or (chroma / max_c) < 0.40:
+        return False
     return (
-        max_c >= 140
-        and chroma >= 60
-        and (chroma / max_c) >= 0.40
-        and g == max_c
-        and (g - r) >= 40
+        (g == max_c and (g - r) >= 40)
+        or b == max_c
+        or (r == max_c and (b - g) >= 40)
     )
 
 
 def is_active_generate_control(e: El) -> bool:
-    """True when `e` is an enabled `生成`/`生成する` control (including vivid mint-green `dim` button)."""
+    """True when `e` is an enabled `生成`/`生成する` control (including vivid non-orange `dim` button)."""
     if e.kind not in ("button", "text") or _clean(e.text) not in ("生成", "生成する"):
         return False
     if e.state not in ("dim", "disabled"):
         return True
-    return e.kind == "button" and e.state == "dim" and _is_vivid_green_fill(e.fill)
+    return e.kind == "button" and e.state == "dim" and _is_vivid_generate_fill(e.fill)
 
 
 def _find_generate_control(v: View) -> El | None:
