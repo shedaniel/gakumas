@@ -172,6 +172,8 @@ This second check runs in **shadow mode** by default. Account danger still stops
 
 The [offline replay](../docs/waves/wave-75i.md) checks archived plans against the exact screen the controller saw. It lists an example for each kind of denial and counts missing evidence separately. This lets us investigate cases such as a selected answer or a passive reward message without interacting with the account.
 
+On the first idol selection screen, OCR can merge several portrait badges into a string that starts with a yen sign. The [carousel check](../docs/waves/wave-76c.md) recognizes that pattern only between the training filter and Next. A clean price label, a dialog or a purchase cue still stops navigation.
+
 | Always blocked (`GuardBlocked` → immediate abort) | Explicitly permitted |
 |---|---|
 | Paid currency / jewel (ジュエル / 石) spends | Verified in-produce **相談** / **特別指導** actions using **Pポイント** (including `交換確認`, `相談終了確認`, and in-produce `強化`/`削除` card pickers) |

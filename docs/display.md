@@ -2,6 +2,10 @@
 
 The game needs an X server with DRI3 and Present, and a real GPU behind it. This page records what works and every dead end found so far, so nobody has to bisect it again.
 
+## Merged idol carousel badges
+
+In the 20261231-211025 archive, step 24, the stars and clovers along the bottom of adjacent portraits became one wide text box reading `￥380.F3.080`. A later read of the same row yielded `✨3：0.138680`. Checking only the yen prefix confused the row with a price. Ignoring all yen text at that height also hid genuine price labels in offline replay. [Wave 76C](waves/wave-76c.md) records the shape and control anchors used to distinguish them.
+
 ## Overlapping card receipts
 
 In the December 12 Agitato W6 archive, frame `1797083523582` has a blank tile and two matching centered titles. Losing the tile text alone does not make that receipt ambiguous. The second title and the confirmed pick still identify the card. A passive `獲得時` item description can also overlap the card and appear as the gift target even when the classifier reports only `card_popup`. Following that target selected the description in the offline replay. Use the lower corroborated card title for the verified receipt. See [Wave 75G](waves/wave-75g.md).

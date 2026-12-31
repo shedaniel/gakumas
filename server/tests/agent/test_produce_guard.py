@@ -2238,3 +2238,94 @@ def test_gacha_news_does_not_exempt_produce_taps(label):
     assert classify_danger(scene).dangerous
     with pytest.raises(GuardBlocked):
         ProduceGuard().check_tap(scene, label, "announcement banner")
+
+
+@pytest.fixture
+def step1_carousel(tmp_path, monkeypatch, no_masterdata_snapping):
+    """Run 20261231-211025, step 24, evidence seq 114. No live data or services."""
+    monkeypatch.setenv("GK_DATA", str(tmp_path))
+    view = pause("76c")
+    row = next(e for e in view.elements if e.text == "￥380.F3.080")
+    return view, row
+
+
+def test_wave76c_step1_carousel_replay(step1_carousel):
+    from gk.agent.produce import inspect_produce_screen
+
+    view, row = step1_carousel
+    assert not classify_danger(view).dangerous
+    info = inspect_produce_screen(view)
+    assert info.kind == "setup_wizard" and not info.danger.dangerous
+    assert "step1_idol" in info.cues
+    for label in ("前のアイドル", "次へ"):
+        assert check_tap(view, label)["decision"] == "allow"
+    assert row.text == "￥380.F3.080"
+
+
+def _assert_step1_price_blocked(view, expected):
+    from gk.agent.produce import inspect_produce_screen
+
+    for report in (classify_danger(view), inspect_produce_screen(view).danger):
+        assert report.dangerous
+        assert any(m.category == "real_money" and m.matched_text == expected for m in report.matches)
+    with pytest.raises(GuardBlocked) as exc:
+        check_tap(view, "次へ")
+    assert "real_money" in exc.value.report.categories
+
+
+@pytest.mark.parametrize("price", [
+    "￥380", "¥380", "380円", "￥3,000", "¥1,200", "￥380.00", "￥380.F3.080円",
+    "￥380.F3.080 購入", "￥380.F3", "￥380.F3.080 ¥120",
+])
+def test_wave76c_step1_price(step1_carousel, price):
+    view, row = step1_carousel
+    row.text = price
+    _assert_step1_price_blocked(view, price)
+
+
+@pytest.mark.parametrize("kind", ["icon", "button", "title"])
+def test_wave76c_step1_clean_price_outside_single_portrait(step1_carousel, kind):
+    view, row = step1_carousel
+    row.kind, row.text = kind, "￥380"
+    _assert_step1_price_blocked(view, row.text)
+
+
+@pytest.mark.parametrize("kind,cue", [
+    ("dialog", ""), ("dialog", "確認"), ("button", "購入"), ("text", "ショップ"),
+    ("text", "ジュエル"), ("text", "課金"), ("text", "ガシャ"), ("text", "価格"),
+    ("text", "¥380"), ("button", "￥1,200"), ("text", "380円"), ("text", "$0.99"),
+    ("text", "パック"), ("text", "消費確認"), ("text", "SHOP"), ("text", "ガチャ"),
+])
+def test_wave76c_step1_disqualifiers(step1_carousel, kind, cue):
+    view, row = step1_carousel
+    view.elements.append(El(kind, row.box, cue))
+    _assert_step1_price_blocked(view, row.text)
+
+
+@pytest.mark.parametrize("kind", ["button", "dialog", "icon", "title", "tile"])
+def test_wave76c_step1_only_passive_text(step1_carousel, kind):
+    view, row = step1_carousel
+    row.kind = kind
+    _assert_step1_price_blocked(view, row.text)
+
+
+@pytest.mark.parametrize("anchor", ["1.アイドル選択", "特訓段階", "次へ"])
+def test_wave76c_step1_unverified_screen(step1_carousel, anchor):
+    view, row = step1_carousel
+    next(e for e in view.elements if e.text == anchor).text = "2.サポート選択"
+    _assert_step1_price_blocked(view, row.text)
+
+
+def test_wave76c_step1_outside_carousel(step1_carousel):
+    view, row = step1_carousel
+    row.box = next(e.box for e in view.elements if e.text == "親愛度")
+    _assert_step1_price_blocked(view, row.text)
+
+
+@pytest.mark.parametrize("extra", [{"dialog": "確認"}, {"texts": ["購入"]}, {"title": "ショップ"}, {}])
+def test_wave76c_step1_mapping_evidence(step1_carousel, extra):
+    view, row = step1_carousel
+    elements = [vars(e).copy() for e in view.elements]
+    if not extra:
+        del elements[view.elements.index(row)]["kind"]
+    _assert_step1_price_blocked({"elements": elements, **extra}, row.text)

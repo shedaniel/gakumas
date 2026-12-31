@@ -17,6 +17,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 
 | Wave | Date | Title | Status | Commit | Summary / CRN | Report |
 |---|---|---|---|---|---|---|
+| 76C | 2027-01-01 | Idol carousel yen OCR | Verified offline | Report commit | Step 24 replay allowed both navigation labels. Clean price labels blocked. 161 guard tests passed. | [76C](wave-76c.md) |
 | 76A | 2027-01-01 | Safe お知らせ dismissal and memory identity | Offline verified | Report commit | Saved Home replay selected only 閉じる. Five repaired or new formations passed both setup steps and Rust terminal replay. | [76A](wave-76a.md) |
 | 75J | 2026-12-31 | Anchor-derived setup gestures | Offline | Report commit | 44 setup and rental tests, 47 Produce checks and 52 AccountGuard tests passed. | [75J](wave-75j.md) |
 | 75I | 2026-12-31 | AccountGuard archive replay | Verified offline | See report | 5,469 → 4,237 denials across 12,213 exact matches. 5,722 unscored. Shadow stays on. | [75I](wave-75i.md) |

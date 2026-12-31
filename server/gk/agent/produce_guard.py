@@ -234,6 +234,9 @@ _STAT_TOAST_YEN_PLUS_OCR_RE = re.compile(
     r"(上昇|回復|増加|減少|獲得|アップ|ダウン)\s*[¥￥]\s*([1-9]\d?)(?!\d|,|\.|円)"
 )
 _STAT_TOAST_YEN_KINDS: frozenset[str] = frozenset(("text", "button"))
+# Three consecutive badge readings. The clover glyph repeats as 8 and the
+# middle star reads as F. Keep the yen prefix for Rust's own badge checks.
+_STEP1_BADGE_ROW_RE = re.compile(r"(¥[1-9]8[0-9])\.F([0-9])\.([0-9]8[0-9])")
 _PASSIVE_OCR_SCREEN_DISQUALIFIERS: tuple[str, ...] = (
     "ジュエル",
     "無償",
@@ -697,6 +700,94 @@ def _horiz_overlap(
     return min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
 
 
+def _step1_yen_items(items: list[_SceneTuple], source: Any) -> list[_SceneTuple]:
+    """Keep bare price labels out of Rust's position-based icon exemption.
+
+    Only a merged badge strip between the training filter and Next can use
+    the existing Rust colon-separated badge rule. Never modify the raw view.
+    """
+    if not any("￥" in t or "¥" in t for t, _, _, _ in items):
+        return items
+    labels = [norm(t) for t, _, _, _ in items]
+    if not any("1.アイドル選択" in t for t in labels):
+        return items
+
+    def anchor(label: str, kind: str, *, suffix: bool = False) -> tuple[float, float, float, float] | None:
+        hits = [
+            box for t, (_, k, _, box) in zip(labels, items)
+            if k == kind and (t.endswith(label) if suffix else t == label)
+        ]
+        return hits[0] if len(hits) == 1 and _is_valid_box(hits[0]) else None
+
+    # Rust exempts even a clean ¥380 in the badge band. Only a detected
+    # single portrait icon (narrower and taller than the info button) can
+    # retain that exemption. Preserve the original price in the audit.
+    info = anchor("育成情報", "button", suffix=True)
+    out = list(items)
+    for i, (text, kind, state, box) in enumerate(items):
+        if kind == "icon" and box and info and 0 < box[2] < info[2] and box[3] > info[3]:
+            continue
+        if re.fullmatch(r"¥[1-9][0-9]*", labels[i]):
+            out[i] = (text, kind, state, None)
+
+    if any(kind == "dialog" for _, kind, _, _ in items):
+        return out
+    joined = "".join(labels).upper()
+    if any(cue in joined for cue in _PASSIVE_OCR_SCREEN_DISQUALIFIERS):
+        return out
+    if any(cue in joined for cue in (
+        "価格", "料金", "販売", "確認", "キャンセル", "円", "$", "JPY", "USD",
+        "PRICE", "SHOP", "PURCHASE", "JEWEL",
+    )):
+        return out
+    if joined.count("¥") != 1:
+        return out
+    idx = next(i for i, t in enumerate(labels) if "¥" in t)
+    text, kind, state, row = items[idx]
+    match = _STEP1_BADGE_ROW_RE.fullmatch(unicodedata.normalize("NFKC", text))
+    if kind != "text" or state or not match or row is None or not _is_valid_box(row):
+        return out
+
+    # The generic adapters default missing kinds to text and may omit
+    # top-level metadata when a mapping also has elements. Require explicit
+    # detector evidence before treating a price-like read as passive.
+    if isinstance(source, Mapping):
+        if any(source.get(key) for key in ("dialog", "title", "texts")):
+            return out
+        source = source.get("elements")
+    if isinstance(source, Sequence) and any(isinstance(e, Mapping) and not e.get("kind") for e in source):
+        return out
+
+    header = anchor("1.アイドル選択", "text")
+    toolbar = anchor("特訓段階", "button")
+    footer = anchor("次へ", "button")
+    if not (header and toolbar and footer):
+        return out
+    if (
+        header[1] + header[3] < toolbar[1]
+        and toolbar[1] + toolbar[3] < row[1]
+        and row[1] + row[3] < footer[1]
+        and row[2] > footer[2]
+        and _horiz_overlap(row, footer) > 0
+    ):
+        out[idx] = (":".join(match.groups()), kind, state, row)
+        # Keep the unedited evidence if Rust rejects the screen or badge.
+        if _rust.load().guard_classify_danger(out)["dangerous"]:
+            return items
+    return out
+
+
+def step1_guard_scene(v: View, source: Any) -> View | list[tuple]:
+    """Pass the same badge and price evidence to Rust's independent screen guard."""
+    if not any(e.text and ("￥" in e.text or "¥" in e.text) for e in v.elements):
+        return v
+    items = _scene_to_items(v)
+    guarded = _step1_yen_items(items, source)
+    if guarded == items:
+        return v
+    return [(*item, el.tile_class) for item, el in zip(guarded, v.elements)]
+
+
 def sanitize_memory_photo_save_dialog_items(
     items: list[_SceneTuple],
 ) -> list[_SceneTuple]:
@@ -831,7 +922,7 @@ def _guard_items(scene: Any) -> list[_SceneTuple]:
         for text, kind, _state, _box in items
     ):
         items = sanitize_passive_stat_toast_yen_items(items)
-    return items
+    return _step1_yen_items(items, scene)
 
 
 # ───────────────────────────── public API ─────────────────────────────
