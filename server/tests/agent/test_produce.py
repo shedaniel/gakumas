@@ -29089,3 +29089,167 @@ def test_wave74b_slow_post_loading_classroom_transition_survives_and_keeps_fail_
     summary_dry = asyncio.run(produce.produce_play(r_dry))
     assert summary_dry == f"stopped safely on unknown screen after {produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
     assert r_dry.taps == []
+
+@pytest.mark.parametrize("banner_text", ["čお嬢様おでかけセット", "袋+お嬢様おでかけセット"])
+def test_wave74c_icon_prefixed_pitem_splash_over_schedule_classifies_and_dismisses(tmp_path, banner_text):
+    """Wave 74C (Speedrun Idol #9 `紫雲清夏【Tame-Lie-One-Step】` W4): when OCR prepends a
+    1-2 char icon glyph (e.g. `č` from the P-item pouch icon) onto a wide primary P-item
+    reveal banner whose canonical name contains a schedule keyword (`お嬢様おでかけセット`),
+    `inspect_produce_screen` must still reclassify the shadowed `week_schedule` as
+    `popup_reward` (`pitem_popup`), and `tmp_path`-isolated `campaign_state.restore` +
+    `scout_scene` must record the P-item and plan a guarded anchored dismiss tap.
+    """
+    from gk.agent import campaign_state
+
+    # Shared helper resolves both `item` and `card` with 1-2 char leading OCR icon prefixes.
+    assert produce._resolve_entity_from_banner_text("item", banner_text) == "お嬢様おでかけセット"
+    assert produce._resolve_card_from_banner_text("★国民的アイドル") == "国民的アイドル"
+
+    v = _view(
+        _el("button", "中間まで 6週", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基準 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "P", 0.3889, 0.0833, 0.2204, 0.0333, state="dim"),
+        _el("button", banner_text, 0.1056, 0.6594, 0.7889, 0.0448, state="primary"),
+        _el("text", "20/30", 0.4574, 0.0521, 0.1407, 0.026),
+        _el("text", "180", 0.5111, 0.0823, 0.1019, 0.0312),
+        _el("text", "集中効果のスキルカード獲得時、ボーカルが", 0.1778, 0.7115, 0.6907, 0.0302),
+        _el("text", "900以上の場合、", 0.1093, 0.7375, 0.2648, 0.0312),
+        _el("text", "←Pポイント+20", 0.1407, 0.7698, 0.2722, 0.025),
+        _el("text", "←ボーカル上昇+20", 0.1389, 0.7969, 0.3204, 0.0271),
+        _el("text", "(プロデュース中3回)", 0.1963, 0.825, 0.3315, 0.0271),
+        ts=1798690404.594136,
+    )
+    info = produce.inspect_produce_screen(v)
+    assert info.kind == "popup_reward"
+    assert info.cues == ("pitem_popup",)
+    assert info.acquired_item == "お嬢様おでかけセット"
+
+    # Hermetic tmp_path-isolated campaign_state.restore + scout_scene + ProduceGuard replay
+    # (no /tmp runtime dependency).
+    run_id = "20261231-041224-初-legend-紫雲清夏_Tame-Lie-One-Step_"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    record = {
+        "run_id": run_id,
+        "campaign_origin": run_id,
+        "scenario": "初",
+        "difficulty": "legend",
+        "plan": "センス",
+        "idol": "紫雲清夏【Tame-Lie-One-Step】",
+        "dry_run": False,
+        "status": "stopped",
+        "started_at": 1798690344.0,
+        "updated_at": 1798690382.7,
+        "week": 4,
+        "total_weeks": 18,
+        "midterm_week": 10,
+        "stamina": 20,
+        "max_stamina": 30,
+        "p_points": 180,
+        "stats": {"vo": 493, "da": 85, "vi": 343},
+        "deck": ["表現の基本", "ポーズの基本", "アピール基本", "アクティブ基本"],
+        "items": ["ゲーセンの戦利品", "夢を叶えるために"],
+        "drinks": ["烏龍茶", "初星ブレンド"],
+        "history": [
+            {
+                "ts": 1798690362.17,
+                "step": 3,
+                "screen": "week_schedule",
+                "week": 4,
+                "recommendation": {"kind": "confirm_selected"},
+                "planned_tap": {"label": "Da.レッスン", "point": [0.49995, 0.83175]},
+            }
+        ],
+    }
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    (runs_dir / f"{run_id}.jsonl").write_text(
+        json.dumps(record["history"][0], ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    st = produce.ProduceState(run_id="wave74c-replay")
+    assert campaign_state.restore(tmp_path, st, expected_id=run_id) == run_id
+    assert st.week == 4
+    assert st.items == ["ゲーセンの戦利品", "夢を叶えるために"]
+
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, state=st, guard=guard)
+    assert rep["screen"] == "popup_reward"
+    assert rep["parsed"] == {"item": "お嬢様おでかけセット"}
+    assert rep["recommendation"] == {
+        "action": "dismiss_popup",
+        "cues": ["pitem_popup"],
+        "item": "お嬢様おでかけセット",
+    }
+    tap = rep["planned_tap"]
+    assert tap is not None
+    assert tap["label"] == banner_text
+    assert tap["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+    assert produce._anchored_tap(v, tap) is True
+    assert guard.check_tap(v, tap["label"])["decision"] == "allow"
+    assert st.items == ["ゲーセンの戦利品", "夢を叶えるために", "お嬢様おでかけセット"]
+
+
+def test_wave74c_icon_prefixed_pitem_splash_fail_closed_negatives():
+    """Wave 74C fail-closed negatives: 3+ char prefixes, merged icon-prefixed schedule boxes,
+    dialogs/tiles/extra lower buttons/missing descriptions/prompts/pickers, and danger text
+    must NEVER reclassify as `popup_reward`.
+    """
+    base_hud = [
+        _el("button", "中間まで 6週", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基準 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("text", "20/30", 0.4574, 0.0521, 0.1407, 0.026),
+        _el("text", "180", 0.5111, 0.0823, 0.1019, 0.0312),
+    ]
+    banner = _el("button", "čお嬢様おでかけセット", 0.1056, 0.6594, 0.7889, 0.0448, state="primary")
+    desc = _el("text", "集中効果のスキルカード獲得時、ボーカルが", 0.1778, 0.7115, 0.6907, 0.0302)
+
+    # 1. 3+ char garbage prefix does not resolve and stays `week_schedule` -> `wait_schedule_ocr`.
+    assert produce._resolve_entity_from_banner_text("item", "xxxお嬢様おでかけセット") is None
+    v_long_prefix = _view(
+        *base_hud,
+        _el("button", "xxxお嬢様おでかけセット", 0.1056, 0.6594, 0.7889, 0.0448, state="primary"),
+        desc,
+    )
+    assert produce.inspect_produce_screen(v_long_prefix).kind == "week_schedule"
+    st = produce.ProduceState(run_id="wave74c-neg", week=4, plan="センス")
+    rep_long = produce.scout_scene(v_long_prefix, state=st)
+    assert rep_long["screen"] == "week_schedule"
+    assert rep_long["recommendation"]["action"] == "wait_schedule_ocr"
+    assert rep_long["planned_tap"] is None
+
+    # 2. Genuine merged schedule box with leading icon glyph stays `week_schedule` -> `wait_schedule_ocr`.
+    v_merged = _view(
+        *base_hud,
+        _el("button", "čおでかけ 相談", 0.1056, 0.8292, 0.7889, 0.0448, state="primary"),
+    )
+    assert produce.inspect_produce_screen(v_merged).kind == "week_schedule"
+    rep_merged = produce.scout_scene(v_merged, state=st)
+    assert rep_merged["screen"] == "week_schedule"
+    assert rep_merged["recommendation"]["action"] == "wait_schedule_ocr"
+    assert rep_merged["planned_tap"] is None
+
+    # 3. Extra lower-half button (`相談`) disqualifies reclassification.
+    v_extra_btn = _view(*base_hud, banner, desc, _el("button", "相談", 0.4593, 0.8292, 0.0833, 0.0281, state="secondary"))
+    assert produce.inspect_produce_screen(v_extra_btn).kind == "week_schedule"
+
+    # 4. Missing description text below banner disqualifies reclassification.
+    v_no_desc = _view(*base_hud, banner)
+    assert produce.inspect_produce_screen(v_no_desc).kind == "week_schedule"
+
+    # 5. Tile present disqualifies reclassification.
+    v_tile = _view(*base_hud, banner, desc, _el("tile", "表現の基本", 0.36, 0.44, 0.26, 0.16))
+    assert produce.inspect_produce_screen(v_tile).kind != "popup_reward"
+
+    # 6. Schedule prompt (`行動を選択`) disqualifies reclassification.
+    v_prompt = _view(*base_hud, banner, desc, _el("text", "行動を選択", 0.35, 0.50, 0.30, 0.03))
+    assert produce.inspect_produce_screen(v_prompt).kind == "week_schedule"
+
+    # 7. Bottom picker confirm button (`受け取る`) disqualifies reclassification.
+    v_picker = _view(*base_hud, banner, desc, _el("button", "受け取る", 0.35, 0.86, 0.30, 0.06, state="primary"))
+    assert produce.inspect_produce_screen(v_picker).kind != "popup_reward"
+
+    # 8. Danger text (`ジュエル`) stays dangerous and is never reclassified as `popup_reward`.
+    v_danger = _view(*base_hud, banner, desc, _el("text", "ジュエルを消費して購入", 0.20, 0.45, 0.60, 0.03))
+    info_danger = produce.inspect_produce_screen(v_danger)
+    assert info_danger.danger.dangerous is True
+    assert info_danger.kind != "popup_reward"

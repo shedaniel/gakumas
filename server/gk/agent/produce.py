@@ -3206,6 +3206,26 @@ _STANDALONE_SCHEDULE_TILE_LABELS = frozenset(
 )
 
 
+def _normalize_banner_text(observed: str) -> str:
+    return re.sub(r"(?<=[\u3040-\u30ff])[\-−]", "ー", _clean(observed))
+
+
+def _resolve_entity_from_banner_text(kind: str, text: str) -> str | None:
+    """Resolve a canonical rules entity (`card` / `item`) from a reveal banner title.
+
+    Tolerates a 1-2 char leading OCR icon-glyph prefix (e.g. a P-item pouch or
+    card-type badge misread before the title) when the stripped suffix resolves
+    to a canonical catalog entry of length >= 2.
+    """
+    obs = _normalize_banner_text(text)
+    if not obs:
+        return None
+    for candidate in (obs, obs[1:], obs[2:]):
+        if len(candidate) >= 2 and (entity := resolve.rules_canonical(kind, candidate)):
+            return entity
+    return None
+
+
 def _find_pitem_reveal_banners(v: View) -> list[tuple[El, str]]:
     """Return `(element, canonical_item_name)` for wide mid-lower primary P-item reveal banners."""
     hits: list[tuple[El, str]] = []
@@ -3216,7 +3236,7 @@ def _find_pitem_reveal_banners(v: View) -> list[tuple[El, str]]:
             and 0.50 <= e.centre[1] <= 0.80
             and e.box[2] >= 0.40
         ):
-            item = resolve.rules_canonical("item", _clean(e.text))
+            item = _resolve_entity_from_banner_text("item", e.text)
             if item:
                 hits.append((e, item))
     return hits
@@ -9069,19 +9089,9 @@ def _anchored_tap(v: View, tap: Mapping[str, Any]) -> bool:
     return False
 
 
-def _normalize_banner_text(observed: str) -> str:
-    return re.sub(r"(?<=[\u3040-\u30ff])[\-−]", "ー", _clean(observed))
-
-
 def _resolve_card_from_banner_text(text: str) -> str | None:
     """Resolve a canonical card name from a receipt title, tolerating a 1-2 char leading icon prefix."""
-    obs = _normalize_banner_text(text)
-    if not obs:
-        return None
-    for candidate in (obs, obs[1:], obs[2:]):
-        if len(candidate) >= 2 and (card := resolve.rules_canonical("card", candidate)):
-            return card
-    return None
+    return _resolve_entity_from_banner_text("card", text)
 
 
 def _matches_banner_title(observed: str, canonical: str) -> bool:
