@@ -960,3 +960,166 @@ def test_passive_receipt_fail_closed_for_multi_copy_and_mismatch_custom_cards():
     assert card_change.passive_receipt(st_mismatch, v) is None
     assert st_mismatch.deck == before_mis
     assert "演出計画" in st_mismatch.custom_cards
+
+
+def _w3_luv_icon_preview_change_scene(
+    *,
+    preview_title_el: El | None = ...,  # type: ignore[assignment]
+    ts: float = 1798678319.9843144,
+) -> View:
+    """Exact OCR boxes from Speedrun Idol #8 W3 `おでかけ` `change_pick` pause (`seq 68984`),
+    where the top preview title `笑顔の基本` was classified as `kind="icon"`."""
+    if preview_title_el is ...:
+        preview_title_el = El("icon", (0.2611, 0.0208, 0.2204, 0.0927), "笑顔の基本")
+    elements = [
+        El("button", (0.0, 0.0219, 0.3944, 0.0437), "二 チェンジ", "secondary"),
+        El("button", (0.0463, 0.2083, 0.2093, 0.0375), "強化確認", "secondary"),
+        El("button", (0.3259, 0.8771, 0.3519, 0.0583), "チェンジ", "primary"),
+        El("text", (0.8796, 0.0854, 0.0667, 0.0292), "2"),
+        El("text", (0.3889, 0.1198, 0.1296, 0.0292), "元気+4"),
+        El("text", (0.3889, 0.1479, 0.1648, 0.0281), "好印象+2"),
+        El("text", (0.2667, 0.1781, 0.2278, 0.025), "レッスン中1回"),
+        El("badge", (0.6444, 0.3469, 0.0204, 0.0115), ""),
+        El("badge", (0.237, 0.576, 0.0204, 0.0115), ""),
+        El("badge", (0.4407, 0.576, 0.0204, 0.0115), ""),
+        El("badge", (0.6444, 0.576, 0.0204, 0.0115), ""),
+        El("tile", (0.05, 0.0854, 0.2, 0.1125), "笑顔の基本", tile_class="card"),
+        El("tile", (0.3148, 0.3115, 0.1667, 0.0938), "盛り上げの基本", tile_class="card"),
+        El("tile", (0.7222, 0.3115, 0.1667, 0.0927), "ラブリーウインク", tile_class="card"),
+        El("tile", (0.3167, 0.5406, 0.1648, 0.0927), "ワクワクが止まらない", tile_class="card"),
+        El("tile", (0.7241, 0.5406, 0.1648, 0.0927), "また、明日", tile_class="card"),
+        El("tile", (0.113, 0.5396, 0.1648, 0.0927), "パステル気分", tile_class="card"),
+        El("tile", (0.5204, 0.5406, 0.1648, 0.0927), "成長痛", tile_class="card"),
+        El("tile", (0.7241, 0.426, 0.1648, 0.0927), "セリフの基本", tile_class="card"),
+        El("tile", (0.113, 0.3104, 0.1648, 0.0927), "ファンサの基本", tile_class="card"),
+        El("tile", (0.5204, 0.3104, 0.1648, 0.0927), "元気な挨拶", tile_class="card"),
+        El("tile", (0.1111, 0.6542, 0.1667, 0.0948), "挨拶の基本", tile_class="card"),
+        El("tile", (0.3167, 0.426, 0.1667, 0.0927), "笑顔の基本", tile_class="card"),
+        El("tile", (0.5185, 0.426, 0.1648, 0.0927), "盛り上げの基本", tile_class="card"),
+        El("tile", (0.1111, 0.425, 0.1667, 0.0938), "笑顔の基本", tile_class="card"),
+    ]
+    if preview_title_el is not None:
+        elements.insert(1, preview_title_el)
+    return View(elements, ts=ts)
+
+
+def _w3_luv_state() -> produce.ProduceState:
+    return produce.ProduceState(
+        run_id="20261231-004249-初-legend-姫崎莉波_L_U_V_",
+        week=3,
+        plan="ロジック",
+        idol="姫崎莉波【L.U.V】",
+        dry_run=False,
+        campaign_origin="20261231-004249-初-legend-姫崎莉波_L_U_V_",
+        deck=[
+            "笑顔の基本",
+            "笑顔の基本",
+            "盛り上げの基本",
+            "セリフの基本",
+            "ファンサの基本",
+            "盛り上げの基本",
+            "挨拶の基本",
+            "また、明日",
+            "成長痛+",
+            "パステル気分+",
+            "元気な挨拶+",
+            "ラブリーウインク",
+            "ワクワクが止まらない+",
+        ],
+    )
+
+
+def test_w3_change_pick_icon_kind_preview_title_live_confirm_and_resume_replay(monkeypatch):
+    """Wave 73U regression: Speedrun Idol #8 W3 `change_pick` where the top preview card title
+    `笑顔の基本` is emitted with `kind="icon"` (`centre[1]=0.067 < 0.30`)."""
+    guard = produce.ProduceGuard()
+    scene = _w3_luv_icon_preview_change_scene()
+
+    # 1. Active live step (step 183 after step 182 tapped `笑顔の基本`): confirms `チェンジ` immediately.
+    st_live = _w3_luv_state()
+    card_change.remember(st_live, View([], ts=scene.ts - 1.5), {"change": "笑顔の基本"})
+    st_live.last_change_pick_base = "笑顔の基本"
+    st_live.last_change_pick_point = (0.1954, 0.47235)
+    rep_live = asyncio.run(produce._scout_live_scene(SimpleNamespace(), scene, st_live, 1, guard))
+    assert rep_live["screen"] == "change_pick"
+    assert rep_live["recommendation"] == {"action": "confirm_change", "change": "笑顔の基本"}
+    assert rep_live["planned_tap"]["label"] == "チェンジ"
+    assert produce._anchored_tap(scene, rep_live["planned_tap"])
+    assert guard.check_tap(scene, rep_live["planned_tap"]["label"], rep_live["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 2. Resume path (`pending_change is None`): Step 1 re-selects `笑顔の基本`, Step 2 confirms `チェンジ`.
+    st_resume = _w3_luv_state()
+    assert st_resume.pending_change is None
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_deletions",
+        lambda *a, **kw: [
+            produce.produce_pick.PickEval("笑顔の基本", 15566.25, 834.12, 0.625, 704.63),
+            produce.produce_pick.PickEval("ファンサの基本", 14732.12, 0.0, 0.5, 0.0),
+        ],
+    )
+    rep1 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), scene, st_resume, 1, guard))
+    assert rep1["screen"] == "change_pick"
+    assert rep1["recommendation"] == {"action": "select_change", "change": "笑顔の基本"}
+    assert rep1["planned_tap"]["label"] == "笑顔の基本"
+    assert produce._anchored_tap(scene, rep1["planned_tap"])
+    assert guard.check_tap(scene, rep1["planned_tap"]["label"], rep1["planned_tap"]["reason"])["decision"] == "allow"
+
+    card_change.remember(st_resume, scene, rep1["recommendation"], ts=scene.ts - 1.0)
+    rep2 = asyncio.run(produce._scout_live_scene(SimpleNamespace(), scene, st_resume, 1, guard))
+    assert rep2["screen"] == "change_pick"
+    assert rep2["recommendation"] == {"action": "confirm_change", "change": "笑顔の基本"}
+    assert rep2["planned_tap"]["label"] == "チェンジ"
+    assert produce._anchored_tap(scene, rep2["planned_tap"])
+    assert guard.check_tap(scene, rep2["planned_tap"]["label"], rep2["planned_tap"]["reason"])["decision"] == "allow"
+
+
+@pytest.mark.parametrize(
+    "bad_preview_el",
+    [
+        None,  # tile-only preview with zero OCR title -> must NOT confirm or reselect
+        El("icon", (0.2611, 0.0208, 0.2204, 0.0927), "ファンサの基本"),  # mismatched card title
+        El("icon", (0.2611, 0.0208, 0.2204, 0.0927), "笑顔の基本", "dim"),  # dimmed icon title
+        El("icon", (0.2611, 0.0208, 0.2204, 0.0927), "笑顔の基本", "disabled"),  # disabled icon title
+        El("icon", (0.2611, 0.3500, 0.2204, 0.0927), "笑顔の基本"),  # icon below preview band (centre[1] >= 0.30)
+    ],
+)
+def test_w3_change_pick_icon_preview_fail_closed_negatives(bad_preview_el):
+    scene = _w3_luv_icon_preview_change_scene(preview_title_el=bad_preview_el)
+    confirm_btn = next(e for e in scene.all("button") if e.text == "チェンジ")
+    fake_confirm = {
+        "screen": "change_pick",
+        "recommendation": {"action": "confirm_change", "change": "笑顔の基本"},
+        "planned_tap": {"label": confirm_btn.text, "point": list(confirm_btn.centre)},
+        "parsed": {"selected_name": "笑顔の基本"},
+    }
+
+    # Active `pending_change` must reject confirming `チェンジ`.
+    st_live = _w3_luv_state()
+    card_change.remember(st_live, View([], ts=scene.ts - 1.5), {"change": "笑顔の基本"})
+    assert not card_change.confirmation(st_live, scene, fake_confirm)
+
+    # Resume (`pending_change is None`) must also refuse to re-select without corroborated preview title.
+    st_resume = _w3_luv_state()
+    assert card_change.reselect_for_resume(st_resume, scene, fake_confirm) is None
+
+
+def test_change_confirm_modal_rejects_mismatched_top_icon_title():
+    st = _w3_luv_state()
+    card_change.remember(st, View([], ts=100.0), {"action": "confirm_change", "change": "笑顔の基本"})
+    confirm_btn = El("button", (0.52, 0.72, 0.32, 0.06), "チェンジする", "primary")
+    modal_view = View(
+        [
+            El("dialog", (0.10, 0.20, 0.80, 0.60), "スキルカードチェンジ確認"),
+            El("icon", (0.26, 0.05, 0.22, 0.06), "ファンサの基本"),
+            El("text", (0.20, 0.45, 0.60, 0.04), "スキルカードをチェンジしますか？"),
+            confirm_btn,
+        ],
+        ts=102.0,
+    )
+    rep = {
+        "recommendation": {"modal": "スキルカードチェンジ確認"},
+        "planned_tap": {"label": confirm_btn.text, "point": list(confirm_btn.centre)},
+        "parsed": {},
+    }
+    assert not card_change.confirmation(st, modal_view, rep)

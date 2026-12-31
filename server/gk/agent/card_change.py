@@ -194,6 +194,23 @@ def _is_change_confirm_label(text: str) -> bool:
     )
 
 
+def _preview_titles(view) -> set[str]:
+    """Canonical card titles read by OCR in `view`, excluding `tile` icon-matcher guesses.
+
+    Accepts `text` elements anywhere (including confirmation modals) and non-dim `icon`
+    OCR elements in the top preview band (`centre[1] < 0.30`), where the scene classifier
+    occasionally tags a preview card title box as `icon` instead of `text`.
+    """
+    titles: set[str] = set()
+    for e in view.elements:
+        if e.state in ("dim", "disabled"):
+            continue
+        if e.kind == "text" or (e.kind == "icon" and e.centre[1] < 0.30):
+            if name := resolve.rules_canonical("card", e.text):
+                titles.add(name)
+    return titles
+
+
 def confirmation(state, view, report):
     """Accept a canonical preview of the just-tapped tile, or its own continuation modal."""
     rec = report.get("recommendation") or {}
@@ -206,8 +223,7 @@ def confirmation(state, view, report):
                and list(e.centre) == tap.get("point")]
     if not old or len(buttons) != 1:
         return False
-    titles = {name for e in view.elements if e.kind == "text"
-              and (name := resolve.rules_canonical("card", e.text))}
+    titles = _preview_titles(view)
     if modal:
         return (view.dialog is not None and norm(view.dialog.text) in MODALS
                 and (norm(buttons[0].text) in ("決定", "はい", "OK")
@@ -246,9 +262,7 @@ def reselect_for_resume(state, view, report):
         return None
     if sel_key != deck_key and _matching_custom_keys(state, deck_key):
         return None
-    titles = {name for e in view.elements if e.kind == "text"
-              and (name := resolve.rules_canonical("card", e.text))}
-    if sel_key not in titles:
+    if sel_key not in _preview_titles(view):
         return None
     from gk.agent import produce as p
     dp = p.parse_change_pick(view)
