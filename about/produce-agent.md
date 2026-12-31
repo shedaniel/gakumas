@@ -46,6 +46,8 @@ The payment guard recognizes the complete 70P 楽観的+ receipt with the added 
 
 When a weekly choice glows, its title can disappear from OCR. The agent confirms the choice from its visible schedule label or the framed picture above SELECT. If the picture is ambiguous it waits for another read. The 授業 explanation stays part of the schedule even when the title and SELECT both disappear.
 
+The controller checks for danger and recognizes receipts before it asks a [screen planner](../server/gk/agent/handlers/) what to do. Separate planners handle event choices, weekly schedules and reward popups. They can recommend a tap or ask the controller to wait. The controller still verifies any tap against the current screen.
+
 Pure produce screen classification and OCR-box parsing live in **`crates/gk-produce/src/screen.rs`** (zero Python dependencies, exposed via `gk_py`), while `server/gk/agent/produce.py` is a thin desktop tap-planning and control-loop shell exposed as two console procedures:
 
 - **`produce-scout` (read-only, zero taps):** Inspects whatever produce screen is currently visible—classifying it in Rust across all 18 canonical screen states, running the Rust safety guard, parsing weekly stats/stamina/P-points or card/drink/consult/event/result views, and printing `produce_pick`'s recommendation.

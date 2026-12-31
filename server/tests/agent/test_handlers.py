@@ -10,7 +10,7 @@ from gk.agent.scene import El, View
 
 
 def test_registry():
-    assert {"event_choice", "week_schedule"} <= handlers.REGISTRY.keys()
+    assert {"event_choice", "week_schedule", "popup_reward"} <= handlers.REGISTRY.keys()
     for screen, handler in handlers.REGISTRY.items():
         assert isinstance(handler, ScreenHandler)
         assert handler.screen == screen
@@ -68,4 +68,26 @@ def test_week_tracks_hud_but_only_persists_selection_with_state(monkeypatch, sco
         {"week": 3, "kind": "lesson", "stat": "vo", "label": tile.text,
          "point": list(tile.centre), "box": list(tile.box), "waits": 0}
         if persist else None
+    )
+
+
+def test_popup_one_use_card_grant_requires_caller_state(monkeypatch, scout, persist):
+    name = "ハプニング"
+    prompt = El("text", (.35, .8, .3, .04), "TAPで次へ")
+    view = View([
+        El("text", (.4, .6, .2, .04), name),
+        El("text", (.3, .7, .4, .04), "使用時、消去"),
+        prompt,
+    ], ts=1)
+    find_prompt = Mock(return_value=prompt)
+    monkeypatch.setattr(produce, "_find_tap_to_next_el", find_prompt)
+    monkeypatch.setattr(produce.resolve, "rules_canonical", lambda kind, text: None)
+
+    state, report = scout("popup_reward", view, cues=("card_popup",), acquired_card=name)
+    find_prompt.assert_called_once_with(view)
+    assert report["parsed"]["acquired_card"] == name
+    assert report["planned_tap"]["point"] == list(prompt.centre)
+    assert state.deck.count(name) == int(persist)
+    assert state._last_passive_acquire == (
+        (state.week, produce.resolve.card_key(name), view.ts) if persist else None
     )
