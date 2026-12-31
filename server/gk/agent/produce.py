@@ -13561,6 +13561,11 @@ def scout_scene(
                                                        _slot_key, cs.confirm_el)
             if reviewed:
                 avail_cards = [c for c in reviewed if tuple(_slot_key(c.point)) not in bought_set]
+        avail_cards, rejected_tiles = _filter_plan_legal_candidates(
+            avail_cards, st.resolve_plan(), rulelang.card_db(), require_known=True,
+        )
+        if rejected_tiles:
+            result["parsed"]["incompatible_tiles"] = sorted(rejected_tiles)
         if st.terminal_version:
             from gk.agent import terminal
             actions_ranked, forecast, original_options = [], None, []

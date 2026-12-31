@@ -5041,3 +5041,218 @@ def test_wave73v_terminal_scout_replay_week_schedule_icon_text_jitter(monkeypatc
     run_chg = _ReplayRun(changed_views)
     with pytest.raises(Failed, match="campaign offer changed during calculation"):
         asyncio.run(terminal.scout(run_chg, init_v, _make_state(), 8, guard))
+
+
+def test_wave74d_card_buy_legal_mirrors_future_deck_rules():
+    """Wave 74D: `terminal._card_buy_legal` rejects unknown, off-plan, duplicate-unique,
+    and over-cap legend cards while allowing plan-legal shop offers."""
+    card_db = terminal.rulelang.card_db()
+    sense_card = next(
+        n for n, info in card_db.items()
+        if not n.endswith("+")
+        and info.get("plan") == "センス"
+        and "unique" not in (info.get("flags") or ())
+        and str(info.get("rarity") or "").lower() != "legend"
+    )
+    free_card = next(
+        n for n, info in card_db.items()
+        if not n.endswith("+")
+        and info.get("plan") == "フリー"
+        and "unique" not in (info.get("flags") or ())
+        and str(info.get("rarity") or "").lower() != "legend"
+    )
+    logic_card = next(
+        n for n, info in card_db.items()
+        if not n.endswith("+")
+        and info.get("plan") == "ロジック"
+        and "unique" not in (info.get("flags") or ())
+    )
+    unique_sense = next(
+        n for n, info in card_db.items()
+        if not n.endswith("+")
+        and info.get("plan") in ("センス", "フリー")
+        and "unique" in (info.get("flags") or ())
+        and str(info.get("rarity") or "").lower() != "legend"
+    )
+    legend_sense = next(
+        n for n, info in card_db.items()
+        if not n.endswith("+")
+        and info.get("plan") in ("センス", "フリー")
+        and str(info.get("rarity") or "").lower() == "legend"
+    )
+
+    st = ProduceState("w74d-legal", plan="センス", week=8, p_points=520, deck=["パフォーマンスの基本"])
+    assert terminal._card_buy_legal(st, sense_card, card_db) is True
+    assert terminal._card_buy_legal(st, free_card, card_db) is True
+    assert terminal._card_buy_legal(st, logic_card, card_db) is False
+    assert terminal._card_buy_legal(st, "存在しないカード名", card_db) is False
+
+    # Unique card: allowed when absent, rejected when base or `+` is already held.
+    assert terminal._card_buy_legal(st, unique_sense, card_db) is True
+    st_dup_base = ProduceState("w74d-dup-base", plan="センス", week=8, p_points=520, deck=[unique_sense])
+    assert terminal._card_buy_legal(st_dup_base, unique_sense, card_db) is False
+    st_dup_plus = ProduceState("w74d-dup-plus", plan="センス", week=8, p_points=520, deck=[f"{unique_sense}+"])
+    assert terminal._card_buy_legal(st_dup_plus, unique_sense, card_db) is False
+
+    # Legend card cap from masterdata (`max_legend_card_count = 1`).
+    assert terminal._card_buy_legal(st, legend_sense, card_db) is True
+    st_legend = ProduceState("w74d-legend", plan="センス", week=8, p_points=520, deck=[legend_sense])
+    assert terminal._card_buy_legal(st_legend, legend_sense, card_db) is False
+
+
+def test_wave74d_shop_filters_off_plan_tile_and_keeps_fail_closed_guards():
+    """Wave 74D: `terminal.shop` excludes off-plan card icon misreads from `choices`
+    while keeping unverified-price and unverified-offer fail-closed raises intact."""
+    import pytest
+
+    st = ProduceState(
+        "w74d-shop",
+        idol="紫雲清夏【Tame-Lie-One-Step】",
+        plan="センス",
+        week=8,
+        p_points=520,
+        deck=["パフォーマンスの基本", "存在感"],
+        terminal_version=1,
+    )
+    cs = NS(upgrade_el=None, delete_el=None, delete_cost=None, upgrade_cost=None)
+    offers = [
+        NS(name="スタンドプレー", price=35, el=NS(state="", kind="tile", text="スタンドプレー", centre=(0.18, 0.42))),
+        NS(name="おまもりミラクル", price=100, el=NS(state="", kind="tile", text="おまもりミラクル", centre=(0.39, 0.42))),
+        NS(name="バズワード", price=150, el=NS(state="", kind="tile", text="バズワード", centre=(0.61, 0.42))),
+    ]
+    seen_choices: list[list[dict]] = []
+
+    def fake_eval(_state, choices, _deals):
+        seen_choices.append(list(choices))
+        return {
+            "best_index": 2,
+            "ranked": [
+                {"index": i, "mean_grade": 15000.0 + (200.0 if i == 2 else 0.0), "delta_vs_base": 200.0 if i == 2 else 0.0}
+                for i in range(len(choices))
+            ],
+        }
+
+    with patch.object(terminal, "evaluate", side_effect=fake_eval):
+        picks, _report, options = terminal.shop(st, cs, offers, [], 8, list)
+    card_names = [c["name"] for c in seen_choices[0] if c["kind"] == "card"]
+    assert card_names == ["スタンドプレー", "バズワード"]
+    assert "おまもりミラクル" not in card_names
+    assert len(picks) == 1 and picks[0]["target"] == "バズワード"
+    assert len(options) == 3  # exit + 2 legal cards
+
+    # Fail-closed negative 1: missing/zero price raises ValueError.
+    bad_price = [NS(name="バズワード", price=None, el=NS(state="", kind="tile", text="バズワード", centre=(0.61, 0.42)))]
+    with pytest.raises(ValueError, match="unverified shop price"):
+        terminal.shop(st, cs, bad_price, [], 8, list)
+
+    # Fail-closed negative 2: mismatched tile text vs offer.name raises ValueError.
+    bad_offer = [NS(name="バズワード", price=150, el=NS(state="", kind="tile", text="存在感", centre=(0.61, 0.42)))]
+    with pytest.raises(ValueError, match="unverified shop offer"):
+        terminal.shop(st, cs, bad_offer, [], 8, list)
+
+
+def test_wave74d_consult_saved_frame_replay_filters_off_plan_tile_and_allows_guard(tmp_path):
+    """Wave 74D: `tmp_path`-isolated replay of Speedrun Idol #9 W8 `consult`
+    (`/tmp/speedrun_paused59_scene.json`) filters the off-plan `おまもりミラクル` tile
+    misread, evaluates all legal offers, returns a guard-allowed planned tap, and stays
+    fail-closed on unverified exchange previews."""
+    from copy import deepcopy
+    from gk.agent import produce
+    from gk.agent.produce_guard import ProduceGuard
+
+    scene = {
+        "ms": 534,
+        "size": [540, 960],
+        "ts": 1798691525.0795941,
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "相談", "score": 1.0, "state": "secondary"},
+            {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基准 300", "score": 0.941, "state": "secondary"},
+            {"kind": "button", "box": [0.3889, 0.0729, 0.2222, 0.0333], "text": "520", "score": 0.996, "state": "dim"},
+            {"kind": "button", "box": [0.0815, 0.4823, 0.1926, 0.025], "text": "P 50 35", "score": 0.595, "state": "secondary"},
+            {"kind": "button", "box": [0.2963, 0.4823, 0.1926, 0.025], "text": "100", "score": 0.992, "state": "secondary"},
+            {"kind": "button", "box": [0.5111, 0.4823, 0.1926, 0.025], "text": "150", "score": 0.997, "state": "secondary"},
+            {"kind": "button", "box": [0.7259, 0.4823, 0.1926, 0.025], "text": "100", "score": 0.965, "state": "secondary"},
+            {"kind": "button", "box": [0.0815, 0.6271, 0.1926, 0.025], "text": "P 50 35", "score": 0.934, "state": "secondary"},
+            {"kind": "button", "box": [0.2963, 0.6271, 0.1926, 0.025], "text": "50", "score": 0.998, "state": "secondary"},
+            {"kind": "button", "box": [0.7259, 0.6271, 0.1926, 0.025], "text": "50", "score": 0.996, "state": "secondary"},
+            {"kind": "button", "box": [0.1296, 0.6813, 0.7407, 0.0375], "text": "持っているスキルカードの強化や削除ができます。", "score": 0.999, "state": "secondary"},
+            {"kind": "button", "box": [0.0741, 0.7292, 0.413, 0.0563], "text": "☃ 強化 100", "score": 0.558, "state": "primary"},
+            {"kind": "button", "box": [0.513, 0.7292, 0.413, 0.0563], "text": "削除 100", "score": 1.0, "state": "secondary"},
+            {"kind": "button", "box": [0.3333, 0.8167, 0.3352, 0.0625], "text": "交換する", "score": 0.998, "state": "dim"},
+            {"kind": "button", "box": [0.7852, 0.8167, 0.2148, 0.0625], "text": "終了", "score": 1.0, "state": "secondary"},
+            {"kind": "text", "box": [0.4463, 0.0385, 0.1556, 0.0312], "text": "14/30", "score": 0.993},
+            {"kind": "text", "box": [0.1685, 0.2292, 0.663, 0.024], "text": "Pポイントと交換するものを選んでください", "score": 0.998},
+            {"kind": "text", "box": [0.1389, 0.4688, 0.0778, 0.0187], "text": "SALE", "score": 0.994},
+            {"kind": "text", "box": [0.1333, 0.6125, 0.0889, 0.0219], "text": "SALE", "score": 0.985},
+            {"kind": "text", "box": [0.5852, 0.625, 0.0648, 0.0281], "text": "75", "score": 0.984},
+            {"kind": "tile", "box": [0.0907, 0.376, 0.1759, 0.1], "class": "card", "text": "スタンドプレ一", "score": 0.59},
+            {"kind": "tile", "box": [0.3037, 0.376, 0.1778, 0.1], "class": "card", "text": "おまもりミラクル", "score": 0.474},
+            {"kind": "tile", "box": [0.5185, 0.376, 0.1778, 0.1], "class": "card", "text": "バズワード", "score": 0.778},
+            {"kind": "tile", "box": [0.7333, 0.376, 0.1778, 0.1], "class": "card", "text": "コール&レスポンス", "score": 0.836},
+            {"kind": "tile", "box": [0.0907, 0.5208, 0.1759, 0.1], "class": "drink", "text": "ビタミンドリンク", "score": 0.987},
+            {"kind": "tile", "box": [0.3056, 0.5208, 0.1778, 0.1], "class": "drink", "text": "初星水", "score": 0.989},
+            {"kind": "tile", "box": [0.5185, 0.5208, 0.1778, 0.1], "class": "drink", "text": "パワフル漢方ドリンク", "score": 0.963},
+            {"kind": "tile", "box": [0.7333, 0.5208, 0.1778, 0.1], "class": "drink", "text": "烏龍茶", "score": 1.0},
+        ],
+    }
+    st = ProduceState(
+        run_id="w74d-replay",
+        idol="紫雲清夏【Tame-Lie-One-Step】",
+        plan="センス",
+        week=8,
+        stamina=14,
+        max_stamina=30,
+        p_points=520,
+        deck=[
+            "パフォーマンスの基本", "パフォーマンスの基本", "落ち着きの基本", "思考の基本",
+            "タイミングの基本", "リアクションの基本", "眠気", "ワンモアステップ", "存在感",
+            "深呼吸", "準備運動", "準備運動", "大胆不敵", "魅惑の視線+", "アイドル宣言+",
+            "奥義、受け流し！+", "飛躍+", "静かな意志+", "覚醒", "国民的アイドル",
+        ],
+        drinks=["ブーストエキス", "ミックススムージー", "ブーストエキス"],
+        terminal_version=1,
+    )
+    st.run_data_dir = tmp_path
+
+    seen_choices: list[list[dict]] = []
+
+    def fake_eval(_state, choices, _deals):
+        seen_choices.append(list(choices))
+        up_idx = next(i for i, c in enumerate(choices) if c.get("kind") == "upgrade")
+        return {
+            "best_index": up_idx,
+            "ranked": [
+                {
+                    "index": i,
+                    "mean_grade": 16500.0 if i == up_idx else 15828.5,
+                    "delta_vs_base": 671.5 if i == up_idx else 0.0,
+                }
+                for i in range(len(choices))
+            ],
+        }
+
+    with patch.object(terminal, "evaluate", side_effect=fake_eval):
+        rep = produce.scout_scene(scene, st, deals=4)
+
+    assert rep["screen"] == "consult"
+    assert rep["parsed"]["incompatible_tiles"] == ["おまもりミラクル"]
+    eval_cards = [c["name"] for c in seen_choices[0] if c["kind"] == "card"]
+    assert eval_cards == ["スタンドプレー", "バズワード", "コール＆レスポンス"]
+    assert "おまもりミラクル" not in eval_cards
+    tap = rep["planned_tap"]
+    assert tap is not None and tap["label"] == "☃ 強化 100"
+    verdict = ProduceGuard().check_tap(produce._as_view(scene), tap["label"], tap["point"])
+    assert verdict["decision"] == "allow", verdict
+
+    # Fail-closed negative: if `交換する` is primary with a mismatched selected preview,
+    # never fall through to an unverified exchange tap even after filtering off-plan tiles.
+    confirm_scene = deepcopy(scene)
+    for el in confirm_scene["elements"]:
+        if el.get("text") == "交換する":
+            el["state"] = "primary"
+    st_bad = deepcopy(st)
+    st_bad.consult_selected_target = {"kind": "buy_card", "target": "バズワード", "price": 150, "terminal": True}
+    with patch.object(terminal, "evaluate", side_effect=fake_eval):
+        rep_bad = produce.scout_scene(confirm_scene, st_bad, deals=4)
+    assert rep_bad["planned_tap"] is None
+    assert rep_bad["recommendation"]["action"] == "wait_shop"

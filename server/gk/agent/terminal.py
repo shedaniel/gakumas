@@ -1117,6 +1117,32 @@ def reconcile_offered_unique_cards(
     return []
 
 
+def _card_buy_legal(state, name: str, card_db: dict) -> bool:
+    """Mirror `future_deck::Action::legal` for shop card purchases."""
+    info = _card_info(name, card_db)
+    if not info:
+        return False
+    plan = state.resolve_plan() if hasattr(state, "resolve_plan") else getattr(state, "plan", None)
+    if plan:
+        from gk.agent import slot20
+        if not slot20.plan_allows(plan, info.get("plan")):
+            return False
+    if _is_unique_card(name, card_db):
+        base = name.removesuffix("+")
+        if base in state.deck or base + "+" in state.deck:
+            return False
+    if str(info.get("rarity") or "").lower() == "legend":
+        settings = (produce_master.load_hajime_legend() or {}).get("scenario", {}).get("settings") or {}
+        max_legend = max(0, int(settings.get("max_legend_card_count", 1)))
+        held_legend = sum(
+            1 for c in state.deck
+            if str(_card_info(c, card_db).get("rarity") or "").lower() == "legend"
+        )
+        if held_legend >= max_legend:
+            return False
+    return True
+
+
 def shop(state, cs, cards, drinks, deals, slot_key):
     options = [{"kind": "exit"}]
     choices = [{"kind": "save"}]
@@ -1131,10 +1157,8 @@ def shop(state, cs, cards, drinks, deals, slot_key):
                 continue
             if resolve.rules_canonical(kind, offer.el.text) not in (offer.name, offer.name.removesuffix("+")):
                 raise ValueError("unverified shop offer")
-            if kind == "card" and _is_unique_card(offer.name, card_db):
-                base = offer.name.removesuffix("+")
-                if base in state.deck or base + "+" in state.deck:
-                    continue
+            if kind == "card" and not _card_buy_legal(state, offer.name, card_db):
+                continue
             choice = dict(kind=kind, name=offer.name, price=offer.price)
             option = dict(kind="buy_"+kind, target=offer.name, price=offer.price, label=offer.el.text,
                           point=list(offer.el.centre), slot=slot_key(offer.el.centre))
