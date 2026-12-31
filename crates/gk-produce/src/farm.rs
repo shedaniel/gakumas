@@ -41,6 +41,11 @@ pub enum RewardOffer {
         #[serde(default)]
         price: i32,
     },
+    Upgrade {
+        index: usize,
+        #[serde(default)]
+        price: i32,
+    },
     #[serde(other)]
     Other,
 }
@@ -89,11 +94,47 @@ impl FarmPolicy {
         Ok(())
     }
 
-    fn wants(&self, s: &FarmState, name: &str) -> bool {
-        let matches = |other: &String| base_name(other) == base_name(name);
-        self.targets.iter().any(matches)
-            && !self.banned.iter().any(matches)
-            && !s.acquired.iter().any(matches)
+    // POLICY[FARM-06] A base target accepts either grade. An explicit + target
+    // prefers the finished card to a first base copy that still needs upgrading.
+    fn target_priority(&self, s: &FarmState, offer: &RewardOffer) -> Option<(bool, i32)> {
+        let (name, price, upgrade) = match offer {
+            RewardOffer::Card { name, price } => (name, *price, false),
+            RewardOffer::Upgrade { index, price } => (s.deck.get(*index)?, *price, true),
+            _ => return None,
+        };
+        let base = base_name(name);
+        let target = self.targets.iter().find(|t| base_name(t) == base)?;
+        let needs_upgrade = target.ends_with('+');
+        if self.banned.iter().any(|c| base_name(c) == base)
+            || (upgrade && (!needs_upgrade || name.ends_with('+')))
+            || s.acquired
+                .iter()
+                .any(|c| base_name(c) == base && (!needs_upgrade || c == target))
+        {
+            return None;
+        }
+        let prerequisite = needs_upgrade && !upgrade && name == base;
+        if prerequisite && s.acquired.contains(name) {
+            return None;
+        }
+        Some((prerequisite, price))
+    }
+
+    fn best_target(
+        &self,
+        s: &FarmState,
+        offers: &[RewardOffer],
+        prices: std::ops::RangeInclusive<i32>,
+    ) -> Option<usize> {
+        offers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, offer)| {
+                let (prerequisite, price) = self.target_priority(s, offer)?;
+                prices.contains(&price).then_some((prerequisite, price, i))
+            })
+            .min()
+            .map(|(_, _, i)| i)
     }
 
     // POLICY[FARM-01] Missing, invalid or insufficient survival evidence requires evaluation.
@@ -125,10 +166,7 @@ pub fn decide_reward(p: &FarmPolicy, s: &FarmState, offers: &[RewardOffer]) -> F
     if !p.safe(s) {
         return defer("exam risk");
     }
-    if let Some(i) = offers
-        .iter()
-        .position(|o| matches!(o, RewardOffer::Card { name, price: 0 } if p.wants(s, name)))
-    {
+    if let Some(i) = p.best_target(s, offers, 0..=0) {
         return pick(i, "missing target");
     }
     let capped = p
@@ -174,20 +212,15 @@ pub fn decide_shop(p: &FarmPolicy, s: &FarmState, options: &[ShopOption]) -> Far
     if !p.safe(s) {
         return defer("exam risk");
     }
-    let target = options
-        .iter()
-        .enumerate()
-        .filter_map(|(i, o)| match o {
-            ShopOption::Card { name, price }
-                if (1..=s.p_points).contains(price) && p.wants(s, name) =>
-            {
-                Some((*price, i))
-            }
-            _ => None,
-        })
-        .min();
-    if let Some((_, i)) = target {
-        return pick(i, "buy missing target");
+    if let Some(i) = p.best_target(s, options, 1..=s.p_points) {
+        return pick(
+            i,
+            if matches!(options[i], ShopOption::Upgrade { .. }) {
+                "upgrade missing target"
+            } else {
+                "buy missing target"
+            },
+        );
     }
     options
         .iter()
@@ -257,6 +290,52 @@ mod tests {
             decide_reward(&p, &s, &offers[..2]),
             FarmDecision::Defer { .. }
         ));
+    }
+
+    #[test]
+    fn plus_target_prioritizes_the_upgrade_without_repeating_the_base() {
+        let (mut p, mut s) = fixture();
+        p.targets[0].push('+');
+        let offers = [
+            RewardOffer::Save,
+            RewardOffer::Card {
+                name: "情熱ターン".into(),
+                price: 0,
+            },
+            RewardOffer::Card {
+                name: "情熱ターン+".into(),
+                price: 0,
+            },
+        ];
+        assert_eq!(decide_reward(&p, &s, &offers), pick(2, "missing target"));
+        assert_eq!(
+            decide_reward(&p, &s, &offers[..2]),
+            pick(1, "missing target")
+        );
+        s.acquired.push("情熱ターン".into());
+        s.deck.push("情熱ターン".into());
+        assert_eq!(decide_reward(&p, &s, &offers[..2]), pick(0, "pool cap"));
+        assert_eq!(decide_reward(&p, &s, &offers), pick(2, "missing target"));
+        let shop = [
+            ShopOption::Save,
+            ShopOption::Upgrade { index: 1, price: 5 },
+            ShopOption::Upgrade {
+                index: 0,
+                price: 50,
+            },
+        ];
+        assert_eq!(
+            decide_shop(&p, &s, &shop),
+            pick(2, "upgrade missing target")
+        );
+        s.p_points = 49;
+        assert_eq!(decide_shop(&p, &s, &shop), pick(0, "exit shop"));
+        s.p_points = 50;
+        s.acquired[1].push('+');
+        assert_eq!(decide_shop(&p, &s, &shop), pick(0, "exit shop"));
+        assert_eq!(decide_reward(&p, &s, &offers), pick(0, "pool cap"));
+        p.targets[0].pop();
+        assert_eq!(decide_reward(&p, &s, &offers), pick(0, "pool cap"));
     }
 
     #[test]

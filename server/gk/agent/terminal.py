@@ -1250,6 +1250,10 @@ def deck_actions(state, actions, deals, skip):
             raise ValueError(f"missing deck copy for {name}")
         labels.append(label)
         choices.append(dict(action, index=state.deck.index(name)))
+    # Only the free, mandatory picker. Paid upgrades use the verified shop menu.
+    if not skip and choices and all(c["kind"] == "upgrade" and not c.get("price") for c in choices):
+        if decision := farm.decide(state, "reward", choices):
+            return [], decision
     if any(c.get("kind") == "change" for c in choices):
         max_deals, evpi_eval = _adaptive_budget(state)
         with _adaptive_refinement(choices, deals, max_deals=max_deals, evpi_eval=evpi_eval):

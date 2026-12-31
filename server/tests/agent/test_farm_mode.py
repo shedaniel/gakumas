@@ -76,6 +76,59 @@ def test_real_grants_only_and_delete_preserves_pool():
     trial = terminal._trial_state(s)
     trial.add_card("情熱ターン")
     s.note_card_acquired()  # Legacy counter replay.
+    assert s.acquired_cards == ["存在感+"]
+
+
+def test_upgrade_target_uses_real_grants_and_verified_shop_or_free_picker():
+    s = state(pass_estimate=1.0, p_points=40, deck=["飛躍"])
+    _, s.farm_policy = farm.settings({"mode": "farm", "farm_policy": json.dumps(
+        dict(POLICY, targets=["情熱ターン+"]))})
+    _, audit = terminal.rewards(s, ["情熱ターン", "情熱ターン+"], 8, "card", True)
+    assert audit["best_index"] == 2
+    s.add_card("情熱ターン")
+    _, audit = terminal.rewards(s, ["情熱ターン"], 8, "card", True)
+    assert audit["best_index"] == 0
+    shop = NS(upgrade_el=NS(state="", text="強化", centre=(.2, .3)), upgrade_cost=40,
+              delete_el=None, delete_cost=None)
+    best, audit, _ = terminal.shop(s, shop, [], [], 8, list)
+    assert best[0]["kind"] == "upgrade" and best[0]["target"] == "情熱ターン"
+    assert audit["farm_rule"] == "upgrade missing target"
+    s.p_points -= 1
+    assert not terminal.shop(s, shop, [], [], 8, list)[0]
+    target = El("tile", (.55, .57, .17, .1), "情熱ターン", tile_class="card")
+    view = View([
+        El("button", (.0, .02, .39, .04), "強化", "secondary"),
+        El("button", (.32, .87, .36, .06), "強化", "dim"),
+        El("text", (.23, .17, .54, .03), "スキルカードが選択されていません"),
+        El("tile", (.22, .57, .17, .1), "飛躍", tile_class="card"),
+        target,
+    ], ts=1)
+    report = produce.scout_scene(view, s, deals=8)
+    assert report["recommendation"]["upgrade"] == target.text
+    assert report["planned_tap"]["point"] == list(target.centre)
+    assert report["parsed"]["terminal"]["farm_rule"] == "missing target"
+    assert s.acquired_cards == ["情熱ターン"]
+    assert s.upgrade_card("情熱ターン")
+    assert s.acquired_cards == ["情熱ターン+"]
+    assert s.delete_card("情熱ターン+")
+    restored = produce.ProduceState.from_dict(s.to_dict())
+    _, audit = terminal.rewards(restored, ["情熱ターン+"], 8, "card", True)
+    assert audit["best_index"] == 0 and audit["farm_rule"] == "pool cap"
+
+
+def test_unique_upgrade_reward_replaces_one_grant_without_inflating_pool():
+    s = state(pass_estimate=1.0)
+    starters = list(s.deck)
+    s.add_card("存在感")
+    s.add_card("存在感+")
+    assert s.acquired_cards == ["存在感+"]
+    assert s.deck == [*starters, "存在感+"]
+
+
+def test_normal_upgrade_preserves_original_grant_history():
+    s = produce.ProduceState("normal", plan="センス")
+    s.add_card("存在感")
+    assert s.upgrade_card("存在感")
     assert s.acquired_cards == ["存在感"]
 
 

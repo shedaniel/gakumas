@@ -616,7 +616,7 @@ impl PyProduceMaster {
     /// Evaluate two candidate memories in true `評価値` (`E[Eval]`) via paired CRN exam
     /// rollouts + `StatPlanner` stat-trajectory delta + resource valuation.
     #[staticmethod]
-    #[pyo3(signature = (lib, cand_a_json, cand_b_json, plan="", idol="", deals=24, seed0=5000, workers=1, model=None, master=None))]
+    #[pyo3(signature = (lib, cand_a_json, cand_b_json, plan="", idol="", deals=24, seed0=5000, workers=1, model=None, master=None, target_bonuses=None))]
     #[allow(clippy::too_many_arguments)]
     fn eval_memories<'py>(
         py: Python<'py>,
@@ -630,6 +630,7 @@ impl PyProduceMaster {
         workers: usize,
         model: Option<&PyDistillModel>,
         master: Option<&PyProduceMaster>,
+        target_bonuses: Option<BTreeMap<String, u32>>,
     ) -> PyResult<Py<PyAny>> {
         let cand_a: gk_produce::MemoryEvalCandidate = serde_json::from_str(cand_a_json)
             .map_err(|e| PyValueError::new_err(format!("invalid cand_a_json: {e}")))?;
@@ -658,6 +659,7 @@ impl PyProduceMaster {
                     master_arc.as_deref(),
                     opts,
                     model_arc.as_deref(),
+                    target_bonuses.as_ref(),
                 )
             })
             .map_err(|e| PyValueError::new_err(e.to_string()))?;

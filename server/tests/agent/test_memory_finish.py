@@ -200,6 +200,42 @@ def test_noise_band_tiebreaker_defers_to_stage_and_clear_lead_overrides_stage():
     assert -res_clear["produce_diff"] > res_clear["tie_band"]
 
 
+def test_memory_target_config_filters_owned_produce_cards_only(tmp_path):
+    run = SimpleNamespace(service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)))
+    assert memory_finish._memory_target_bonuses(run) == {}
+    targets = tmp_path / "produce" / "memory_targets.json"
+    inventory = tmp_path / "inventory" / "memories.json"
+    targets.parent.mkdir()
+    inventory.parent.mkdir()
+    targets.write_text(json.dumps({"星屑センセーション+": 993, "脚光+": 874}))
+    assert memory_finish._memory_target_bonuses(run) == {}
+    inventory.write_text(json.dumps({"memories": [
+        {"cards": [{"name": "脚光+", "produce": True}]},
+        {"cards": [{"name": "星屑センセーション+"}, {"name": "星屑センセーション", "produce": True}]},
+    ]}))
+    assert memory_finish._memory_target_bonuses(run) == {"星屑センセーション+": 993}
+    targets.write_text(json.dumps({"脚光+": -1}))
+    assert memory_finish._memory_target_bonuses(run) == {}
+
+
+def test_memory_targets_exact_bonus_both_sides_and_no_target_parity():
+    base = _make_profile("星屑センセーション", init_p_points=20)
+    up = _make_profile("星屑センセーション+")
+    opts = dict(plan="ロジック", deals=8)
+    plain = memory_finish.compare_memories(base, up, **opts)
+    assert plain["pick"] == "before"
+    assert plain == memory_finish.compare_memories(base, up, target_bonuses={}, **opts)
+    targets = {"星屑センセーション+": 993}
+    for a, b, expected, side in [(base, up, "after", "b"), (up, base, "before", "a")]:
+        scored = memory_finish.compare_memories(a, b, target_bonuses=targets, **opts)
+        assert scored["pick"] == expected
+        assert scored[f"produce_detail_{side}"]["target_bonus"] == 993
+        assert abs(scored["produce_diff"]) == pytest.approx(plain["produce_diff"] + 993)
+        assert scored["paired_se"] == plain["paired_se"]
+    off_plan = memory_finish.compare_memories(base, up, plan="センス", deals=8, target_bonuses=targets)
+    assert "target_bonus" not in off_plan["produce_detail_b"]
+
+
 def test_score_memory_produce_returns_eval_scale_and_breakdown():
     prof = _make_profile("魅惑のパフォーマンス+", init_p_points=30, param_bonuses=[("ビジュアル", 2.5)])
     score, detail = memory_finish.score_memory_produce(prof, plan="センス", deals=12)
@@ -692,7 +728,7 @@ def test_memory_confirm_modal_safety_guards_reject_spend_and_mismatch(monkeypatc
     assert memory_finish.is_memory_generate_screen(unexpected_gen) is False
 
 
-def test_run_auto_memory_waits_for_memory_confirm_modal_to_clear_without_double_tap_or_home_cancel(monkeypatch):
+def test_run_auto_memory_waits_for_memory_confirm_modal_to_clear_without_double_tap_or_home_cancel(monkeypatch, tmp_path):
     """Regression test for Run #3 in `run_auto_memory`: after confirming `決定` on the comparison
     screen and tapping `生成する` on `メモリー確定確認`, `run_auto_memory` must NOT double-tap
     `生成する` or invoke `home()` (which would tap `×キャンセル`) while `メモリー確定確認` is still visible."""
@@ -726,14 +762,13 @@ def test_run_auto_memory_waits_for_memory_confirm_modal_to_clear_without_double_
     )
 
     async def _fake_ensure_bundles(r, v, bundle_a, bundle_b, guard=None):
-        return v, {"main": v}, {"main": v}, "before"
+        return v, _make_profile("星屑センセーション+"), _make_profile("星屑センセーション"), "before"
 
     monkeypatch.setattr(memory_finish, "_ensure_comparison_bundles", _fake_ensure_bundles)
-    monkeypatch.setattr(
-        memory_finish,
-        "compare_memories",
-        lambda a, b, **kw: {"pick": "before", "reason": "test pick before"},
-    )
+    (tmp_path / "produce").mkdir()
+    (tmp_path / "inventory").mkdir()
+    (tmp_path / "produce/memory_targets.json").write_text(json.dumps({"星屑センセーション+": 993}))
+    (tmp_path / "inventory/memories.json").write_text(json.dumps({"memories": []}))
 
     class _AutoConfirmRun:
         def __init__(self, views):
@@ -763,7 +798,8 @@ def test_run_auto_memory_waits_for_memory_confirm_modal_to_clear_without_double_
             return home_view
 
     run = _AutoConfirmRun([compare_view, modal_1, modal_2_still_up, modal_3_dimmed, summary_view, home_view])
-    res = asyncio.run(memory_finish.run_auto_memory(run, mode="reroll"))
+    res = asyncio.run(memory_finish.run_auto_memory(run, mode="reroll", data_dir=tmp_path))
+    assert res["comparison"]["produce_detail_a"]["target_bonus"] == 993
     assert "finished produce-memory (before); Home verified" in res["summary"]
     assert [lbl for lbl, _ in run.taps] == ["決定", "生成する", "次へ"]
     assert run.home_called_on_idx == []

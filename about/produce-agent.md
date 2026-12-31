@@ -17,9 +17,22 @@ The agent aims to compare the moves available now and find stronger plays, inclu
 A reward can appear under a temporary item message. When the card titles match the confirmed pick and the deck gained one copy, the controller dismisses the card without adding it again. On resume, a drink reveal that conflicts with the recorded receive action stops the run for review.
 
 The controller can reread an uncertain screen and check it against what it already knows. For some decisions it can take a conservative option, such as leaving a shop without buying. It records each such choice and allows up to six across a campaign, including resumes. If it still cannot verify a target, it stops and saves a local replay when possible. A guard refusal still stops input. See the [recovery guide](../docs/setup.md#verify-produce-recovery-offline) for offline checks.
+## Comparing the two Kotone cards
+
+In the [Wave 76B simulation](../docs/waves/wave-76b.md), 世界一可愛い私 with 白線's
+memories and rental やっと見つけたぞ！ averaged 16,249 points and passed 54 of
+64 Finals. The updated ガラクタロード setup passed 40. The rental change
+alone had a smaller, less certain effect than the choice of Kotone card.
+
 ## Farming a memory card
 
+In normal play, you can [give missing cards a bonus](../docs/setup.md#optional-memory-targets-and-kotone-replay)
+when comparing the two generated memories. A bonus for an upgraded card applies
+only to that version. Remove targets after a hit if the inventory scan is stale.
+
 The experimental farm mode lets you name cards you want to see on Memory A.
+A plain name accepts either version. Add `+` to seek the upgrade. A base copy
+then remains a step toward the goal, and the agent favors a legal upgrade.
 When the weekly forecast suggests the exams are safe, it favors missing targets,
 skips optional off-target cards and can leave the shop early. If the forecast is
 uncertain, it compares the available choices. It keeps Memory A and allows only

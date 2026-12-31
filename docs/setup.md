@@ -1715,3 +1715,34 @@ python3 tools/check_policy_tags.py
 The benchmark uses synthetic W17 snapshots, the Rust simulator and the checked-in
 card rules. It needs no game, service, account input or saved campaign. See
 [the argument schema](architecture.md#memory-farm-mode) before using farm mode.
+
+### Optional memory targets and Kotone replay
+
+For automatic memory comparisons, optionally create
+`$GK_DATA/produce/memory_targets.json` as a UTF-8 JSON object. Use exact
+catalog spellings and positive whole evaluation points. This example reflects
+the Wave 76B account hypotheses for 白線, かなえ and ガラクタロード respectively.
+
+```json
+{"星屑センセーション+": 993, "脚光+": 874, "せのびの魔法+": 794}
+```
+
+Review ownership first. The controller filters marked Produce cards in
+`$GK_DATA/inventory/memories.json` at comparison time. An incomplete scan cannot
+exclude unseen copies. Remove acquired entries or refresh the inventory after
+a hit. Omit the file for the original scoring. For a dedicated farm run use
+`targets` in the existing [farm policy](architecture.md#memory-farm-mode)
+instead. Include the trailing `+` to require an upgrade.
+
+Reproduce the [Wave 76B experiment](waves/wave-76b.md) from the repo root with
+the same inventory, master extract and saved `produce/loadout_hakusen.json`
+and `produce/loadout_kotone_garakuta.json`. The latter must retain its search
+report's `candidates.memories` records. Use a fresh output directory.
+The tool writes only local simulation reports and seed traces.
+
+```sh
+export GK_DATA=/media/gakumas/data
+cargo build --release -p gk-produce --bin produce_sim
+python3 tools/kotone_loadout.py target/kotone-76b
+python3 tools/kotone_loadout.py target/kotone-76b --report-only
+```

@@ -2089,6 +2089,34 @@ def _profile_to_eval_candidate(profile: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _memory_target_bonuses(r: Run, data_dir: Path | None = None) -> dict[str, int]:
+    """Read optional account preferences and exclude already owned Produce cards."""
+    from gk.agent.slot20 import memory_card
+
+    root = data_dir or getattr(getattr(getattr(r, "service", None), "cfg", None), "data", None)
+    if root is None:
+        return {}
+    path = Path(root) / "produce" / "memory_targets.json"
+    if not path.is_file():
+        return {}
+    try:
+        targets = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(targets, dict) or any(
+            not name or type(value) is not int or not 0 < value <= 0xFFFFFFFF
+            for name, value in targets.items()
+        ):
+            raise ValueError("expected a card name to positive integer bonus map")
+        inventory = json.loads((Path(root) / "inventory" / "memories.json").read_text(encoding="utf-8"))
+        memories = inventory["memories"]
+        if not isinstance(memories, list):
+            raise ValueError("expected a memories list")
+        owned = {card.get("name") for m in memories if (card := memory_card(m)).get("produce") is True}
+        return {name: value for name, value in targets.items() if name not in owned}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        log.warning("Memory target bonuses disabled for %s: %s", path, exc)
+        return {}
+
+
 def _eval_memory_pair_rust(
     prof_a: Mapping[str, Any],
     prof_b: Mapping[str, Any],
@@ -2097,6 +2125,7 @@ def _eval_memory_pair_rust(
     idol: str = "",
     deals: int = MEMORY_EVAL_DEFAULT_DEALS,
     seed0: int = MEMORY_EVAL_DEFAULT_SEED0,
+    target_bonuses: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Run Rust `gk-produce` paired CRN `E[Eval]` evaluation for two candidate memories."""
     from gk.exam import _rust, produce_master
@@ -2124,6 +2153,7 @@ def _eval_memory_pair_rust(
             workers=_rust.rust_workers(),
             model=model,
             master=master,
+            **({"target_bonuses": dict(target_bonuses)} if target_bonuses else {}),
         )
     )
 
@@ -2136,6 +2166,7 @@ def _format_produce_detail(profile: Mapping[str, Any], breakdown: Mapping[str, A
         "exam_pt_mean": float(breakdown.get("exam_pt_mean", 0.0)),
         "stat_eval": float(breakdown.get("stat_eval", 0.0)),
         "resource_eval": float(breakdown.get("resource_eval", 0.0)),
+        **({"target_bonus": breakdown["target_bonus"]} if "target_bonus" in breakdown else {}),
         "plan": plan,
         "idol": idol,
         "produce_card": str(breakdown.get("resolved_card") or profile.get("produce_card") or ""),
@@ -2217,6 +2248,7 @@ def compare_memories(
     tie_margin: float | None = None,
     deals: int = MEMORY_EVAL_DEFAULT_DEALS,
     seed0: int = MEMORY_EVAL_DEFAULT_SEED0,
+    target_bonuses: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """Deterministically pick `'before'` (Memory A) or `'after'` (Memory B).
 
@@ -2237,7 +2269,9 @@ def compare_memories(
         else extract_memory_profile(bundle_or_profile_b, plan=plan)
     )
 
-    pair = _eval_memory_pair_rust(prof_a, prof_b, plan=plan, idol=idol, deals=deals, seed0=seed0)
+    pair = _eval_memory_pair_rust(
+        prof_a, prof_b, plan=plan, idol=idol, deals=deals, seed0=seed0, target_bonuses=target_bonuses,
+    )
     resolved_plan = str(pair.get("plan") or plan)
     resolved_idol = str(pair.get("idol") or idol)
     prod_detail_a = _format_produce_detail(prof_a, pair["cand_a"], plan=resolved_plan, idol=resolved_idol)
@@ -2493,7 +2527,6 @@ async def run_auto_memory(
     - If `再生成` is dimmed, 0 remaining, or opens a modal requiring ジュエル/unsafe cost,
       cancels safely and keeps Memory A cleanly back to Home.
     """
-    del data_dir
     from gk.agent.actions import Failed
     from gk.agent.produce import (
         MEMORY_GENERATE_RETRY_HOLD_S,
@@ -2740,7 +2773,10 @@ async def run_auto_memory(
                 v, bundle_a, bundle_b, carousel_known_side = await _ensure_comparison_bundles(
                     r, v, bundle_a, bundle_b, guard=guard
                 )
-                comparison = compare_memories(bundle_a, bundle_b, plan=plan, idol=idol)
+                comparison = compare_memories(
+                    bundle_a, bundle_b, plan=plan, idol=idol,
+                    target_bonuses=_memory_target_bonuses(r, data_dir) if want_reroll else None,
+                )
                 chosen_pick = str(comparison["pick"])
                 await r.step(f"auto memory compare picked {chosen_pick}: {comparison['reason']}")
 
@@ -3160,6 +3196,7 @@ async def _run_choose(r: Run, pick: str) -> str:
                         bundle_b,
                         plan=str(r.args.get("plan", "")),
                         idol=str(r.args.get("idol", "")),
+                        target_bonuses=_memory_target_bonuses(r),
                     )
                     pick = str(auto_comparison["pick"])
                     await r.step(f"auto memory compare picked {pick}: {auto_comparison['reason']}")

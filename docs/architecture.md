@@ -3352,8 +3352,13 @@ mode or policy. Existing checkpoints default to normal.
 `ProduceState` persists `run_mode`, `farm_policy` (normalized object or null),
 `acquired_cards` (ordered, initially empty) and `pass_estimate` (fraction or null)
 in run JSON. Campaign and shop restores retain all four. Grants and change receipts
-append to the acquisition list. Starter decks, upgrades, inventory reconciliation,
-deletes and challenge counter replay leave it unchanged.
+append to the acquisition list. In farm mode a confirmed upgrade (including a unique card
+replaced by a `+` reward) promotes one recorded base grant in place. Starter decks,
+inventory reconciliation, deletes and challenge counter replay leave the list unchanged.
+A base target accepts either version. A `+` target remains open after a base grant.
+A verified `upgrade` choice carries a zero-based deck `index` and, for shops, a
+positive `price`. The free picker uses the reward path. Farm shortcuts report no
+rollout ranking and the free picker's `delta_vs_base` is null in that case.
 
 The Python adapter in `server/gk/agent/farm.py` calls `farm_validate_policy(policy_json)`
 on the native extension and `farm_decide(kind, policy_json, state_json, offers_json)`
@@ -3370,3 +3375,16 @@ retries still need the existing positive decision and proof of a free payment.
 When Memory A is captured, finish records its extracted card in
 `history[].memory_outcome.produce_card`. Missing or unreadable values are unknown
 and should be reported separately from misses.
+
+### Normal memory target bonuses
+
+The automatic reroll comparison and automatic choice on a resumed comparison
+read the optional [account target file](setup.md#optional-memory-targets-and-kotone-replay).
+Only explicitly marked Produce cards in the memory inventory suppress an exact
+target. The last scan can be incomplete. A missing or invalid file disables bonuses.
+`compare_memories` and `PyProduceMaster.eval_memories` take an optional
+`target_bonuses` map of canonical card names to unsigned 32-bit evaluation points.
+Direct callers supply only unowned targets. Rust applies the constant before
+paired statistics and includes `target_bonus` only for a hit in the candidate
+breakdown and corresponding `produce_detail_a` or `produce_detail_b`. A target
+does not request regeneration, change payment rules or override manual choices.

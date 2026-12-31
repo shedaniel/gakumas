@@ -19,6 +19,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 |---|---|---|---|---|---|---|
 | 76C | 2027-01-01 | Idol carousel yen OCR | Verified offline | Report commit | Step 24 replay allowed both navigation labels. Clean price labels blocked. 161 guard tests passed. | [76C](wave-76c.md) |
 | 76A | 2027-01-01 | Safe お知らせ dismissal and memory identity | Offline verified | Report commit | Saved Home replay selected only 閉じる. Five repaired or new formations passed both setup steps and Rust terminal replay. | [76A](wave-76a.md) |
+| 76B | 2027-01-01 | Target-aware memory selection and Kotone loadouts | Verified offline | Report commit | 世界一可愛い私 with 白線 memories and rental 0079 scored 16,249 ± 193, Final 54/64. Borrowing 白線 unchanged beat original ガラクタロード by 1,970 ± 333. | [76B](wave-76b.md) |
 | 75J | 2026-12-31 | Anchor-derived setup gestures | Offline | Report commit | 44 setup and rental tests, 47 Produce checks and 52 AccountGuard tests passed. | [75J](wave-75j.md) |
 | 75I | 2026-12-31 | AccountGuard archive replay | Verified offline | See report | 5,469 → 4,237 denials across 12,213 exact matches. 5,722 unscored. Shadow stays on. | [75I](wave-75i.md) |
 | 75H | 2026-12-31 | Battle SKIP plate and 元気 OCR | Verified offline | See report | 958/967 HUD frames detected and 0/520 false accepts. Short shield reads require two agreeing fresh crops. | [75H](wave-75h.md) |

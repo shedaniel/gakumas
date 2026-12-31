@@ -158,8 +158,11 @@ pub struct MemoryEvalCandidate {
 /// Detailed `E[Eval]` breakdown for a single candidate memory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryCandidateBreakdown {
-    /// Total expected final `評価値` (`base_eval + stat_eval + exam_eval + resource_eval`).
+    /// Total expected final `評価値` (`base_eval + stat_eval + exam_eval + resource_eval + target_bonus`).
     pub total_eval: f64,
+    /// Configured marginal value of an unowned, exact Produce card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_bonus: Option<u32>,
     /// Mean simulated exam `評価値` delta vs baseline deck across paired CRN deals.
     pub exam_eval: f64,
     /// Mean raw Final exam Pt across paired CRN deals.
@@ -232,19 +235,22 @@ fn parse_percent_prob(line: &str) -> Option<f64> {
     None
 }
 
-fn resolve_card_name<'a>(raw: &str, cards: &'a BTreeMap<String, Card>) -> Option<&'a str> {
+fn resolve_card_name<'a>(
+    raw: &str,
+    cards: &'a BTreeMap<String, Card>,
+    targets: Option<&BTreeMap<String, u32>>,
+) -> (Option<&'a str>, Option<u32>) {
     let trimmed = raw.trim().replace('＋', "+");
     if trimmed.is_empty() {
-        return None;
+        return (None, None);
     }
-    if let Some((k, _)) = cards.get_key_value(&trimmed) {
-        return Some(k.as_str());
+    if let Some((name, _)) = cards.get_key_value(&trimmed) {
+        let bonus = targets.and_then(|m| m.get(name)).copied().filter(|&v| v > 0);
+        return (Some(name), bonus);
     }
-    let base = trimmed.trim_end_matches('+');
-    if let Some((k, _)) = cards.get_key_value(base) {
-        return Some(k.as_str());
-    }
-    None
+    // An unknown upgrade can still be simulated as its base, but cannot earn a bonus.
+    let base = cards.get_key_value(trimmed.trim_end_matches('+'));
+    (base.map(|(name, _)| name.as_str()), None)
 }
 
 fn starter_deck_for(plan: &str, family: &str) -> &'static [&'static str] {
@@ -587,13 +593,14 @@ pub fn eval_memory_pair(
     master: Option<&ProduceMaster>,
     opts: RolloutOptions,
     model: Option<&DistillModel>,
+    target_bonuses: Option<&BTreeMap<String, u32>>,
 ) -> Result<MemoryPairEval, ProduceError> {
     let idol_trimmed = idol_arg.trim();
     let idol_opt = (!idol_trimmed.is_empty()).then_some(idol_trimmed);
     let idol_info = idol_opt.and_then(|name| master.and_then(|m| m.idol_plan(name)));
 
-    let card_a_name = resolve_card_name(&cand_a.produce_card, cards);
-    let card_b_name = resolve_card_name(&cand_b.produce_card, cards);
+    let (card_a_name, bonus_a) = resolve_card_name(&cand_a.produce_card, cards, target_bonuses);
+    let (card_b_name, bonus_b) = resolve_card_name(&cand_b.produce_card, cards, target_bonuses);
 
     // Resolve run plan: explicit arg -> idol master plan -> candidate cards' plan -> default Sense.
     let plan: &'static str = normalize_plan(plan_arg)
@@ -684,6 +691,10 @@ pub fn eval_memory_pair(
 
     let in_plan_a = card_in_plan(card_a_name);
     let in_plan_b = card_in_plan(card_b_name);
+
+    // POLICY[MEMORY-01] Only exact, in-plan Produce cards earn a configured bonus.
+    let bonus_a = bonus_a.filter(|_| in_plan_a);
+    let bonus_b = bonus_b.filter(|_| in_plan_b);
 
     let deck_a = if in_plan_a {
         add_card_to_deck(&base_deck, card_a_name.unwrap(), cards, &empty_custom)
@@ -820,6 +831,8 @@ pub fn eval_memory_pair(
     let res_eval_a = compute_resource_eval(cand_a, plan, base_hp, master);
     let res_eval_b = compute_resource_eval(cand_b, plan, base_hp, master);
 
+    let fixed_a = base_eval + stat_eval_a + res_eval_a + f64::from(bonus_a.unwrap_or_default());
+    let fixed_b = base_eval + stat_eval_b + res_eval_b + f64::from(bonus_b.unwrap_or_default());
     let n = base_fin_pts.len().min(fin_pts_a.len()).min(fin_pts_b.len());
     let mut deal_evals_a = Vec::with_capacity(n);
     let mut deal_evals_b = Vec::with_capacity(n);
@@ -836,8 +849,8 @@ pub fn eval_memory_pair(
         exam_delta_sum_b += ev_b;
         fin_pt_sum_a += fin_pts_a[i];
         fin_pt_sum_b += fin_pts_b[i];
-        deal_evals_a.push(base_eval + stat_eval_a + res_eval_a + ev_a);
-        deal_evals_b.push(base_eval + stat_eval_b + res_eval_b + ev_b);
+        deal_evals_a.push(fixed_a + ev_a);
+        deal_evals_b.push(fixed_b + ev_b);
     }
 
     let nf = n.max(1) as f64;
@@ -845,7 +858,7 @@ pub fn eval_memory_pair(
     let mean_a = if n > 0 {
         deal_evals_a.iter().sum::<f64>() / nf
     } else {
-        base_eval + stat_eval_a + res_eval_a
+        fixed_a
     };
     let tie_band = (MEMORY_EVAL_TIE_Z * paired_se).max(MEMORY_EVAL_TIE_FLOOR);
     let within_noise_band = delta_eval.abs() <= tie_band;
@@ -858,6 +871,7 @@ pub fn eval_memory_pair(
         deals: n,
         cand_a: MemoryCandidateBreakdown {
             total_eval: round2(mean_a),
+            target_bonus: bonus_a,
             exam_eval: round2(exam_delta_sum_a / nf),
             exam_pt_mean: round2(fin_pt_sum_a / nf),
             stat_eval: round2(stat_eval_a),
@@ -870,6 +884,7 @@ pub fn eval_memory_pair(
         },
         cand_b: MemoryCandidateBreakdown {
             total_eval: round2(mean_b),
+            target_bonus: bonus_b,
             exam_eval: round2(exam_delta_sum_b / nf),
             exam_pt_mean: round2(fin_pt_sum_b / nf),
             stat_eval: round2(stat_eval_b),
@@ -916,7 +931,7 @@ mod tests {
             seed0: 5000,
             workers: 1,
         };
-        let res = eval_memory_pair(&cand, &cand, "センス", "", &cards, &drinks, None, opts, None)
+        let res = eval_memory_pair(&cand, &cand, "センス", "", &cards, &drinks, None, opts, None, None)
             .unwrap();
         assert_eq!(res.delta_eval, 0.0);
         assert_eq!(res.paired_se, 0.0);
@@ -959,6 +974,7 @@ mod tests {
             None,
             opts,
             None,
+            None,
         )
         .unwrap();
         assert!(r_sense.cand_b.card_in_plan);
@@ -979,6 +995,7 @@ mod tests {
             None,
             opts,
             None,
+            None,
         )
         .unwrap();
         assert!(r_logic.cand_b.card_in_plan);
@@ -998,6 +1015,7 @@ mod tests {
             &drinks,
             None,
             opts,
+            None,
             None,
         )
         .unwrap();
@@ -1030,13 +1048,52 @@ mod tests {
             workers: 1,
         };
         let res =
-            eval_memory_pair(&weak, &strong, "センス", "", &cards, &drinks, None, opts, None)
+            eval_memory_pair(&weak, &strong, "センス", "", &cards, &drinks, None, opts, None, None)
                 .unwrap();
         assert!(
             res.delta_eval > res.tie_band,
             "expected strong memory to beat weak outside noise band: {res:?}"
         );
         assert!(!res.within_noise_band);
+    }
+
+    #[test]
+    fn target_bonus_shifts_matched_deals_only_for_the_exact_upgrade() {
+        let (cards, drinks) = load_rules();
+        let base = MemoryEvalCandidate {
+            produce_card: "情熱ターン".into(),
+            ..Default::default()
+        };
+        let up = MemoryEvalCandidate {
+            produce_card: "情熱ターン+".into(),
+            ..Default::default()
+        };
+        let opts = RolloutOptions {
+            deals: 8,
+            seed0: 5000,
+            workers: 1,
+        };
+        let evaluate = |targets| {
+            eval_memory_pair(&base, &up, "センス", "", &cards, &drinks, None, opts, None, targets)
+                .unwrap()
+        };
+        let plain = evaluate(None);
+        let empty = BTreeMap::new();
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::to_value(evaluate(Some(&empty))).unwrap()
+        );
+        let targets = BTreeMap::from([(up.produce_card.clone(), 993)]);
+        let scored = evaluate(Some(&targets));
+        assert_eq!(scored.cand_a.deal_evals, plain.cand_a.deal_evals);
+        assert_eq!(scored.cand_a.target_bonus, None);
+        assert_eq!(scored.cand_b.target_bonus, Some(993));
+        for (new, old) in scored.cand_b.deal_evals.iter().zip(plain.cand_b.deal_evals) {
+            assert!((new - old - 993.0).abs() < 1e-8);
+        }
+        assert!((scored.delta_eval - plain.delta_eval - 993.0).abs() < 1e-8);
+        assert_eq!(scored.paired_se, plain.paired_se);
+        assert!(scored.delta_eval > scored.tie_band);
     }
 
     #[test]

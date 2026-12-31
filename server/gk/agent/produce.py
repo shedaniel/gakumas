@@ -5450,6 +5450,8 @@ class ProduceState:
                 self._note_uncustomized_copy_added(name, before_count, after_count)
             if len(self.deck) > before:  # an unchanged unique copy or upgrade never fires an acquisition
                 self.note_card_acquired(name)
+            elif after_count > before_count and name.endswith("+"):
+                self._note_acquired_upgrade(name)
             self.infer_plan()
 
     def add_item(self, name: str) -> None:
@@ -5476,6 +5478,14 @@ class ProduceState:
         key = resolve.card_key(name)
         return next((i for i, c in enumerate(self.deck) if resolve.card_key(c) == key), None)
 
+    def _note_acquired_upgrade(self, upgraded: str) -> None:
+        """Promote a farm grant in place without counting an upgrade as another draw."""
+        if self.run_mode != "farm":
+            return
+        base = upgraded.removesuffix("+")
+        if base in self.acquired_cards:
+            self.acquired_cards[self.acquired_cards.index(base)] = upgraded
+
     def upgrade_card(self, base_name: str) -> bool:
         base = resolve.card_key(base_name)
         base = base[:-1] if base.endswith("+") else base
@@ -5490,6 +5500,7 @@ class ProduceState:
             after_count = self.deck.count(up)
             if after_count > before_count:
                 self._note_uncustomized_copy_added(up, before_count, after_count)
+                self._note_acquired_upgrade(up)
             return True
         return False
 
@@ -13348,18 +13359,24 @@ def scout_scene(
                     return result
             else:
                 ranked = produce_pick.rank_upgrades(eval_cfg, upgradeable, deals=deals)
-            best = ranked[0]
-            matching_tiles = [c for c in pick_cands if c.name == best.candidate]
+            if ranked:
+                target = ranked[0].candidate
+                detail = f"delta={ranked[0].delta_vs_base:+.1f}"
+            else:
+                decision = result["parsed"]["terminal"]
+                target = upgradeable[decision["best_index"]]
+                detail = decision["farm_rule"]
+            matching_tiles = [c for c in pick_cands if c.name == target]
             chosen = next(
                 (
                     c for c in matching_tiles
-                    if not _is_picker_tile_disproved(st, "upgrade_pick", best.candidate, c.point)
+                    if not _is_picker_tile_disproved(st, "upgrade_pick", target, c.point)
                 ),
                 None,
             )
             result["recommendation"] = {
-                "upgrade": best.candidate,
-                "delta_vs_base": round(best.delta_vs_base, 2),
+                "upgrade": target,
+                "delta_vs_base": round(ranked[0].delta_vs_base, 2) if ranked else None,
                 "ranked": [_pick_eval_dict(ev) for ev in ranked],
                 "slot": _slot_key(chosen.point) if chosen is not None else None,
             }
@@ -13367,14 +13384,14 @@ def scout_scene(
                 result["planned_tap"] = {
                     "label": chosen.el.text,
                     "point": list(chosen.point),
-                    "reason": f"upgrade {chosen.name} (delta={best.delta_vs_base:+.1f})",
+                    "reason": f"upgrade {chosen.name} ({detail})",
                 }
             elif matching_tiles:
                 st.picker_last_tap = None
                 result["recommendation"] = {
                     "action": "wait_upgrade",
-                    "upgrade": best.candidate,
-                    "reason": f"all candidate tiles disproved for {best.candidate}",
+                    "upgrade": target,
+                    "reason": f"all candidate tiles disproved for {target}",
                 }
                 result["planned_tap"] = None
         elif (cancel_el := up.skip_el) is not None:
