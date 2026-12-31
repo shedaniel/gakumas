@@ -2452,7 +2452,7 @@ fn fnv1a(s: &str) -> u64 {
     h
 }
 
-fn base_name(n: &str) -> &str {
+pub(crate) fn base_name(n: &str) -> &str {
     n.trim_end_matches('+')
 }
 
@@ -6084,11 +6084,11 @@ pub fn summarize_batch(results: &[ProduceRunResult], elapsed_secs: f64) -> Batch
 mod item_tests;
 
 #[cfg(test)]
-mod offer_tests {
+pub(crate) mod offer_tests {
     use super::*;
     use std::path::PathBuf;
 
-    pub(super) fn load_env() -> Option<ProduceSimEnv> {
+    pub(crate) fn load_env() -> Option<ProduceSimEnv> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut cands = Vec::new();
         if let Ok(d) = std::env::var("GK_DATA") {

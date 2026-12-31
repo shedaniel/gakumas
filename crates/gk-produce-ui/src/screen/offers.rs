@@ -242,11 +242,25 @@ pub(super) fn extract_offers(
         } else {
             DescRegion::OfferBox
         };
-        let desc = collect_nearby_desc(items, idx, region);
-        let Some((matched, score)) =
-            match_catalogue_with_desc(&e.text, desc.as_deref(), entries, descs, 0.68)
-        else {
-            continue;
+        // A detector-confirmed card tile can have an exact catalogue title containing
+        // an effect keyword. Never extend this exception to fuzzy hits or free text.
+        let title = e.text.trim();
+        let exact_effect_title = kind == "card"
+            && e.kind == "tile"
+            && e.tile_class == kind
+            && !is_ui_noise_exact(&clean_text(title))
+            && EFFECT_LINE_MARKERS.iter().any(|m| title.contains(m))
+            && entries.iter().any(|(name, _)| name == title);
+        let (matched, score) = if exact_effect_title {
+            (title.to_owned(), 1.0)
+        } else {
+            let desc = collect_nearby_desc(items, idx, region);
+            let Some(hit) =
+                match_catalogue_with_desc(title, desc.as_deref(), entries, descs, 0.68)
+            else {
+                continue;
+            };
+            hit
         };
         // Reject cross-catalog fuzzy collisions: e.g. known P-drink `ブーストエキス`
         // must never substring-match the shorter skill card `ブースト` (0.7273).

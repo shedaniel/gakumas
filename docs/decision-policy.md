@@ -351,3 +351,18 @@ Version 1 uses paired final evaluation means, including saving points in a consu
 ### Terminal version 1 final visit
 
 When the W17 visit is verified, compare consultation, special guidance and enabled rest by mean final evaluation over the same worlds. The unchanged state is only a reference. Use the highest mean legal venue without waiting for approval or additional simulations solely for confidence. Retain the paired margin and standard error for review. This supersedes SHOP-04's abstention threshold for terminal version 1. The opt-in, observed resources, legality checks, matching selection and every transaction guard remain mandatory. Indexed customization receipts distinguish trained duplicate cards. Rest models the master's immediate HP recovery and may miss support effects. Selection by mean can overstate a noisy lead. Replay the 163723 segment and compare matched results before attributing improvements to this policy.
+
+## Opt-in memory farming (Wave 75F)
+
+These rules apply only to `produce-play` with `mode=farm`. The Rust functions live in
+`crates/gk-produce/src/farm.rs`. All options still go through the existing eligibility,
+receipt and input checks. The objective favors survival, then target acquisition and
+a smaller candidate pool. The policy is experimental.
+
+- POLICY[FARM-01] `FarmPolicy::safe` defers to terminal evaluation for missing or invalid evidence and rates below `pass_floor`. The weekly winner supplies the fraction of evaluated seeds clearing all exams. When a minimum final evaluation is requested, a missing or lower mean grade also invalidates that evidence. Small samples can overstate safety. Check the held-out pass fraction separately.
+- POLICY[FARM-02] `decide_reward` takes the first missing target even at the soft cap. Match base and upgraded spellings together. Otherwise skip when possible to avoid dilution. Below the cap, a single unbanned mandatory card can be selected directly. Ambiguous or unavoidable choices defer, so bans and the cap are preferences when survival or a forced pick requires a comparison. `pool_size` counts all acquired copies except names containing 基本, including deleted and changed-out cards. The exclusion follows the 14-reroll audit and the pool is an estimate. Compare acquisition counts and uniform target share against observed Memory A results before inferring real odds.
+- POLICY[FARM-03] `decide_schedule` proposes a unique allowance activity for resources without a card purchase. The controller evaluates that choice alone, then compares the full legal menu if the new pass or grade check fails. Other schedules defer. This may sacrifice rest or stat gains. Compare allowance with the full menu on identical weekly snapshots.
+- POLICY[FARM-04] `decide_shop` chooses the cheapest affordable missing target, breaking ties in offer order. Otherwise it exits to avoid additional acquisitions and computation. This can miss useful upgrades or drinks. Replay verified menus with and without the rule and check survival.
+- POLICY[FARM-05] `server/gk/agent/terminal.py` scopes turbofast and the caller's seed cap to farm scouting, including final-week overrides. Less sampling can reverse close rankings. Compare held-out survival and compute time at equal seed budgets before increasing usage.
+
+Run the farm unit tests and the [offline probe](setup.md#offline-memory-farm-checks) for regression checks. No paid retry or memory regeneration is authorized by these preferences.

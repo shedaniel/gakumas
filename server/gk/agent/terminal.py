@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from gk.agent import ocr_norm
+from gk.agent import farm, ocr_norm
 from gk.agent.actions import Failed
 from gk.config import runs_dir
 from gk.exam import _rust, instances, master, produce_master, produce_pick, resolve, rulelang
@@ -23,6 +23,7 @@ class _InputsChanged(Failed):
 
 _session = ContextVar("campaign_evaluation", default=None)
 _adaptive_spec = ContextVar("campaign_adaptive_spec", default=None)
+_farm_deals = ContextVar("farm_deals", default=None)
 _effort_floor = ContextVar("campaign_effort_floor", default=None)
 VALID_EFFORTS = frozenset(("lossless", "high", "balanced", "semifast", "fast", "turbofast"))
 _EFFORT_RANK = {
@@ -64,8 +65,20 @@ def _is_mid_campaign_week(state) -> bool:
     return week is not None and int(week) <= _MID_CAMPAIGN_MAX_WEEK
 
 
+@contextmanager
+def farm_budget(deals: int):
+    """POLICY[FARM-05] Limit even nested effort floors and venue-specific overrides."""
+    token = _farm_deals.set(deals)
+    try:
+        yield
+    finally:
+        _farm_deals.reset(token)
+
+
 def _adaptive_budget(state, *, schedule: bool = False) -> tuple[int, float]:
     """Return `(max_deals, evpi_eval)` scoped by campaign week (W1–W6, W7–W12, W13–W17)."""
+    if (cap := _farm_deals.get()) is not None:
+        return cap, _ADAPTIVE_EVPI_EVAL
     # POLICY[TERM-02] Early (W1–W6) and mid-campaign (W7–W12) use tighter adaptive caps and wider EVPI indifference.
     if _effort_floor.get() is None:
         if _is_early_campaign_week(state):
@@ -86,6 +99,8 @@ def _adaptive_budget(state, *, schedule: bool = False) -> tuple[int, float]:
 
 def terminal_effort(state=None) -> str:
     """Return the effective terminal effort tier (`GK_TERMINAL_EFFORT`, default `lossless`)."""
+    if _farm_deals.get() is not None:
+        return "turbofast"
     raw = (os.environ.get("GK_TERMINAL_EFFORT") or "").strip().lower()
     if not raw:
         base = "lossless"
@@ -257,6 +272,9 @@ def comparison_inputs(
     adaptive_z=None,
     adaptive_evpi_eval=None,
 ):
+    if (cap := _farm_deals.get()) is not None:
+        deals = min(deals, cap)
+        adaptive_max_seeds = deals
     setup = setup_for(state)
     slots = custom_slots(state)
     request = dict(
@@ -1133,6 +1151,11 @@ def shop(state, cs, cards, drinks, deals, slot_key):
                     continue
             choices.append(dict(kind=kind, index=state.deck.index(name), price=price))
             options.append(dict(kind=kind, target=name, price=price, label=control.text, point=list(control.centre)))
+    if decision := farm.decide(state, "shop", choices):
+        i = decision["best_index"]
+        best = options[i]
+        best.update(terminal=True, farm_rule=decision["farm_rule"])
+        return ([best] if i else []), decision, options
     effort_ctx = effort_floor("balanced") if _is_final_visit_week(state) else nullcontext()
     with effort_ctx:
         visit_key = _shop_visit_key(state, cs, cards, drinks, deals)
@@ -1186,6 +1209,8 @@ def rewards(state, names, deals, kind, skip, reroll=False):
             choices.append(dict(kind=kind, name=name))
     if reroll:
         choices.append(dict(kind="reroll", allow_skip=skip))
+    if kind == "card" and (decision := farm.decide(state, "reward", choices)):
+        return [], decision
     max_deals, evpi_eval = _adaptive_budget(state)
     with _adaptive_refinement(choices, deals, max_deals=max_deals, evpi_eval=evpi_eval):
         report = evaluate(state, choices, deals)
@@ -1727,6 +1752,15 @@ def _activity_choice(option: dict) -> dict:
 
 def activity(state, options, deals):
     choices = [_activity_choice(o) for o in options]
+    # Validate a table pick against this week's actual HUD before relying on it.
+    # Only simulate the other options when survival is uncertain.
+    if decision := farm.decide(state, "schedule", choices):
+        index = decision["best_index"]
+        report = evaluate(state, [choices[index]], deals)
+        farm.refresh(state, report["ranked"][0])
+        if farm.decide(state, "schedule", choices):
+            report["farm_rule"] = decision["farm_rule"]
+            return _activity_result([options[index]], report)
     max_deals, evpi_eval = _adaptive_budget(state, schedule=True)
     with _adaptive_refinement(
         choices,
@@ -1736,11 +1770,16 @@ def activity(state, options, deals):
         evpi_eval=evpi_eval,
     ):
         report = evaluate(state, choices, deals)
+    farm.refresh(state, report["ranked"][0])
+    return _activity_result(options, report)
+
+
+def _activity_result(options, report):
     ranked = []
     for row in report["ranked"]:
         option = options[row["index"]]
         ranked.append(produce_pick.WeekActionScore(option, option["kind"], option.get("stat"),
-                      option.get("sp", False), row["mean_grade"], "mean final evaluation"))
+                      option.get("sp", False), row["mean_grade"], report.get("farm_rule", "mean final evaluation")))
     best = ranked[0]
     return produce_pick.WeekRecommendation(best.option, best.kind, best.stat, best.score,
                                            best.reason, tuple(ranked)), report
@@ -1875,6 +1914,11 @@ async def _grab_thumb(run):
 
 async def scout(run, view, state, deals, guard):
     """No coordinates or debit authorizations enter the cache. Reparse after slow work."""
+    with farm_budget(deals) if getattr(state, "run_mode", "normal") == "farm" else nullcontext():
+        return await _scout(run, view, state, deals, guard)
+
+
+async def _scout(run, view, state, deals, guard):
     from gk.agent import produce
 
     cache = getattr(run, "campaign_estimates", {})

@@ -4038,6 +4038,8 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(produce_rank_customs, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_deletes, m)?)?;
     m.add_function(wrap_pyfunction!(produce_terminal, m)?)?;
+    m.add_function(wrap_pyfunction!(produce::farm_validate_policy, m)?)?;
+    m.add_function(wrap_pyfunction!(produce::farm_decide, m)?)?;
     m.add_function(wrap_pyfunction!(produce_shop_forecast, m)?)?;
     m.add_function(wrap_pyfunction!(produce_weekly_forecast, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_drinks, m)?)?;

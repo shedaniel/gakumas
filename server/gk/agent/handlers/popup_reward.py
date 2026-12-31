@@ -335,7 +335,7 @@ class PopupRewardHandler:
             if (not p.resolve.rules_canonical("card", card_popup_name) and p._clean(card_popup_name) in lines
                     and "使用時、消去" in lines):
                 state.deck.append(card_popup_name)
-                state.note_card_acquired()
+                state.note_card_acquired(card_popup_name)
             else:
                 state.add_card(card_popup_name)
             state._last_passive_acquire = (state.week, key, float(view.ts))

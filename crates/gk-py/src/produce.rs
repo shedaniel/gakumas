@@ -2430,3 +2430,40 @@ mod terminal_shared_cache_tests {
         assert!(!Arc::ptr_eq(&b, &b2));
     }
 }
+
+fn farm_input<T: serde::de::DeserializeOwned>(raw: &str) -> PyResult<T> {
+    serde_json::from_str(raw).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+#[pyfunction]
+pub fn farm_validate_policy(py: Python<'_>, policy_json: &str) -> PyResult<Py<PyAny>> {
+    let policy: gk_produce::farm::FarmPolicy = farm_input(policy_json)?;
+    let master: PathBuf = py.import("gk.exam.master")?.call_method0("master_dir")?.extract()?;
+    let rules: PathBuf = py.import("gk.exam.rulelang")?.call_method0("rules_dir")?.extract()?;
+    py.allow_threads(|| {
+        gk_produce::ProduceSimEnv::load(master, rules)
+            .and_then(|env| policy.validate(&env))
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    })?;
+    to_py_json(py, &policy)
+}
+
+#[pyfunction]
+pub fn farm_decide(
+    py: Python<'_>,
+    kind: &str,
+    policy_json: &str,
+    state_json: &str,
+    offers_json: &str,
+) -> PyResult<Py<PyAny>> {
+    use gk_produce::farm::*;
+    let p = farm_input(policy_json)?;
+    let s = farm_input(state_json)?;
+    let decision = match kind {
+        "reward" => decide_reward(&p, &s, &farm_input::<Vec<_>>(offers_json)?),
+        "schedule" => decide_schedule(&p, &s, &farm_input::<Vec<_>>(offers_json)?),
+        "shop" => decide_shop(&p, &s, &farm_input::<Vec<_>>(offers_json)?),
+        _ => return Err(PyValueError::new_err("unknown farm decision kind")),
+    };
+    to_py_json(py, &decision)
+}

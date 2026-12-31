@@ -347,6 +347,20 @@ def _match_active_receipt(
     return bare_match or empty_match
 
 
+def _apply_replacement(state, old, new, db) -> bool:
+    """Apply a verified one-for-one grant without firing deck-growth triggers."""
+    idx = state._deck_index(old)
+    if idx is None:
+        return False
+    other = state.deck[:idx] + state.deck[idx + 1:]
+    if len(produce_pick._add_card_to_deck(other, new, db)) != len(state.deck):
+        return False
+    state.deck[idx] = new
+    state.acquired_cards.append(new)
+    _clear_replaced_custom_card(state, old)
+    return True
+
+
 def receipt(state, view):
     """An observed replacement is one for one. Preserve duplicate multiplicity and exact upgrades."""
     old = _source(state, view, "receipt")
@@ -376,12 +390,8 @@ def receipt(state, view):
             or any(e.state == "primary" and e != tap_el and resolve.card_key(e.text) != new
                    for e in view.all("button"))):
         return None
-    i = state._deck_index(old)
-    other = state.deck[:i]+state.deck[i+1:]
-    if len(produce_pick._add_card_to_deck(other, new, db)) != len(state.deck):
+    if not _apply_replacement(state, old, new, db):
         return None
-    state.deck[i] = new
-    _clear_replaced_custom_card(state, old)
     state.pending_change = None
     return tap_el, {"action": "dismiss_popup", "cues": ["にチェンジ"], "outgoing": old,
                       "replacement": new, "deck_count": len(state.deck)}
@@ -506,14 +516,8 @@ def passive_receipt(state, view):
             if row.get("planned_tap"):
                 break
 
-    idx = state._deck_index(old)
-    if idx is None:
+    if not _apply_replacement(state, old, new, db):
         return None
-    other = state.deck[:idx] + state.deck[idx + 1:]
-    if len(produce_pick._add_card_to_deck(other, new, db)) != len(state.deck):
-        return None
-    state.deck[idx] = new
-    _clear_replaced_custom_card(state, old)
     state._last_passive_change = (state.week, old_key, new_key, float(view.ts))
     return tap_el, {"action": "dismiss_popup", "cues": ["にチェンジ"], "outgoing": old,
                       "replacement": new, "deck_count": len(state.deck)}

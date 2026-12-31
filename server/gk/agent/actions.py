@@ -885,11 +885,7 @@ class Run:
         self.service = service
         self.proc = proc
         self.produce_evidence: Recorder | None = None
-        given = args or {}
-        self.args = {}
-        for prm in proc.params:
-            value = str(given.get(prm.name, prm.default))
-            self.args[prm.name] = value if not prm.choices or value in prm.choices else prm.default
+        self.args = _resolve_args(proc, args) if proc.params else {}
         self.id = next(self.ids)
         self.state = "running"
         self.steps: list[dict] = []
@@ -1728,6 +1724,12 @@ def _resolve_args(proc: Procedure, args: dict | None) -> dict[str, str]:
         return {str(k): str(v) for k, v in given.items()}
     out: dict[str, str] = {}
     for prm in proc.params:
+        # Preserve absence for resume and invalid values for the controller's
+        # fail-closed preflight, including when a queued run is resolved twice.
+        if proc.id == "produce-play" and prm.name == "mode":
+            if prm.name in given:
+                out[prm.name] = str(given[prm.name])
+            continue
         value = str(given.get(prm.name, prm.default))
         out[prm.name] = value if not prm.choices or value in prm.choices else prm.default
     return out

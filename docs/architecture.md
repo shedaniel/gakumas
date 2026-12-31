@@ -3306,3 +3306,47 @@ Live battle initialization and traces starting mid-battle restore instance indic
 - **`day_reset` session-timeout & token-expiry recovery (`1a6bb1ca`, `640ee338`):** `server/gk/agent/day_reset.py` (`interruption`) now detects both `通信エラー` session-timeout dialogs (`時間が経っているのでタイトルに戻します`, dismissed via `閉じる`) and access-token expiry dialogs (`アクセストークン` + `有効期限`/`期限が切れた` + `タイトルへ戻ります`, dismissed via `タイトルへ`, excluding maintenance/blocked popups), allowing `day_reset.recover` to walk mid-run stopped checkpoints through Title and Login Bonus screens back into `プロデュース再開`. `day_reset.is_session_auth_error` also detects overnight session-expiry `通信エラー` (including truncated OCR `通信工`) modals with `認証エラー` / `エラーコード: 1003` and a single secondary `タイトルへ` button (strictly rejecting spend/gacha/purchase/delete/abandon/maintenance cues or extra primary/cancel buttons). `actions.Run.close_dialog` and `Run.home` delegate guarded return-to-title interruptions to `day_reset.recover(...)` back to idle Home, and `contest.open_contest` / `_wait_contest_screen` route them through `r.home()` before cleanly re-entering `コンテスト`. In `day_reset.recover`, transient `guard.classify(view).dangerous` fade-in frames require 3 consecutive dangerous reads (~1s apart, zero taps) before raising `ValueError("unsafe transition")`, so partial Home fade-ins always settle into a verified non-dangerous Home frame while persistent dangerous screens fail closed.
 - **`slot20` merged footer & band-adaptive scroll (`79f60952`):** `crates/gk-produce/src/screen.rs` (`is_memory_picker_header`), `server/gk/agent/slot20.py` (`list_band`, `Writer`), and `server/gk/agent/produce.py` (`inspect_produce_screen`) now match `所持メモリ` across both `button` and `text` footer elements when perception merges or omits the trailing `ー`, while `server/gk/agent/inventory.py` (`measure_shift`) scales template strip height (`min(60, max(36, band_h // 5))`), stride (`max(18, strip_h // 2)`), and margin (`min(10, max(4, band_h // 40))`) to the measured list band height for reliable scroll tracking on compact pickers.
 - **`go_home` `完了する` & transient fade-in retry (`1ef20bcd`):** `server/gk/agent/actions.py` (`_is_completion_screen`, `_completion_target`) now recognizes primary `完了する` buttons on post-produce completion screens (`最終試験` / `プロデュース評価` / `プロデュース完了` / `メモリー`), and `Run.home` waits up to 4 transient blank or fade-in frames (`0.8 s` each, when no dialog/buttons and `<= 2` text elements are present) before failing with `no way home`.
+
+### Memory farm mode
+
+`produce-play` accepts `mode` (`normal` by default, or `farm`) and `farm_policy`
+(a JSON string, empty by default). A new farm run requires a policy. Example procedure arguments
+for an offline dry run follow.
+
+```json
+{
+  "dry_run": "1",
+  "mode": "farm",
+  "farm_policy": "{\"version\":1,\"targets\":[\"情熱ターン\"],\"banned\":[],\"max_acquired\":6,\"min_final_grade\":null,\"pass_floor\":0.875}"
+}
+```
+
+The v1 schema requires nonempty exact rules-catalog targets and a pass floor in
+[0, 1]. Optional fields are banned card names, a nonnegative acquisition cap and a
+nonnegative minimum mean final evaluation. Unknown fields or names, duplicate base
+identities, target/ban conflicts and basic or trouble targets stop preflight.
+Normal runs reject policies. The controller checks explicit inputs before relying on
+procedure defaults. Verified resumes inherit saved settings, rejecting conflicting
+mode or policy. Existing checkpoints default to normal.
+
+`ProduceState` persists `run_mode`, `farm_policy` (normalized object or null),
+`acquired_cards` (ordered, initially empty) and `pass_estimate` (fraction or null)
+in run JSON. Campaign and shop restores retain all four. Grants and change receipts
+append to the acquisition list. Starter decks, upgrades, inventory reconciliation,
+deletes and challenge counter replay leave it unchanged.
+
+The Python adapter in `server/gk/agent/farm.py` calls `farm_validate_policy(policy_json)`
+on the native extension and `farm_decide(kind, policy_json, state_json, offers_json)`
+on verified choices. State carries week, acquired, deck, pass_estimate, stamina and
+p_points. The kinds reward, schedule and shop reuse terminal choice objects in order.
+Rust returns a zero-based decided index and rule, or defer and a reason. Table-only
+reports use `skipped=true`, `farm_rule`, `choices`, `best_index` and empty `ranked`.
+Weekly activity evaluation refreshes survival from the winning row's
+`passes / seeds_evaluated`. Unusable evidence clears the estimate. Farm-only
+terminal effort and seed limits use task-local context inherited by planner threads.
+
+Farm forces `memory=finish` even when the caller requests reroll or pause. Final
+retries still need the existing positive decision and proof of a free payment.
+When Memory A is captured, finish records its extracted card in
+`history[].memory_outcome.produce_card`. Missing or unreadable values are unknown
+and should be reported separately from misses.

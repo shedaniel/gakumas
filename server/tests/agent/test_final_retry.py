@@ -2233,3 +2233,23 @@ def test_merged_retry_button_jitter_reread_and_fail_closed(monkeypatch, tmp_path
                 "final result or retry terms changed", what="verify final ranking",
             )
         )
+
+
+def test_farm_mode_keeps_ticket_and_rechecks_on_authorization(tmp_path, monkeypatch):
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st = setup()
+    st.run_mode = "farm"
+    report, _ = plan(st, tmp_path, ranking(TICKET), ranking(TICKET))
+    assert report["recommendation"]["action"] == "keep_final"
+    assert report["planned_tap"]["label"] == "次へ"
+
+    pending = setup()
+    report, fresh = plan(pending, tmp_path, ranking(TICKET), ranking(TICKET))
+    pending.run_mode = "farm"
+    with pytest.raises(GuardBlocked):
+        authorize(pending, tmp_path, report, fresh)
+
+    st = setup()
+    st.run_mode = "farm"
+    report, fresh = plan(st, tmp_path, ranking())
+    assert authorize(st, tmp_path, report, fresh)["payment"]["currency"] == "free"

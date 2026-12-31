@@ -12,7 +12,9 @@ from gk.exam import resolve
 
 # Transient selections, confirmations, shop controls, dead-man timers, battle
 # contexts and HUD state are deliberately absent. History remains segment-local.
+FARM_FIELDS = ("run_mode", "farm_policy", "acquired_cards", "pass_estimate")
 DURABLE = (
+    *FARM_FIELDS,
     "terminal_version",
     "terminal_setup",
     "week", "total_weeks", "midterm_week", "weeks_remaining", "weeks_to_exam",
@@ -231,15 +233,23 @@ def attach_shop(data, state, sources):
     records = segments(data, state)[-len(sources):]
     if not sources or [r["run_id"] for r in records] != sources:
         raise ValueError("shop receipt superseded")
+    _check_mode(state, records[-1])
     state.campaign_parent = sources[-1]
     state.campaign_sources = list(sources)
     state.prior_history = [h for r in records for h in r.get("history", [])]
     state.resume_evidence = {"segment": sources[-1], "deck": {"source": "shop_receipt"}}
-    for key in ("terminal_version", "degraded_choices", "offer_rerolls_used", "offer_rerolls_page", "final_visit_confirmed", "slot20_done",
+    for key in (*FARM_FIELDS, "terminal_version", "degraded_choices", "offer_rerolls_used", "offer_rerolls_page", "final_visit_confirmed", "slot20_done",
                 "custom_card_slots", "custom_receipts", "setup_rental_picked", "setup_challenge_items_done"):
         if key in records[-1]:
             setattr(state, key, deepcopy(records[-1][key]))
     _seed_stat_filters(state, getattr(state, "stats", None))
+
+
+def _check_mode(target, latest):
+    from gk.agent import farm
+
+    if getattr(target, "_mode_args", None) is not None:
+        farm.settings(target._mode_args, latest)
 
 
 def restore_inventory(target, restored, latest):
@@ -247,6 +257,7 @@ def restore_inventory(target, restored, latest):
     for key in ("custom_cards", "custom_card_slots", "custom_receipts"):
         if key in latest and getattr(restored, key) != latest[key]:
             raise ValueError(f"inconsistent saved {key}")
+    _check_mode(target, latest)
     target.clear_consult_visit()
     for key in ("pending_change", "pending_reroll", "pending_delete", "training_authorization",
                 "training_execution", "retry_entry", "retry_context", "last_battle_spec",

@@ -69,7 +69,7 @@ def indexed_forecast(st, rest_available, deals):
     """Use the terminal evaluator's per-copy receipts and paired grade samples."""
     import math
     import statistics
-    from gk.agent import terminal
+    from gk.agent import farm, terminal
 
     kinds = ["save", "consult", "special_guidance"]
     choices = [{"kind": "save"}, {"kind": "activity", "name": "consult"},
@@ -107,6 +107,7 @@ def indexed_forecast(st, rest_available, deals):
     winner, *others = ranked
     if winner.get("eliminated"):
         raise ValueError("incomplete venue comparison")
+    farm.refresh(st, winner)
     margins = []
     for row in others:
         paired = min(len(winner["grades"]), len(row["grades"]))

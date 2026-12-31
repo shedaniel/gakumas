@@ -786,3 +786,13 @@ On Week 4 entry (`20261214-200911`), two live OCR layouts surfaced together:
   - **Bug L1 (`好調` vs `好印象` scoring):** Live Final Att 1 (`1798097094.jsonl`) and Att 2 (`1798097747.jsonl`) prove that neither `%好印象` (`Effect::ScorePct { res: ValueSource::Impression, .. }`) nor end-of-turn `好印象` ticks receive `好調` (`1.5×`), `絶好調`, `集中`, or `熱意` (while still receiving `パラメータ上昇量増加` and EoT `好印象強化`). `crates/gk-exam/src/engine.rs` now passes `(0.0, 0.0, 0.0)` for `(focus_mult, good_mult, enth_mult)` on both `好印象` scoring paths while leaving `Score` and non-Impression `ScorePct` (`Genki`/`Good`/etc.) unchanged.
   - **Bug L2 (SP lessons have no T4 gimmick):** Across both `白線` and `Agitato` live lesson traces, `produce_006` T4 gimmicks (`p_exam_gimmick-produce_006-<fam>-normal`) fire only on **normal** lessons (`clear_score` `60/90/155/245/395`) and never on **SP** lessons (`85/120/190/280/455`). `crates/gk-produce/src/master.rs::lesson_spec` now attaches `by_family[fam].gimmicks` only when `!sp`.
   - **Bug L3A (pre-effect card `Effect::If` evaluation) & L3B (`gain_impression +50%` verification):** Live Midterm (`1798093110.jsonl` `星屑センセーション+` at `imp=3`), Lesson 4 (`1798094464.jsonl` `励まし+` at `mot=4`), and `思い出し笑い+` at `imp=0` prove that top-level `Effect::If` conditions on a card evaluate against the state *before* the card's own effects run (after costs and `Use` triggers), matching `playEffects` triggers and stance-shift conditional cards (`夏風の通り道`, `噛み合わないプライド`, `涙の思い出`, `せーのでぱくっ！`). `engine.rs::run_effects_inner` now snapshots top-level card `Effect::If` predicates into a `u64` bitmask before executing the card's effects. Meanwhile, `gain_impression +50%` rounding and EoT trigger scaling in `engine.rs` already match live (`0 / 164,273` on Final Att 1 T1–T13); the `+27` live `imp` surplus on Final Att 2 T6–T9 came from `輝くキミへ+` carrying the undetected `持続効果+` custom (`以降、スキルカード使用時、好印象の50%分パラメータ上昇・好印象+1`).
+
+### Wave 75F — Effect keywords inside card names
+
+In offline replay, a detected card tile titled 情熱ターン disappeared from the
+reward candidates because the description filter rejected any occurrence of
+ターン. The farm selector then saw only the other card. A detector-classified
+card tile with an exact catalog title can now retain that keyword. Ordinary
+effect text, partial matches and drink tiles remain excluded. Memory A title
+extraction similarly checks exact rule names before filtering effect lines.
+These are synthetic replay findings. There was no live game interaction.

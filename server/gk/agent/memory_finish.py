@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 import cv2
 
-from gk.agent import contest, day_reset, produce_guard, road
+from gk.agent import contest, day_reset, farm, produce_guard, road
 from gk.agent.scene import El, View, fix_ocr, like, norm
 
 if TYPE_CHECKING:
@@ -1571,7 +1571,7 @@ def _canonical_card_info(raw_name: str, *, plan: str = "") -> tuple[str, str, bo
     try:
         from gk.exam import resolve
 
-        snapped = resolve.rules_canonical("card", cleaned, plan=plan or None)
+        snapped = resolve.rules_canonical("card", cleaned)
         if snapped:
             canon = snapped
             upgraded = upgraded or canon.endswith("+")
@@ -1629,6 +1629,14 @@ def _payload_regions_ocr(payload: Any) -> dict[str, list[str]]:
 
 def _extract_produce_card(main_payload: Any, *, plan: str = "") -> tuple[str, str, bool, str]:
     """Extract `(produce_card_name, rarity, upgraded, phase)` from a memory プロデュース tab."""
+    # Card titles can contain effect words. Only accept those lines on an exact rules hit.
+    db = _card_db_safe()
+
+    def is_effect_line(text: str) -> bool:
+        markers = ("獲得可能", "のみ", "レッスン中", "中間", "後に獲得", "開始時", "重複", "消費",
+                   "ターン", "元気", "集中", "好調", "好印象", "やる気", "パラメータ")
+        return text not in db and any(marker in text for marker in markers)
+
     els = _payload_elements(main_payload)
     head = next((e for e in els if "獲得可能" in _clean(str(e.get("text") or ""))), None)
     ab = next((e for e in els if "アビリティ" in _clean(str(e.get("text") or ""))), None)
@@ -1648,42 +1656,31 @@ def _extract_produce_card(main_payload: Any, *, plan: str = "") -> tuple[str, st
                     phase = "start"
                 elif "中間" in ct or "後に獲得" in ct or "オーディション" in ct:
                     phase = "midterm"
-        # Prefer text right of the card icon below 獲得可能スキルカード, then tile label.
-        text_cands: list[tuple[float, str]] = []
-        tile_cands: list[tuple[float, str]] = []
+        # Within the section bounded by the header and abilities, prefer the
+        # catalogue title over free text or a card icon's inferred label.
+        candidates: list[tuple[bool, bool, float, str]] = []
         for e in els:
             kind = str(e.get("kind") or "")
             ct = _clean(str(e.get("text") or ""))
             if not ct:
                 continue
             eb = e.get("box") or [0.0, 0.0, 0.0, 0.0]
-            ex, ey = float(eb[0]), float(eb[1])
-            if not (hy + 0.005 <= ey < ab_y):
+            ey = float(eb[1])
+            if not (hy < ey < ab_y):
                 continue
-            if kind == "tile":
-                tile_cands.append((ey, ct))
-            elif kind in ("text", "button") and ex >= 0.20:
-                if any(
-                    skip in ct
-                    for skip in ("獲得可能", "のみ", "レッスン中", "中間", "後に獲得", "開始時", "重複", "消費", "ターン", "元気", "集中", "好調", "好印象", "やる気", "パラメータ")
-                ):
+            if kind in ("text", "button"):
+                if is_effect_line(ct) or len(ct) < 2 or re.fullmatch(r"[A-Za-z0-9←→+\-]+", ct):
                     continue
-                if len(ct) >= 2 and not re.fullmatch(r"[A-Za-z0-9←→+\-]+", ct):
-                    text_cands.append((ey, ct))
-        if text_cands:
-            text_cands.sort(key=lambda item: item[0])
-            card_name = text_cands[0][1]
-        elif tile_cands:
-            tile_cands.sort(key=lambda item: item[0])
-            card_name = tile_cands[0][1]
+            elif kind != "tile":
+                continue
+            candidates.append((ct not in db, kind == "tile", ey, ct))
+        if candidates:
+            card_name = min(candidates)[-1]
 
     if not card_name:
         regions = _payload_regions_ocr(main_payload)
         for line in regions.get("card") or ():
-            if any(
-                skip in line
-                for skip in ("獲得可能", "のみ", "レッスン中", "中間", "後に獲得", "開始時", "重複", "消費", "ターン", "元気", "集中", "好調", "好印象", "やる気")
-            ):
+            if is_effect_line(line):
                 continue
             if len(line) >= 2:
                 card_name = line
@@ -2510,6 +2507,7 @@ async def run_auto_memory(
         _memory_generate_tap_points,
     )
 
+    mode = farm.memory_mode(state, mode)
     want_reroll = mode == "reroll"
     r_args = getattr(r, "args", None) or {}
     plan = str(getattr(state, "plan", "") or r_args.get("plan", "") or "")
@@ -2594,6 +2592,8 @@ async def run_auto_memory(
     def _result(summary: str) -> dict[str, Any]:
         return {
             "summary": summary,
+            **({"produce_card": _extract_produce_card(bundle_a["main"], plan=plan)[0] or None}
+               if mode == "finish" and bundle_a.get("main") else {}),
             "picked": chosen_pick or ("after" if reroll_confirmed else "before"),
             "rerolled": bool(reroll_confirmed),
             "cost": cost_observed or None,

@@ -88,6 +88,7 @@ def test_popup_one_use_card_grant_requires_caller_state(monkeypatch, scout, pers
     assert report["parsed"]["acquired_card"] == name
     assert report["planned_tap"]["point"] == list(prompt.centre)
     assert state.deck.count(name) == int(persist)
+    assert state.acquired_cards == ([name] if persist else [])
     assert state._last_passive_acquire == (
         (state.week, produce.resolve.card_key(name), view.ts) if persist else None
     )

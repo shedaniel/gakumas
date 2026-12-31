@@ -276,7 +276,7 @@ class WeekScheduleHandler:
                 else:
                     state._week_hud_incomplete_streak = 0
                 try:
-                    if len(options) == 1:
+                    if len(options) == 1 and state.run_mode != "farm":
                         sole = options[0]
                         sole_choice = terminal._activity_choice(sole)
                         sole_score = p.produce_pick.WeekActionScore(

@@ -1664,3 +1664,25 @@ bash site/scripts/build_wasm.sh   # requires wasm-pack or wasm-bindgen-cli + was
 ```
 
 Deploy `site/dist/` directly to any static host (GitHub Pages / Cloudflare Pages). See [docs/public-release.md](public-release.md) §5.2 for details.
+
+### Offline memory farm checks
+
+Use the ordinary masterdata extract and Python environment. From the checkout root set
+`GK_DATA` to the extracted data directory. Build and test inside this checkout.
+
+```sh
+export GK_DATA=/media/gakumas/data
+cargo build --release -p gk-py
+export CARGO_PROFILE_TEST_OPT_LEVEL=3 CARGO_PROFILE_TEST_DEBUG=0
+CARGO_BUILD_JOBS=3 cargo test -p gk-produce --no-fail-fast
+CARGO_BUILD_JOBS=3 cargo test -p gk-produce-ui --test screen_tests
+GK_PY_SO="$PWD/target/release/libgk_py.so" PYTHONPATH="$PWD/server" \
+  uv run --project server --with pytest python -m pytest -q \
+  server/tests/agent/test_farm_mode.py server/tests/agent/test_memory_finish.py server/tests/agent/test_handlers.py
+cargo run --profile test -p gk-produce --example farm_bench
+python3 tools/check_policy_tags.py
+```
+
+The benchmark uses synthetic W17 snapshots, the Rust simulator and the checked-in
+card rules. It needs no game, service, account input or saved campaign. See
+[the argument schema](architecture.md#memory-farm-mode) before using farm mode.

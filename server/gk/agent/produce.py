@@ -37,7 +37,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gk.agent import account_guard, activity_schedule, campaign_state, final_retry, growth, handlers, ocr_norm, road, slot20
+from gk.agent import account_guard, activity_schedule, campaign_state, farm, final_retry, growth, handlers, ocr_norm, road, slot20
 from gk.gateway import produceweb
 from gk.agent.handlers.base import HandlerContext, empty_report
 from gk.agent.produce_guard import (
@@ -5276,6 +5276,11 @@ class ProduceState:
     p_points: int = 0
     stats: dict[str, int] = field(default_factory=lambda: {"vo": 100, "da": 100, "vi": 100})
     stat_weights: dict[str, float] = field(default_factory=lambda: {"vo": 1.0, "da": 1.0, "vi": 1.0})
+    _mode_args: dict[str, str] | None = field(default=None, init=False, repr=False, compare=False)
+    run_mode: str = "normal"
+    farm_policy: dict[str, Any] | None = None
+    acquired_cards: list[str] = field(default_factory=list)
+    pass_estimate: float | None = None
     deck: list[str] = field(default_factory=list)
     items: list[str] = field(default_factory=list)
     drinks: list[str] = field(default_factory=list)
@@ -5707,7 +5712,7 @@ class ProduceState:
             if after_count > before_count:
                 self._note_uncustomized_copy_added(name, before_count, after_count)
             if len(self.deck) > before:  # an unchanged unique copy or upgrade never fires an acquisition
-                self.note_card_acquired()
+                self.note_card_acquired(name)
             self.infer_plan()
 
     def add_item(self, name: str) -> None:
@@ -5860,8 +5865,10 @@ class ProduceState:
             return
         self.challenge_triggers = {k: int(out[k]) for k in ("cards_acquired", "slot1", "school_end", "every3")}
 
-    def note_card_acquired(self) -> None:
-        """A card joined the deck (call after adding it): the 17-card and every-3-cards items may fire."""
+    def note_card_acquired(self, name: str | None = None) -> None:
+        """Name actual grants only. Legacy challenge-counter replay supplies no name."""
+        if name is not None:
+            self.acquired_cards.append(name)
         self._advance_challenge("card")
 
     def note_school_week(self) -> None:
@@ -5941,6 +5948,10 @@ class ProduceState:
             "week_completed": self.week_completed,
             "last_battle_spec": self.last_battle_spec,
             "battle_items_verified": bool(self.battle_items_verified),
+            "run_mode": self.run_mode,
+            "farm_policy": self.farm_policy,
+            "acquired_cards": list(self.acquired_cards),
+            "pass_estimate": self.pass_estimate,
             "terminal_version": self.terminal_version,
             "terminal_setup": self.terminal_setup,
             "campaign_origin": self.campaign_origin,
@@ -6049,6 +6060,10 @@ class ProduceState:
             ),
             midterm_result=dict(raw["midterm_result"]) if isinstance(raw.get("midterm_result"), Mapping) else None,
             final_retries_used=int(raw.get("final_retries_used", 0) or 0),
+            run_mode=raw.get("run_mode", "normal"),
+            farm_policy=raw.get("farm_policy"),
+            acquired_cards=list(raw.get("acquired_cards", [])),
+            pass_estimate=raw.get("pass_estimate"),
             terminal_version=int(raw.get("terminal_version", 0)),
             terminal_setup=raw.get("terminal_setup"),
             campaign_origin=str(raw["campaign_origin"]) if raw.get("campaign_origin") else None,
@@ -12620,25 +12635,32 @@ def scout_scene(
                     "card_reroll": True,
                 }
                 return result
-            best = ranked[0]
-            result["recommendation"] = {
-                "pick": best.candidate,
-                "delta_vs_base": round(best.delta_vs_base, 2),
-                "mean_score": round(best.mean_score, 2),
-                "win_rate_vs_base": round(best.win_rate_vs_base, 4),
-                "ranked": [_pick_eval_dict(ev) for ev in ranked],
-            }
+            if st.terminal_version and audit.get("farm_rule"):
+                pick = audit["choices"][audit["best_index"]].get("name")
+                reason = audit["farm_rule"]
+                result["recommendation"] = {"pick": pick, "farm_rule": reason}
+            else:
+                best = ranked[0]
+                pick = best.candidate
+                reason = f"delta={best.delta_vs_base:+.1f}"
+                result["recommendation"] = {
+                    "pick": pick,
+                    "delta_vs_base": round(best.delta_vs_base, 2),
+                    "mean_score": round(best.mean_score, 2),
+                    "win_rate_vs_base": round(best.win_rate_vs_base, 4),
+                    "ranked": [_pick_eval_dict(ev) for ev in ranked],
+                }
             if offer_decision is not None:
                 result["recommendation"]["reroll"] = _offer_decision_summary(offer_decision)
-            if best.candidate is None and cp.skip_el is not None:
+            if pick is None and cp.skip_el is not None:
                 result["recommendation"]["action"] = "skip_card"
                 result["planned_tap"] = {
                     "label": cp.skip_el.text,
                     "point": list(cp.skip_el.centre),
-                    "reason": f"skip card pick (best delta={best.delta_vs_base:+.1f})",
+                    "reason": f"skip card pick ({reason})",
                 }
             else:
-                chosen = next((c for c in cp.candidates if c.name == best.candidate), None)
+                chosen = next((c for c in cp.candidates if c.name == pick), None)
                 if chosen is not None:
                     # If the best card is ALREADY selected in the top preview and confirm is enabled,
                     # tap confirm directly instead of re-tapping the card.
@@ -12662,7 +12684,7 @@ def scout_scene(
                         result["planned_tap"] = {
                             "label": chosen.el.text,
                             "point": list(chosen.point),
-                            "reason": f"pick card {chosen.name} (delta={best.delta_vs_base:+.1f})",
+                            "reason": f"pick card {chosen.name} ({reason})",
                         }
         elif cp.skip_el is None and _is_support_passive_toast(v):
             result["recommendation"] = {
@@ -13388,7 +13410,7 @@ def scout_scene(
                 if (best.get("kind") == "buy_card" and best.get("target") == cs.selected_name
                         and best.get("slot") == st.consult_selected_target.get("slot")
                         and best.get("price") == st.consult_selected_target.get("price")
-                        and best.get("delta_vs_base", 0) > 0):
+                        and (best.get("farm_rule") or best.get("delta_vs_base", 0) > 0)):
                     st.consult_selected_target = dict(best)
                     result["parsed"]["reviewed_upgrade"] = best
                     if audit:
@@ -13481,7 +13503,7 @@ def scout_scene(
             result["planned_tap"] = {
                 "label": best_a["label"],
                 "point": best_a["point"],
-                "reason": f"相談 {best_a['kind']} {best_a['target']} (delta={best_a['delta_vs_base']:+.1f})",
+                "reason": best_a.get("farm_rule") or f"相談 {best_a['kind']} {best_a['target']} (delta={best_a['delta_vs_base']:+.1f})",
             }
         elif cs.exit_el is not None:
             result["recommendation"] = {"best": {"kind": "exit", "reason": "no positive affordable 相談 option"}, "options": []}
@@ -13493,7 +13515,7 @@ def scout_scene(
         if forecast and result.get("recommendation"):
             result["recommendation"]["shop_forecast"] = forecast
             if st.terminal_version and not actions_ranked:
-                result["recommendation"]["best"]["reason"] = "saving points maximizes mean final evaluation"
+                result["recommendation"]["best"]["reason"] = forecast.get("farm_rule") or "saving points maximizes mean final evaluation"
             if forecast.get("plans") and not actions_ranked:
                 result["recommendation"]["best"]["reason"] = "holding points minimizes worst forecast shortfall"
         return result
@@ -19654,8 +19676,6 @@ async def produce_play(r: Run) -> str:
     think = max(0.25, float(r.args.get("think", "1") or "1"))
     plan = str(r.args.get("plan", "") or "").strip()
     loadout_arg = str(r.args.get("loadout", "auto") or "auto").strip()
-    raw_memory_mode = str(r.args.get("memory", "reroll") or "reroll").strip().lower()
-    memory_mode = raw_memory_mode if raw_memory_mode in ("reroll", "finish", "pause") else "reroll"
     raw_target_preset = r.args.get("target_preset", 20)
     if raw_target_preset in (None, "", "none", "None", "0", 0):
         target_preset: int | None = None
@@ -19690,6 +19710,16 @@ async def produce_play(r: Run) -> str:
     state.run_data_dir = data_dir
     state.run_id = campaign_state.fresh_id(data_dir, state.run_id)
     from gk.agent import recovery, supervised
+    state._mode_args = {k: r.args[k] for k in ("mode", "farm_policy") if k in r.args}
+    try:
+        saved = None
+        if campaign_id or resume_id:
+            records = campaign_state.segments(data_dir, state)
+            saved = records[-1] if records else None
+        state.run_mode, state.farm_policy = farm.settings(state._mode_args, saved)
+    except (ValueError, TypeError, RuntimeError, AttributeError, ImportError, OSError) as exc:
+        return f"stopped safely: invalid produce mode or farm_policy ({exc})"
+    from gk.agent import supervised
     supervised_live = supervised.enabled() and not dry_run
     if supervised_live:
         try:
@@ -20394,6 +20424,10 @@ async def produce_play(r: Run) -> str:
         )
     ):
         _hydrate_state_from_loadout(state, loadout_arg, data_dir)
+    requested_memory = str(r.args.get("memory") or "reroll").strip().lower()
+    memory_mode = farm.memory_mode(state, requested_memory if requested_memory in ("finish", "pause") else "reroll")
+    if state.run_mode == "farm" and state.campaign_origin and not state.terminal_version:
+        return "stopped safely: farm resume requires the campaign evaluator"
     if not dry_run and os.environ.get("GK_TERMINAL_ORIGIN"):
         from gk.agent import terminal
         try:
@@ -22749,6 +22783,8 @@ def procedures(make, param) -> list:
             produce_play,
             (
                 param("dry_run", "1: log planned taps only (zero clicks); 0: execute guarded taps", "1", ("1", "0")),
+                param("mode", "Produce mode", "normal", ("normal", "farm")),
+                param("farm_policy", "Farm policy JSON (required for new farm runs)", ""),
                 param("scenario", "Produce scenario", DEFAULT_SCENARIO, (DEFAULT_SCENARIO,)),
                 param("difficulty", "Produce difficulty (初 レジェンド only)", DEFAULT_DIFFICULTY, (DEFAULT_DIFFICULTY,)),
                 param("idol", "Idol (blank: current / preselected)", "", options=road.known_idols),

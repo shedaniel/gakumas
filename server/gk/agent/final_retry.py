@@ -18,6 +18,7 @@ from gk.config import runs_dir
 from gk.exam import _rust, produce_master, resolve, sim
 
 FREE = "本日あと1回無料"
+_FREE_PAYMENT = {"currency": "free", "amount": 0, "display": FREE}
 FAILED_EXIT_FREE_RETRY_REASON_PREFIX = "verified free final retry on 再挑戦確認"
 BLOCK = ("ガシャ", "ガチャ", "購入", "不足", "チャージ", "補充", "ショップ", "交換", "ジュエル",
          "マニー", "コイン", "有償", "無償", "課金", "AP", "回復する", "同じ編成", "中間試験", "レッスン終了",
@@ -168,7 +169,7 @@ def _ticket_confirm_dialog(view: View):
 def _payment(view):
     from gk.agent.review_resume import free_dialog
     if free_dialog(view):
-        return {"currency": "free", "amount": 0, "display": FREE}
+        return dict(_FREE_PAYMENT)
     labels = _texts(view)
     if "再挑戦確認" in labels and not any("再挑戦が可能ですが本当に終了しますか" in t for t in labels):
         verified = _ticket_confirm_dialog(view)
@@ -177,7 +178,7 @@ def _payment(view):
         return None
     ticket = [t for t in labels if "チケット" in t or "消費" in t or "無料" in t]
     if ticket == [FREE]:
-        return {"currency": "free", "amount": 0, "display": FREE}
+        return dict(_FREE_PAYMENT)
     if ticket:
         proof = [t for t in ticket if TICKET_LINE.fullmatch(t)]
         if len(proof) != 1 or any(t != proof[0] and not TICKET_BALANCE.fullmatch(t) for t in ticket):
@@ -297,7 +298,7 @@ def failed_exit_free_modal(view: View):
     if _has_blocked_text(labels):
         return None
     payment = _payment(view)
-    if payment != {"currency": "free", "amount": 0, "display": FREE}:
+    if payment != _FREE_PAYMENT:
         return None
     buttons = [
         e for e in view.all("button")
@@ -717,7 +718,7 @@ async def plan_failed_exit_free_retry(root, state, guard, view, report) -> bool:
     if btn is None:
         return False
     payment = _payment(view)
-    if payment != {"currency": "free", "amount": 0, "display": FREE}:
+    if payment != _FREE_PAYMENT:
         return False
     ctx = state.retry_context
     obs = None
@@ -775,6 +776,11 @@ async def plan_failed_exit_free_retry(root, state, guard, view, report) -> bool:
     return True
 
 
+def _farm_payment_blocked(state, payment):
+    return (getattr(state, "run_mode", "normal") == "farm"
+            and payment != _FREE_PAYMENT)
+
+
 async def review(r, root, state, guard, view, report):
     """Return the fresh frame for a checked retry. Unrelated steps use the ordinary planner."""
     ctx = state.retry_context
@@ -815,7 +821,7 @@ async def review(r, root, state, guard, view, report):
     if (ctx["origin"] != state.campaign_origin or state.idol != ctx["idol"]
             or not 0 <= time.time() - ctx["finished"] <= 90 or guard.classify(view).dangerous):
         return hold("stale or unsafe final result")
-    if failed_exit and payment != {"currency": "free", "amount": 0, "display": FREE}:
+    if failed_exit and payment != _FREE_PAYMENT:
         return hold("unverified free retry on failed-exit modal")
     if not payment or not button:
         return hold("unverified retry button or payment")
@@ -871,7 +877,13 @@ async def review(r, root, state, guard, view, report):
             or not view.ts < fresh.ts or not since <= fresh.ts <= time.time()
             or (not modal and not failed_exit and _ranking(fresh, ctx) != ctx["observation"])):
         return hold("final ranking or payment changed")
-    if not _positive(decision):
+    blocked = _farm_payment_blocked(state, payment)
+    if blocked:
+        if modal or failed_exit:
+            return hold("farm mode requires verified free retry")
+        ctx["summary"] = "keep final result (farm mode allows only free retry)"
+        report["retry_review"]["summary"] = ctx["summary"]
+    if not _positive(decision) or blocked:
         if failed_exit:
             return hold("final retry not positive on failed-exit modal")
         # A negative decision permits only the freshly located ordinary next button.
@@ -915,8 +927,9 @@ def authorize(root, state, guard, view, el, point):
     if (not ctx or not target or target is not el or tuple(point) != target.centre or state.dry_run
             or ctx.get("phase") not in ("request", "confirm") or ctx.get("restriction")
             or ctx.get("keep_only") or not ctx.get("payment")
+            or _farm_payment_blocked(state, ctx["payment"])
             or (not modal and int(getattr(state, "final_retries_used", 0) or 0) >= 1)
-            or (failed_exit and ctx["payment"] != {"currency": "free", "amount": 0, "display": FREE})
+            or (failed_exit and ctx["payment"] != _FREE_PAYMENT)
             or state.campaign_origin != ctx["origin"] or state.idol != ctx["idol"]
             or state.post_produce or danger.dangerous or ctx["verified"] != view.ts
             or not 0 <= time.time() - view.ts <= 5 or not _positive(ctx["decision"])

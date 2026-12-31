@@ -81,6 +81,11 @@ def card_grid(view, state, cp, report, deals):
             return _wait(report, str(exc))
     else:
         rows = produce_pick.rank_card_picks(state.to_state_cfg(), list(choices), allow_skip=False, deals=deals)
+    audit = report["parsed"].get("terminal") or {}
+    if audit.get("farm_rule"):
+        best = audit["choices"][audit["best_index"]]["name"]
+        return _plan(report, {"action": "select_card", "legend": True, "pick": best,
+                              "farm_rule": audit["farm_rule"]}, choices[best])
     if not rows or rows[0].candidate not in choices:
         return _wait(report, "no legal Legend pick")
     best = rows[0].candidate

@@ -15,6 +15,17 @@ The agent aims to compare the moves available now and find stronger plays, inclu
 ## When a decision stalls
 
 The controller can reread an uncertain screen and check it against what it already knows. For some decisions it can take a conservative option, such as leaving a shop without buying. It records each such choice and allows up to six across a campaign, including resumes. If it still cannot verify a target, it stops and saves a local replay when possible. A guard refusal still stops input. See the [recovery guide](../docs/setup.md#verify-produce-recovery-offline) for offline checks.
+## Farming a memory card
+
+The experimental farm mode lets you name cards you want to see on Memory A.
+When the weekly forecast suggests the exams are safe, it favors missing targets,
+skips optional off-target cards and can leave the shop early. If the forecast is
+uncertain, it compares the available choices. It keeps Memory A and allows only
+a verified free final retry. A target in the pool does not guarantee a hit.
+
+Normal play remains the default. See the [policy example](../docs/architecture.md#memory-farm-mode)
+and [offline checks](../docs/setup.md#offline-memory-farm-checks). Live run duration and
+memory hit rate remain unmeasured.
 
 ## Recent steps
 
