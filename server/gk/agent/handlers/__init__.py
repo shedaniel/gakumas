@@ -2,7 +2,9 @@
 
 from .base import ScreenHandler
 from .event_choice import EventChoiceHandler
+from .week_schedule import WeekScheduleHandler
 
 REGISTRY: dict[str, ScreenHandler] = {
     EventChoiceHandler.screen: EventChoiceHandler(),
+    WeekScheduleHandler.screen: WeekScheduleHandler(),
 }

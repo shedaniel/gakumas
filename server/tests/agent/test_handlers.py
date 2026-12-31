@@ -10,7 +10,7 @@ from gk.agent.scene import El, View
 
 
 def test_registry():
-    assert {"event_choice"} <= handlers.REGISTRY.keys()
+    assert {"event_choice", "week_schedule"} <= handlers.REGISTRY.keys()
     for screen, handler in handlers.REGISTRY.items():
         assert isinstance(handler, ScreenHandler)
         assert handler.screen == screen
@@ -53,3 +53,19 @@ def test_event_review_uses_current_helpers_in_both_modes(monkeypatch, scout):
     state, report = scout("event_choice", view)
     review.assert_called_once_with(view, event, state, report, deals=7)
     assert report["parsed"] == event.to_dict()
+
+
+def test_week_tracks_hud_but_only_persists_selection_with_state(monkeypatch, scout, persist):
+    tile = El("button", (.1, .7, .24, .08), "Vo.レッスン")
+    option = produce.WeekOption("lesson", "vo", False, tile.text, tile.box, tile.centre, tile)
+    status = produce.WeekStatus(week=3, stamina=28, max_stamina=36, options=[option])
+    monkeypatch.setattr(produce, "parse_week_status", lambda view, **kwargs: status)
+
+    state, report = scout("week_schedule", View([tile], ts=1))
+    assert state.week == 3 and state.stamina == 28
+    assert report["planned_tap"]["label"] == tile.text
+    assert state.last_week_pick == (
+        {"week": 3, "kind": "lesson", "stat": "vo", "label": tile.text,
+         "point": list(tile.centre), "box": list(tile.box), "waits": 0}
+        if persist else None
+    )
