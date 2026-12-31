@@ -1404,6 +1404,8 @@ Arguments are activity week, simulated campaign seed, independent future seed an
 
 ### Measure Produce controller latency offline
 
+For completed campaigns, run `python3 tools/run_timings.py --runs-dir "$GK_DATA/produce/runs" --since 20261230-143608` from the repository root. The cutoff selects final run IDs and includes their earlier segments. The summary splits Wait by transition and Scene by wait action or screen. Add `--json` for each campaign’s `wait_detail_s`, `scene_detail_s` and `dialogue_waits_s`. The last list records consecutive wait intervals following each planned dialogue skip, including zero when none follow. It ends at another planned tap, a non-wait decision or the segment boundary. Its sum is already included in Wait. These intervals include observation time. The logs cannot isolate tap settle or card lift verification.
+
 Run from the root on the original host or provide the equivalent archived `journalctl -o cat` files from the same local timezone. Use the complete first campaign snapshots, the Agitato battle traces ending in 1797064890, 1797066028 and 1797067443, and the sparse campaign, timeout and inventory captures under `$GK_DATA`. The journal commands only export existing records. Keep them private.
 
 ```sh

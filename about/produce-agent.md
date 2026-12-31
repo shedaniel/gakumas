@@ -14,6 +14,8 @@ The agent aims to compare the moves available now and find stronger plays, inclu
 
 ## Recent steps
 
+The desktop controller now reads the deck in overlapping six-notch steps. It can finish as soon as the card total and each pile agree. If evidence is incomplete, it can still rewind and retry. The [offline timing report](../docs/setup.md#measure-produce-controller-latency-offline) breaks down loading, dialogue skips, reward screens and other decisions across completed runs.
+
 Live → Produce groups repeated screen checks into one Wait row with the step range, number of reads and local times. For an older log, “Between Schedule and Reward” identifies the two screens seen around a gap. The screen during the gap remains uncertain. Actions marked Plan may still be pending. Open the saved Produce timeline for every individual read.
 
 ### Reading final evaluation estimates

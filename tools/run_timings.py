@@ -16,6 +16,8 @@ read-only mode, chains resumed campaign segments via `campaign_sources` /
   - `wait`: loading / transition waits (`wait_kind` set)
   - `scene`: regular scene capture, OCR, and UI navigation steps
   - `mem`: post-result memory generation / finish tail
+- `wait_detail_s` and `scene_detail_s` partition Wait and Scene using recorded
+  transitions and decisions. These are step intervals, not isolated sleep or OCR times.
 - Raw IRL Time (`irl_s` / `irl_min`): total wall-clock elapsed time from the
   first segment's start timestamp to the final segment's completion timestamp.
 """
@@ -27,8 +29,10 @@ import glob
 import json
 import os
 import sys
+from collections import Counter
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from statistics import median, quantiles
 from typing import Any
 
 DEFAULT_RUNS_DIR = "/media/gakumas/data/produce/runs"
@@ -59,6 +63,9 @@ class RunTiming:
     terminal_setup_s: float
     status: str
     memory_generated: bool
+    wait_detail_s: dict[str, float]
+    scene_detail_s: dict[str, float]
+    dialogue_waits_s: list[float]
 
     @property
     def active_min(self) -> float:
@@ -212,6 +219,21 @@ def _classify_step_interval(step: dict[str, Any]) -> str:
     return "scene"
 
 
+def _scene_detail(step: dict[str, Any]) -> str:
+    # Structured activity recommendations also use a dict as their action.
+    recommendation = step.get("recommendation")
+    action = recommendation.get("action") if isinstance(recommendation, dict) else None
+    if isinstance(action, str) and action.startswith("wait_"):
+        return action
+    return step.get("screen") or step.get("event") or "unlabelled"
+
+
+def _dialogue_skip(step: dict[str, Any]) -> bool:
+    tap = step.get("planned_tap")
+    return (step.get("screen") == "event_choice" and isinstance(tap, dict)
+            and str(tap.get("reason")).startswith("skip dialogue"))
+
+
 def analyze_runs(
     runs_dir: str,
     since: str | None = DEFAULT_SERIES_SINCE,
@@ -251,10 +273,11 @@ def analyze_runs(
             "battle": 0.0,
             "think": 0.0,
             "setup": 0.0,
-            "wait": 0.0,
-            "scene": 0.0,
             "mem": 0.0,
         }
+        wait_detail: Counter[str] = Counter()
+        scene_detail: Counter[str] = Counter()
+        dialogue_waits: list[float] = []
         terminal_setup_s = 0.0
         first_start: float | None = None
         last_end: float | None = None
@@ -276,32 +299,39 @@ def analyze_runs(
             seg_dur = max(0.0, seg_end - seg_start)
             buckets["active"] += seg_dur
 
-            history = sd.get("history") or []
+            history = [step for step in sd.get("history") or [] if isinstance(step.get("ts"), (int, float))]
             if not history:
-                buckets["scene"] += seg_dur
+                scene_detail["no_history"] += seg_dur
                 continue
 
-            t0 = history[0].get("ts")
-            t0_f = float(t0) if isinstance(t0, (int, float)) else seg_start
-            dt0 = max(0.0, t0_f - seg_start)
-            buckets[_classify_step_interval(history[0])] += dt0
-
-            for i in range(1, len(history)):
-                prev_s = history[i - 1]
-                curr_s = history[i]
-                tp = prev_s.get("ts")
-                tc = curr_s.get("ts")
-                if not isinstance(tp, (int, float)) or not isinstance(tc, (int, float)):
-                    continue
-                dt = max(0.0, float(tc) - float(tp))
-                if prev_s.get("screen") == "lesson_or_exam":
-                    buckets["battle"] += dt
+            previous_ts = seg_start
+            previous_screen = None
+            after_skip = False
+            for step in history:
+                ts = max(previous_ts, min(seg_end, step["ts"]))
+                dt = ts - previous_ts
+                # A battle is logged at handoff. Other decisions are timestamped
+                # after planning, so the arriving row owns the preceding interval.
+                kind = "battle" if previous_screen == "lesson_or_exam" else _classify_step_interval(step)
+                if kind == "wait" and after_skip:
+                    dialogue_waits[-1] += dt
+                elif kind == "wait":
+                    wait_detail[step["wait_kind"]] += dt
+                elif kind == "scene":
+                    scene_detail[_scene_detail(step)] += dt
                 else:
-                    buckets[_classify_step_interval(curr_s)] += dt
+                    buckets[kind] += dt
+                # Count consecutive wait rows only. Never charge the next solver
+                # decision or an intervening battle to a dialogue tap.
+                if _dialogue_skip(step):
+                    dialogue_waits.append(0.0)
+                    after_skip = True
+                elif kind != "wait" or step.get("planned_tap"):
+                    after_skip = False
+                previous_ts = ts
+                previous_screen = step.get("screen")
 
-            tlast = history[-1].get("ts")
-            tlast_f = float(tlast) if isinstance(tlast, (int, float)) else seg_end
-            dt_tail = max(0.0, seg_end - tlast_f)
+            dt_tail = max(0.0, seg_end - previous_ts)
             last_scr = history[-1].get("screen")
             if last_scr == "lesson_or_exam":
                 buckets["battle"] += dt_tail
@@ -312,7 +342,7 @@ def analyze_runs(
             ):
                 buckets["mem"] += dt_tail
             else:
-                buckets["scene"] += dt_tail
+                scene_detail["segment_tail"] += dt_tail
 
         irl_s = max(0.0, last_end - first_start) if (first_start is not None and last_end is not None) else 0.0
         local_date = (
@@ -323,6 +353,8 @@ def analyze_runs(
         origin_id = str(final_doc.get("campaign_origin") or chain[0])
         run_num = idx if (not include_all and since == DEFAULT_SERIES_SINCE) else None
 
+        if dialogue_waits:
+            wait_detail["skip_dialogue_wait"] = sum(dialogue_waits)
         results.append(
             RunTiming(
                 run_number=run_num,
@@ -339,8 +371,11 @@ def analyze_runs(
                 battle_s=buckets["battle"],
                 think_s=buckets["think"],
                 setup_s=buckets["setup"],
-                wait_s=buckets["wait"],
-                scene_s=buckets["scene"],
+                wait_s=sum(wait_detail.values()),
+                scene_s=sum(scene_detail.values()),
+                wait_detail_s=dict(wait_detail),
+                scene_detail_s=dict(scene_detail),
+                dialogue_waits_s=dialogue_waits,
                 mem_s=buckets["mem"],
                 terminal_setup_s=terminal_setup_s,
                 status=str(final_doc.get("status") or ""),
@@ -454,6 +489,16 @@ def render_summary(rows: list[RunTiming]) -> str:
         f"  Active Game Time : avg {avg_act:.1f}m | min {min_act.active_min:.1f}m (#{min_act.run_number or min_act.final_run_id[:15]}) | max {max_act.active_min:.1f}m (#{max_act.run_number or max_act.final_run_id[:15]})",
         f"  Raw IRL Time     : avg {format_hm(avg_irl * 60)} ({avg_irl:.1f}m) | min {format_hm(min_irl.irl_s)} (#{min_irl.run_number or min_irl.final_run_id[:15]}) | max {format_hm(max_irl.irl_s)} (#{max_irl.run_number or max_irl.final_run_id[:15]})",
     ]
+    for label, field in (("Wait", "wait_detail_s"), ("Scene", "scene_detail_s")):
+        totals: Counter[str] = Counter()
+        for row in rows:
+            totals.update(getattr(row, field))
+        lines.append(f"  {label} breakdown (all runs, minutes)")
+        lines.extend(f"    {key:<32} {seconds / 60:7.2f}" for key, seconds in totals.most_common() if seconds)
+    waits = [seconds for row in rows for seconds in row.dialogue_waits_s]
+    if waits:
+        p90 = quantiles(waits, n=10, method="inclusive")[-1] if len(waits) > 1 else waits[0]
+        lines.append(f"  Dialogue skip waits (n={len(waits)}) median {median(waits):.2f}s, p90 {p90:.2f}s")
     if n >= 8:
         early = rows[:4]
         recent = rows[-4:]

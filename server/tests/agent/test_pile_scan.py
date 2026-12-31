@@ -170,6 +170,7 @@ def test_read_piles_skips_retry_when_unrepeated_pass_matches_tracked_deck(monkey
     piles = asyncio.run(road.read_piles(make_run(), names, [], expected_deck=list(reversed(names))))
     assert len(calls) == 1 and len(piles["deck_read"]["passes"]) == 1
     assert piles["deck_read"]["observed_count"] == 4
+    assert not piles["deck_read"]["complete"]  # Tracked agreement cannot verify missing zone headers.
 
     # Mismatched multiset (e.g. upgraded card) -> must still retry!
     calls.clear()

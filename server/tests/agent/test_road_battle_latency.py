@@ -4,7 +4,7 @@ Covers:
 1. `_wait_ready` pre-OCR hand-still wait (including when `_skip_local_trusted is False`) and
    unchanged-frame pixel corroboration (fast-path vs fail-closed fallback on pixel diff / missing `frame()`).
 2. Turn-1 verified `battle_spec` fast battle setup (`_fast_schedule_from_spec`, `_spec_verified_items`,
-   desktop `read_piles` `notches=12` Pass 1 + `skip_items=True`, and fail-closed fallbacks on resume / HUD mismatch).
+   desktop `read_piles` six-notch first pass + `skip_items=True`, and fail-closed fallbacks on resume / HUD mismatch).
 3. Battle post-tail frame-gate (`_wait_frame_stable`, `settled_lesson_result`, `settled_result`) waiting
    for 2 consecutive calm frames (`diff < 0.4`) before firing `r.scene()`, while handling mock runners without `frame()`.
 """
@@ -219,8 +219,8 @@ def test_spec_verified_items_resolves_or_fails_closed():
     assert road._spec_verified_items(_verified_exam_spec(items_verified=True, items=["存在しない謎アイテム"])) is None
 
 
-def test_read_piles_skip_items_and_desktop_notches_18(monkeypatch):
-    """Desktop `read_piles` uses `notches=18` on Pass 1, skips the `Pアイテム` tab when `skip_items=True`
+def test_read_piles_skip_items_and_desktop_single_pass(monkeypatch):
+    """Desktop `read_piles` uses the settled six-notch cadence on Pass 1, skips the `Pアイテム` tab when `skip_items=True`
     and badge count matches `expected_item_count`, fails closed to scan `Pアイテム` when the on-screen
     `Pアイテム(N)` badge disagrees with `expected_item_count`, and scans `Pアイテム` when `skip_items=False`."""
     card_page = [
@@ -258,8 +258,11 @@ def test_read_piles_skip_items_and_desktop_notches_18(monkeypatch):
             taps.append(f"{btn.text}:{label}")
 
         async def fake_read_popup(r, scrolls, at, notches=6, **kwargs):
+            if not notches_seen:
+                assert kwargs["scroll_wait"] == 0.45
+                assert kwargs["stop_when"]([card_page])
             notches_seen.append(notches)
-            return [card_page, card_page]
+            return [card_page]
 
         monkeypatch.setattr(pile_scan, "inventory_button", lambda _f: (500, 900))
         monkeypatch.setattr(road, "_scroll_piles_top", AsyncMock())
@@ -286,7 +289,9 @@ def test_read_piles_skip_items_and_desktop_notches_18(monkeypatch):
         return piles, notches_seen, taps
 
     piles_fast, notches_fast, taps_fast = run_case(skip_items=True, expected_item_count=1)
-    assert notches_fast == [18]
+    assert notches_fast == [6]
+    assert piles_fast["deck_read"]["complete"]
+    assert len(piles_fast["deck_read"]["passes"]) == 1
     assert piles_fast["items_skipped"] is True
     assert not any("Pアイテム" in t for t in taps_fast)
     assert any("閉じる" in t for t in taps_fast)
@@ -301,7 +306,8 @@ def test_read_piles_skip_items_and_desktop_notches_18(monkeypatch):
     assert any("Pアイテム" in t for t in taps_unbounded)
 
     piles_full, notches_full, taps_full = run_case(skip_items=False)
-    assert notches_full[0] == 18
+    assert notches_full[0] == 6
+    assert notches_full.count(6) == 1
     assert "items_skipped" not in piles_full
     assert any("Pアイテム" in t for t in taps_full)
 
@@ -784,11 +790,11 @@ def test_read_piles_early_stop_gap_retry_and_local_close(monkeypatch):
         wheel=fake_wheel,
         service=SimpleNamespace(reader=fake_reader),
     )
-    pages = asyncio.run(road.read_popup_texts(r_pop, 10, (270, 500), notches=18, to_end=True,
+    pages = asyncio.run(road.read_popup_texts(r_pop, 10, page1[0]["box"][:2], to_end=True,
                                               stop_when=lambda ps: len(ps) >= 1))
     assert len(pages) == 1 and reader_calls == 1
 
-    # 2. Scroll gap on Pass 1 (`notches=18`) without exact counts MUST fail closed and retry at `notches=6`,
+    # 2. Scroll gap on Pass 1 without exact counts MUST fail closed and retry at `notches=6`,
     #    and local close check (`_skip_visible=True`, `find_round_x=None`) avoids post-tap `r.scene()`.
     gap_p1 = [
         {"text": "手札(1)", "box": (120, 200, 80, 20)},
@@ -847,7 +853,8 @@ def test_read_piles_early_stop_gap_retry_and_local_close(monkeypatch):
         road_produce=False,
     )
     piles = asyncio.run(road.read_piles(r_gap, ["意地+", "眠気"], [], skip_items=True, expected_item_count=1))
-    assert notches_seen == [18, 6]
+    assert notches_seen == [6, 6]
+    assert piles["deck_read"]["passes"][0]["scroll_gap"] is True
     assert piles["deck_read"]["complete"] is True
     # Entry scenes only (3 calls for open/tab/top), ZERO extra `r.scene()` calls during close!
     assert scene_calls == 3

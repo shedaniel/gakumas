@@ -2139,8 +2139,7 @@ def _popup_scroll_texts(els: list[dict]) -> list[str]:
 def _pages_have_scroll_gap(pages: list[list[dict]]) -> bool:
     """Whether any consecutive scroll page pair has zero overlapping interior text lines.
 
-    Guards larger DW-Proton wheel notches (12/18) so a scroll that jumps past unseen rows
-    fails closed and triggers a clean 6-notch retry.
+    Guard desktop status and pile scans against jumps past unseen rows.
     """
     if len(pages) < 2:
         return False
@@ -3323,7 +3322,9 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
     # than 1 scroll per card at 6–8 notches. Give generous headroom so `to_end=True` reaches
     # the repeated footer (`stop="repeat"`, `complete=True`) instead of hitting `stop="limit"`.
     limit = min(72, max(12, int((tab_count or 24) * 1.5) + len(pile_scan.ZONES) + 4))
-    first_notches = 6 if is_adb else 18
+    # Use the overlapping, settled retry cadence from the start. At 18 notches
+    # a title can leave the list between captures, even with shared effect text.
+    page_notches = 6
 
     def _piles_complete_early(so_far: list[list[dict]]) -> bool:
         if not tab_count:
@@ -3338,13 +3339,12 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
         if retry:
             if hasattr(r, "step"):
                 await r.step(f"read_piles: read {got_len}/{want} cards; retrying one clean scroll pass", "warn")
-            down_notches = max(60, max(0, len(pages) - 1) * first_notches)
+            down_notches = max(60, max(0, len(pages) - 1) * page_notches)
             for _ in range((down_notches + 59) // 60):
                 await _scroll_piles_top(r, at)
-        pass_notches = 6 if is_adb or retry else first_notches
+        scroll_wait = (0.85 if retry else None) if is_adb else 0.45
         pages = await read_popup_texts(
-            r, limit, at, notches=pass_notches, to_end=True,
-            scroll_wait=(0.85 if is_adb else 0.45) if retry else None,
+            r, limit, at, notches=page_notches, to_end=True, scroll_wait=scroll_wait,
             stop_when=_piles_complete_early if tab_count else None,
         )
         piles = parse_piles(pages, names)
@@ -3354,7 +3354,7 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
         exact_zones = _exact_zone_pile_read(report)
         if not report["complete"] and exact_zones:
             report["complete"] = True
-        if not is_adb and not retry and pass_notches > 12 and _pages_have_scroll_gap(pages) and not exact_zones:
+        if not is_adb and not retry and not exact_zones and _pages_have_scroll_gap(pages):
             report["complete"] = False
             report["scroll_gap"] = True
         attempts.append((piles, report))
