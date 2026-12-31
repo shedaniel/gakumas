@@ -2329,3 +2329,85 @@ def test_wave76c_step1_mapping_evidence(step1_carousel, extra):
     if not extra:
         del elements[view.elements.index(row)]["kind"]
     _assert_step1_price_blocked({"elements": elements, **extra}, row.text)
+
+
+def test_training_opening_wait_then_two_verified_receipts(tmp_path, monkeypatch):
+    """Replay the W9 slide-in and settled reads without any stored execution permission."""
+    import asyncio
+    import json
+    from dataclasses import replace
+    from pathlib import Path
+
+    from gk.agent import produce, terminal, training, training_debit as debit
+
+    data = json.loads((Path(__file__).with_name("fixtures") / "training_review.json").read_text())
+    opening, first, later = (View.parse(data[key]) for key in ("opening", "first", "later"))
+    monkeypatch.setenv("GK_DATA", str(tmp_path))
+    (tmp_path / "master").mkdir()
+    (tmp_path / "master/customs.json").write_text(json.dumps(data["master"], ensure_ascii=False))
+    runs = tmp_path / "produce/runs"
+    runs.mkdir(parents=True)
+    last = data["history"][-1]
+    saved = produce.ProduceState(
+        run_id="training", campaign_origin="training", dry_run=False, status="stopped",
+        plan="センス", week=last["week"], p_points=last["p_points"],
+        deck=list(data["master"]), history=data["history"],
+    )
+    (runs / "training.json").write_text(json.dumps(saved.to_dict(), ensure_ascii=False))
+    st = produce.ProduceState(run_id="replay", dry_run=False)
+    produce._restore_training_menu(tmp_path, st, saved.run_id, (first, later))
+    assert st.training_authorization is st.training_execution is st.tokubetsu_pending_confirm is None
+    step = debit.quoted_step(st)
+    monkeypatch.setattr(training, "tile_evidence", lambda *_: (True, False))
+    monkeypatch.setattr(produce, "_rank_training", lambda *_: (step, 1.0))
+
+    class Run:
+        async def frame(self):
+            return object()
+
+        async def scene(self, predicate, _what):
+            assert predicate(later)
+            return later
+
+    run = Run()
+    guard = ProduceGuard()
+    # Recreate the in-memory state immediately after the recorded review tap.
+    st.history, st.prior_history = st.prior_history, []
+    proof = ("tap_customize_confirm", data["sent_at"], st.p_points)
+    st.tokubetsu_pending_confirm = proof
+    _, wait = asyncio.run(terminal.scout(run, opening, st, 16, guard))
+    assert wait["planned_tap"] is None
+    assert wait["recommendation"]["best"]["kind"] == "wait_training_grid"
+    assert st.tokubetsu_pending_confirm == proof
+    assert st.training_authorization is st.training_execution is None
+    assert not debit.present(opening)
+    assert debit.verify(opening, st, step, object()) is None
+
+    assert asyncio.run(debit.continue_review(run, st, first, 16)) is later
+    assert st.tokubetsu_pending_confirm is None
+    _, report = asyncio.run(terminal.scout(run, later, st, 16, guard))
+    tap = report["planned_tap"]
+    assert tap["label"] == "実行する"
+    assert report["recommendation"]["best"]["cost"] == 70
+    assert st.training_authorization is None
+
+    def check(view):
+        return guard.check_training(view, tap["label"], tap["reason"], tuple(tap["point"]), st, tmp_path)
+
+    token = st.training_execution
+    assert check(later)["decision"] == "allow"
+    with pytest.raises(GuardBlocked):
+        check(later)
+    # Reuse the verified token only in this test to isolate the guard's independent checks.
+    for before, after in (("70", "40"), ("100", "130"), ("元気+9", "元気+8"),
+                          (st.tokubetsu_target_card, st.tokubetsu_target_card.rstrip("+")),
+                          (st.tokubetsu_target_option, "別の効果")):
+        changed = replace(later, elements=[replace(e, text=after) if e.text == before else e for e in later.elements])
+        assert debit.verify(changed, st, step, object()) is None
+        st.training_execution = token
+        with pytest.raises(GuardBlocked):
+            check(changed)
+        assert st.training_execution is None
+    st.training_execution = token
+    with pytest.raises(GuardBlocked):
+        check(first)

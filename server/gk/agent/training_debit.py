@@ -953,6 +953,22 @@ def last_training_action(state):
     return None
 
 
+def _opening_debit(view: View, option: str | None) -> bool:
+    """Recognize the sliding panel for waiting only, never as a receipt."""
+    # The outgoing picker can merge into the header before the footer enters
+    # the frame. Keep this separate from present() and its strict header check.
+    if not option or any(norm(e.text) == "実行する" for e in view.elements):
+        return False
+    headers = [e for e in view.elements if e.kind in ("button", "text") and norm(e.text).endswith(HEADER)]
+    prompt = _only(view, PROMPT)
+    choice = _only(view, norm(option))
+    after = _only(view, "実行後")
+    return bool(
+        len(headers) == 1 and prompt and choice and after
+        and headers[0].cy < prompt.cy < choice.cy < after.cy
+    )
+
+
 def transition_wait(state, view):
     """Never spend twice or progress past a missing completion overlay."""
     from gk.agent import day_reset, produce as p
@@ -969,8 +985,9 @@ def transition_wait(state, view):
     previous = last_training_action(state)
     if not previous:
         return None
+    consult = p.parse_consult_screen(view)
     in_consult_ui = (
-        p.parse_consult_screen(view).is_tokubetsu_shido
+        consult.is_tokubetsu_shido
         or any(norm(e.text) in ("カスタマイズメニュー", "実行する") for e in view.elements)
     )
     if not any(e.get("planned_tap") for e in state.history) and not in_consult_ui:
@@ -982,7 +999,7 @@ def transition_wait(state, view):
     if (previous.get("kind") == "confirm_customize" and confirmed_visit(state)):
         return "await matching training completion after payment"
     if previous.get("kind") == "tap_customize_confirm" and state.tokubetsu_pending_confirm:
-        # A delayed menu/picker or blank transition is not a confirmation. Keep only
+        # A delayed picker or opening panel cannot confirm anything. Keep only
         # the unspent choice, subject to the original time and balance checks.
         proof = state.tokubetsu_pending_confirm
         if (
@@ -993,7 +1010,11 @@ def transition_wait(state, view):
                 not view.elements
                 or (
                     not view.dialog
-                    and (_only(view, "カスタマイズメニュー") or p.parse_consult_screen(view).is_custom_picker)
+                    and (
+                        _only(view, "カスタマイズメニュー")
+                        or consult.is_custom_picker
+                        or _opening_debit(view, state.tokubetsu_target_option)
+                    )
                 )
             )
         ):

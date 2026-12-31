@@ -3512,7 +3512,10 @@ def test_stacked_modal_and_collect_accept_in_tile_stamina_cost_badge_and_fail_cl
     # 1. Positive: in-tile `-4` normalizes to `4` and passes both verify() and ProduceGuard.
     ok_view = _modal_view([p.El("text", stamina_box, "-4")])
     cleaned = debit.receipt_lines(ok_view)
-    assert any(e.kind == "text" and e.text == "4" and e.box == stamina_box for e in cleaned.elements)
+    badge, = (e for e in cleaned.elements if e.kind == "text" and e.text == "4")
+    # Wave 72M trims the minus sign, leaving the right-aligned digit.
+    x, y, w, h = stamina_box
+    assert badge.box == pytest.approx((x + w / 2, y, w / 2, h))
     exec_el = debit.verify(ok_view, st, step, object())
     assert exec_el is not None and exec_el.text == "実行する"
     st.training_execution = (ok_view.ts, exec_el.centre, reason)
@@ -4967,3 +4970,28 @@ def test_run29_w9_tall_inline_icon_row_reassign_and_resume(monkeypatch, tmp_path
         assert not raw["allowed"], label
         assert raw["decision"] == "block", label
         assert raw["category"] == expected_cat, (label, raw)
+
+
+def test_opening_panel_wait_requires_matching_pending_review(tmp_path, monkeypatch):
+    monkeypatch.setenv("GK_DATA", str(tmp_path))
+    data = json.loads((Path(__file__).with_name("fixtures") / "training_review.json").read_text())
+    opening, view = (p.View.parse(data[key]) for key in ("opening", "first"))
+    last = data["history"][-1]
+    st = p.ProduceState(
+        run_id="review", dry_run=False, week=last["week"], p_points=last["p_points"],
+        history=data["history"], tokubetsu_target_option=last["recommendation"]["best"]["option"],
+    )
+    st.tokubetsu_pending_confirm = ("tap_customize_confirm", data["sent_at"], st.p_points)
+    assert debit.transition_wait(st, opening) == "await training debit after selection"
+    header = next(e for e in opening.elements if e.text.endswith(debit.HEADER))
+    for label in (debit.PROMPT, "実行後", st.tokubetsu_target_option, header.text):
+        incomplete = replace(opening, elements=[e for e in opening.elements if e.text != label])
+        assert debit.transition_wait(st, incomplete) is None
+    assert debit.transition_wait(st, replace(opening, elements=[*opening.elements, view.find("実行する")])) is None
+    for proof in (None, ("exit", opening.ts - 1, st.p_points),
+                  ("tap_customize_confirm", opening.ts - 31, st.p_points),
+                  ("tap_customize_confirm", opening.ts - 1, st.p_points + 1)):
+        st.tokubetsu_pending_confirm = proof
+        assert debit.transition_wait(st, opening) is None
+        assert asyncio.run(debit.continue_review(object(), st, view, 16)) is view
+        assert st.training_authorization is st.training_execution is None

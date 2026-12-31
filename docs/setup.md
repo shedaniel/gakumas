@@ -1318,6 +1318,10 @@ From the project root, with the release extension and original local campaign ar
 
 The checks need both final traces under `data/road/traces`, the linked segments in `data/produce/runs` and the original `20261212-*` review images, OCR and rollover receipt. Missing local captures cannot be counted as a passing replay. The test uses a temporary ledger and an inert driver. It performs no network requests, game actions, service changes or writes to the original campaign. The first decision uses its archived forecast. The battle itself is an explicit gap before the post-battle replay.
 
+### Replay the W9 training confirmation
+
+From `server/` with the typed release extension loaded, run `uv run --no-sync --with pytest python -m pytest -q tests/agent/test_training_debit.py::test_opening_panel_wait_requires_matching_pending_review tests/agent/test_produce_guard.py::test_training_opening_wait_then_two_verified_receipts`. The tests use `server/tests/agent/fixtures/training_review.json` for the selected card's master entry, action history and three recorded OCR views. They use temporary data directories, stub tile pixels and ranking for the settled reads, and run the real payment guard. No live service or saved account is needed.
+
 ### Replay W17 training through final entry
 
 From `server/` run `uv run --no-sync --with pytest -- python -m pytest -q tests/agent/test_training_journey.py tests/agent/test_training_debit.py tests/agent/test_training_guard.py tests/agent/test_produce.py::test_tokubetsu_shido_end_to_end_customizes_records_and_exits`. Use a release extension with the training and zero-cost glyph guards, the master customization table and the recorded 20261212 Agitato runs listed in `server/tests/agent/fixtures/training_journey.json`. The paired `$GK_DATA/produce/reviews/20261212-w17<name>.json` and `.jpg` inputs have suffixes `custom`, `picker`, `selected`, `debit`, `after`, `post`, `plus`, `third`, `thirdreceipt`, `remaining`, `presence`, `presence2`, `presence3` and `zeroresult`. Add `20261212-w18hud` in the same directory. Missing archives skip the sequence. No game or controller service is needed.

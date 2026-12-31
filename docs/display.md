@@ -2,6 +2,10 @@
 
 The game needs an X server with DRI3 and Present, and a real GPU behind it. This page records what works and every dead end found so far, so nobody has to bisect it again.
 
+## Training confirmation slide-in
+
+In run `20261231-213404`, step 321 (`scene-660.jpg`), the outgoing picker and incoming confirmation were visible together. OCR joined a partial card title and `カスタマイズ実行確認` into one primary button. The P-point prompt, option and `実行後` were visible before the footer arrived. The frame also showed two card tiles. Treating this as an unknown screen discarded the pending review. The settled frames already passed verification. [Wave 76F](waves/wave-76f.md) waits for those frames without using the overlapping panel as evidence of payment.
+
 ## Rental plan checkbox
 
 In run `20261231-212309`, both `scene-044.jpg` and `scene-045.jpg` show a white tick, and both scenes report a secondary `✔` button. Only the square behind it changes from orange (on) to gray (off). The label can be read as `ラ適正`. A full page of `サポート重複` is possible with the filter on. The scrollbar in the first frame still has room below it. Treating either the glyph or an empty set of eligible cards as a state reading failed here. See [Wave 76D](waves/wave-76d.md).
