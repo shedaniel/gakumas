@@ -22,7 +22,7 @@ import cv2
 import numpy as np
 import websockets
 
-from gk.agent import contest, day_reset, friends, inventory, memories, produce, produce_guard, road, zukan
+from gk.agent import ap_drink, contest, day_reset, friends, inventory, memories, produce, produce_guard, road, zukan
 from gk.agent.frames import Grabber, Region, region_from_status
 from gk.agent.produce_evidence import Recorder, mode as evidence_mode
 from gk.agent.reader import Reader
@@ -1718,6 +1718,7 @@ PROCEDURES = [
     *produce.procedures(Procedure, Param),
     *inventory.procedures(Procedure, Param),
     *friends.procedures(Procedure, Param),
+    *ap_drink.procedures(Procedure, Param),
 ]
 
 
