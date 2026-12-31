@@ -2399,3 +2399,121 @@ def test_wave71i_run30_paused6_split_lv_funnel_refresh_point():
         assert 0.4963 <= rx <= 0.6056, f"{name}: rx={rx} outside [↻] refresh pill (hit funnel?)"
         assert 0.8208 <= ry <= 0.8531, f"{name}: ry={ry} outside [↻] refresh pill"
         assert guard.check_tap(v, "リスト更新", "refresh rental_picker friend list")["decision"] == "allow"
+
+
+def _wave76d_view(step: int, *, paused: bool = False) -> View:
+    """Rebuild the incident's row exclusions and OCR boxes without any host files."""
+    v = _add_lv_toolbar(_rental_view(
+        header_name="別のサポート", header_reward="別の報酬",
+        rows=[(f"friend{step}-{i}", f"PLv {level}", "", "別の報酬")
+              for i, level in enumerate({14: (59, 71), 16: (84, 77), 17: (90, 61),
+                                         19: (63, 86), 20: (90, 90)}.get(step, (70, 80)))],
+        ts=float(step),
+    ))
+    v.elements = [e for e in v.elements if "適正" not in e.text]
+    if step == 20:
+        label = _el("text", "ラ適正" if paused else "プラン適正", 0.787, 0.7812, 0.163, 0.025)
+        badge = "プラン不一致" if paused else "プラン不ー致"
+    else:
+        label = _el("text", "プラン適正", 0.7981, 0.7823, 0.15, 0.0219)
+        badge = "サポート重複"
+    # In both states the OCR button contains the same checkmark.
+    v.elements.extend([_el("button", "✔", 0.737, 0.7771, 0.2241, 0.0323, state="secondary"), label])
+    levels = [e for e in v.elements if e.text.startswith("PLv")]
+    for plv in levels[:{14: 1, 19: 2, 20: 2}.get(step, 0)]:
+        v.elements.append(_el("text", badge, 0.16, plv.y0, 0.19, plv.h))
+    return v
+
+
+def _wave76d_replay(v, st, fill, *, scale=1):
+    """Paint only the checkbox at its detected pill, then use the real live planner."""
+    import numpy as np
+
+    class Replay:
+        service = None
+
+        async def frame(self):
+            h, w = 960 * scale, 540 * scale
+            frame = np.full((h, w, 3), 255, dtype=np.uint8)
+            pill = next(e for e in v.elements if e.text == "✔")
+            side = round(pill.h * h * 0.65)
+            left, top = round(pill.x0 * w + side / 2), round(pill.cy * h - side / 2)
+            frame[top:top + side, left:left + side] = fill
+            return frame
+
+    guard = ProduceGuard()
+    rep = asyncio.run(produce._scout_live_scene(Replay(), v, st, 0, guard))
+    assert rep["parsed"]["step"] == "rental_picker"
+    if tap := rep["planned_tap"]:
+        assert guard.check_tap(v, tap["label"], tap["reason"])["decision"] == "allow"
+    return rep
+
+
+def test_wave76d_checked_duplicate_viewport_continues_then_refreshes(tmp_path, monkeypatch):
+    monkeypatch.setenv("GK_DATA", str(tmp_path))
+    _write_master_supports(tmp_path)
+    st = _make_state(tmp_path)
+    orange = (0, 120, 255)
+    # Steps 15 and 18 have recorded drags but no scene. Model distinct intervening pages.
+    for step in range(14, 20):
+        v = _wave76d_view(step)
+        rep = _wave76d_replay(v, st, orange)
+        assert rep["recommendation"]["action"] == "scroll_rental_picker"
+        assert rep["recommendation"]["scroll"] == step - 13
+    assert rep["parsed"]["candidates"] == []
+    assert not st.setup_rental_filter_toggled
+    assert st.setup_rental_last_viewport
+    repeated = _wave76d_replay(v, st, orange)
+    assert repeated["recommendation"]["action"] == "refresh_rental_picker"
+    assert repeated["planned_tap"]["point"] == list(produce._rental_refresh_point(v))
+    assert st.setup_rental_refreshes == 1 and st.setup_rental_scrolls == 0
+    assert not st.setup_rental_verified
+
+    # With the budget spent, neither the active preselection nor an excluded row is legal.
+    st.setup_rental_refreshes = produce.RENTAL_PICKER_MAX_REFRESHES
+    st.setup_rental_scrolls = produce.RENTAL_PICKER_MAX_SCROLLS
+    for fallback, expected in [(False, "stop_rental_target_not_found"), (True, "stop_no_rental_card")]:
+        st.setup_rental_allow_fallback = fallback
+        st.setup_rental_picked = True
+        result = produce.scout_scene(v, st)
+        assert result["recommendation"]["action"] == expected
+        assert result["planned_tap"] is None
+
+
+@pytest.mark.parametrize("paused", [False, True], ids=["step20", "live_paused2"])
+def test_wave76d_recover_gray_filter_once(tmp_path, monkeypatch, paused):
+    monkeypatch.setenv("GK_DATA", str(tmp_path))
+    _write_master_supports(tmp_path)
+    v = _wave76d_view(20, paused=paused)
+    saved = _make_state(tmp_path).to_dict()
+    saved["setup_rental_filter_toggled"] = True  # old step 19 tapped the filter OFF
+    st = produce.ProduceState.from_dict(saved)
+    st.run_data_dir = tmp_path
+    st.setup_rental_scrolls = 5
+    st.setup_rental_refreshes = 2
+    gray = (202, 202, 202)
+    rep = _wave76d_replay(v, st, gray, scale=2)
+    assert rep["recommendation"]["action"] == "filter_rental_plan"
+    label = next(e for e in v.elements if "適正" in e.text)
+    assert rep["planned_tap"]["point"] == list(label.centre)
+    assert rep["planned_tap"]["label"] == label.text
+    assert st.setup_rental_scrolls == 0 and st.setup_rental_refreshes == 2
+    assert _wave76d_replay(v, st, gray)["recommendation"]["action"] == "scroll_rental_picker"
+    assert _wave76d_replay(v, st, gray)["recommendation"]["action"] == "refresh_rental_picker"
+
+    # Even contradictory mismatch OCR cannot override an orange or unreadable checkbox.
+    for fill in [(0, 120, 255), (255, 255, 255)]:
+        assert _wave76d_replay(v, _make_state(tmp_path), fill)["recommendation"]["action"] == "scroll_rental_picker"
+    v.elements.append(label)
+    assert _wave76d_replay(v, _make_state(tmp_path), gray)["recommendation"]["action"] == "scroll_rental_picker"
+
+
+def test_wave76d_no_readable_friend_rows_cannot_start_a_search(tmp_path, monkeypatch):
+    monkeypatch.setenv("GK_DATA", str(tmp_path))
+    _write_master_supports(tmp_path)
+    v = _add_lv_toolbar(_rental_view(header_name="別のサポート", header_reward="別の報酬", rows=[]))
+    v.elements.append(_el("button", "フォロー", 0.7778, 0.4542, 0.1759, 0.025, state="primary"))
+    rep = produce.scout_scene(v, _make_state(tmp_path))
+    assert rep["parsed"]["step"] == "rental_picker"
+    assert rep["recommendation"]["action"] == "stop_no_rental_card"
+    assert rep["planned_tap"] is None

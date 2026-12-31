@@ -14,6 +14,8 @@ The agent aims to compare the moves available now and find stronger plays, inclu
 
 ## When a decision stalls
 
+When borrowing a friend's support, the controller can scroll past a page of duplicates and refresh the list if it stops moving. It checks the color of プラン適正 before enabling it. A white tick appears even when the filter is off. Substitutes still require explicit permission. See [Wave 76D](../docs/waves/wave-76d.md).
+
 A reward can appear under a temporary item message. When the card titles match the confirmed pick and the deck gained one copy, the controller dismisses the card without adding it again. On resume, a drink reveal that conflicts with the recorded receive action stops the run for review.
 
 The controller can reread an uncertain screen and check it against what it already knows. For some decisions it can take a conservative option, such as leaving a shop without buying. It records each such choice and allows up to six across a campaign, including resumes. If it still cannot verify a target, it stops and saves a local replay when possible. A guard refusal still stops input. See the [recovery guide](../docs/setup.md#verify-produce-recovery-offline) for offline checks.

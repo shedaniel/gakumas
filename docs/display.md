@@ -2,6 +2,10 @@
 
 The game needs an X server with DRI3 and Present, and a real GPU behind it. This page records what works and every dead end found so far, so nobody has to bisect it again.
 
+## Rental plan checkbox
+
+In run `20261231-212309`, both `scene-044.jpg` and `scene-045.jpg` show a white tick, and both scenes report a secondary `✔` button. Only the square behind it changes from orange (on) to gray (off). The label can be read as `ラ適正`. A full page of `サポート重複` is possible with the filter on. The scrollbar in the first frame still has room below it. Treating either the glyph or an empty set of eligible cards as a state reading failed here. See [Wave 76D](waves/wave-76d.md).
+
 ## Merged idol carousel badges
 
 In the 20261231-211025 archive, step 24, the stars and clovers along the bottom of adjacent portraits became one wide text box reading `￥380.F3.080`. A later read of the same row yielded `✨3：0.138680`. Checking only the yen prefix confused the row with a price. Ignoring all yen text at that height also hid genuine price labels in offline replay. [Wave 76C](waves/wave-76c.md) records the shape and control anchors used to distinguish them.

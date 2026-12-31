@@ -17,6 +17,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 
 | Wave | Date | Title | Status | Commit | Summary / CRN | Report |
 |---|---|---|---|---|---|---|
+| 76D | 2027-01-01 | Rental plan filter and refresh | Verified offline | Report commit | Duplicate rows preserve search progress. A gray checkbox permits one enable tap. | [76D](wave-76d.md) |
 | 76C | 2027-01-01 | Idol carousel yen OCR | Verified offline | Report commit | Step 24 replay allowed both navigation labels. Clean price labels blocked. 161 guard tests passed. | [76C](wave-76c.md) |
 | 76A | 2027-01-01 | Safe お知らせ dismissal and memory identity | Offline verified | Report commit | Saved Home replay selected only 閉じる. Five repaired or new formations passed both setup steps and Rust terminal replay. | [76A](wave-76a.md) |
 | 76B | 2027-01-01 | Target-aware memory selection and Kotone loadouts | Verified offline | Report commit | 世界一可愛い私 with 白線 memories and rental 0079 scored 16,249 ± 193, Final 54/64. Borrowing 白線 unchanged beat original ガラクタロード by 1,970 ± 333. | [76B](wave-76b.md) |

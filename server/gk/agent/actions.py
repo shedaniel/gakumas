@@ -913,6 +913,30 @@ async def _call_request_read(service, *, settled_locally: bool = False) -> bool 
     return await service.request_read()
 
 
+def checkbox_state(f: np.ndarray, label: El) -> bool | None:
+    """Read orange (on) or a gray checkbox (off) inside the pill or left of its OCR label."""
+    fh, fw = f.shape[:2]
+    x, y, w, h = label.box
+    x0, x1 = int((x - 2 * h * fh / fw) * fw), int((x + w) * fw)
+    crop = f[max(0, int(y * fh)):int((y + h) * fh), max(0, x0):x1]
+    if not crop.size:
+        return None
+    area = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    orange = (area[:, :, 0] >= 8) & (area[:, :, 0] <= 22) & (area[:, :, 1] > 120) & (area[:, :, 2] > 180)
+    if orange.mean() > 0.04:
+        return True
+    # A missing orange fill alone is ambiguous. Require a single solid gray square
+    # near the label's leading edge, excluding gray text and the white background.
+    height = area.shape[0]
+    gray = cv2.inRange(area, (0, 0, 155), (180, 35, 220))
+    squares = sum(
+        left < 3 * height and size >= 0.55 * height
+        and 0.8 * size <= width <= 1.2 * size and pixels >= 0.65 * width * size
+        for left, _, width, size, pixels in cv2.connectedComponentsWithStats(gray)[2][1:]
+    )
+    return False if squares == 1 else None
+
+
 class Run:
     """One running procedure: waits for scenes, taps elements, and reports each step."""
 
@@ -1316,13 +1340,7 @@ class Run:
     async def checked(self, label: El) -> bool:
         """Whether the checkbox next to `label` is ticked: the game fills a ticked box orange. The box sits
         inside the label's pill, or just left of a bare label."""
-        f = await self.frame()
-        fh, fw = f.shape[:2]
-        x, y, w, h = label.box
-        x0, x1 = int((x - 2 * h * fh / fw) * fw), int((x + w) * fw)
-        area = cv2.cvtColor(f[int(y * fh):int((y + h) * fh), max(0, x0):x1], cv2.COLOR_BGR2HSV)
-        orange = (area[:, :, 0] >= 8) & (area[:, :, 0] <= 22) & (area[:, :, 1] > 120) & (area[:, :, 2] > 180)
-        return orange.mean() > 0.04
+        return checkbox_state(await self.frame(), label) is True
 
     async def set_toggle(self, word: str, on: bool) -> None:
         """Make the checkbox labelled `word` ticked (`on`) or not, tapping only if it is wrong, and confirm."""

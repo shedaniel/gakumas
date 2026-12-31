@@ -829,17 +829,19 @@ def _is_memory_header_thumbnail(tile: El, header: El) -> bool:
 
 
 def _find_rental_plan_filter_el(v: View) -> El | None:
-    """Find the `プラン適正` filter toggle on `rental_picker` (button or text, non-dim)."""
-    for e in v.elements:
-        if e.kind not in ("button", "text") or e.state in ("dim", "disabled"):
-            continue
-        cx, cy = e.centre
-        if cx < 0.65 or not (0.70 <= cy <= 0.85):
-            continue
-        cleaned = re.sub(r"\s+", "", _clean(e.text))
-        if cleaned.endswith("適正") and len(cleaned) <= 8:
-            return e
-    return None
+    """Find the unique plan label just above the right-hand confirmation control."""
+    if v.dialog or not any("適正" in e.text for e in v.elements):
+        return None
+    cancel, confirm = slot20.picker_footer_buttons(_view_to_scene(v))
+    if not cancel or not confirm or cancel.cx >= confirm.cx:
+        return None
+    labels = [
+        e for e in v.elements
+        if e.kind in ("button", "text") and e.state not in ("dim", "disabled")
+        and e.cx >= confirm.cx and 0 < confirm.y0 - e.cy <= 2 * confirm.h
+        and re.fullmatch(r"[√✓✔]?(?:[プフ]ラ?ン?|ラン?)適正", _clean(e.text))
+    ]
+    return labels[0] if len(labels) == 1 else None
 
 
 RENTAL_PICKER_MAX_SCROLLS = 14
@@ -1692,6 +1694,7 @@ def _plan_rental_picker(
     result: dict[str, Any],
     step_tag: str,
     joined_wizard: str,
+    frame: Any,
 ) -> dict[str, Any]:
     """Unified `rental_picker` planner: target `rental_support` matching, bounded scroll, fallback, and `terminal_setup` sync."""
     # Friend rental support / memory picker: select the target (or top eligible) rental card,
@@ -1776,10 +1779,11 @@ def _plan_rental_picker(
             return any(_row_of(my) == _row_of(e.centre[1]) for my in mismatch_ys)
         return any(0.0 <= my - e.centre[1] <= 0.07 or abs(my - e.centre[1]) <= 0.025 for my in mismatch_ys)
 
-    card_candidates = sorted(
-        (e for e in v.elements if _is_eligible_rental_el(e) and not _row_mismatched(e)),
+    visible_candidates = sorted(
+        (e for e in v.elements if _is_eligible_rental_el(e)),
         key=lambda e: (round(e.centre[1], 2), round(e.centre[0], 2)),
     )
+    card_candidates = [e for e in visible_candidates if not _row_mismatched(e)]
     rental_rows = _extract_rental_rows(v, card_candidates, follow_ys, has_friend_list_layout, y_min)
     target_spec = _rental_target_spec(st)
     result["parsed"]["candidates"] = [c.text for c in card_candidates[:6]]
@@ -1915,11 +1919,25 @@ def _plan_rental_picker(
     if target_spec is None and confirm_ready:
         return _emit_confirm(reason="confirm selected friend rental card (決定)")
 
-    # 2. No eligible rows visible -> toggle プラン適正 once, else fail closed.
-    if not rental_rows:
-        plan_filter_el = None if st.setup_rental_filter_toggled else _find_rental_plan_filter_el(v)
-        if plan_filter_el is not None:
+    # 2. The check glyph is white on BOTH fills. Only a gray box authorizes a
+    # live enable. Scene-only replays can infer off from an actual mismatch
+    # ribbon aligned with PLv, never from a duplicate or a friend's bio.
+    plan_filter_el = _find_rental_plan_filter_el(v)
+    if plan_filter_el is not None and not st.setup_rental_filter_toggled:
+        if frame is not None:
+            from gk.agent.actions import checkbox_state
+            enable = checkbox_state(frame, plan_filter_el) is False
+        else:
+            enable = not rental_rows and not _clean(plan_filter_el.text).startswith(("√", "✓", "✔")) and any(
+                _norm_plan_mismatch_text(badge.text) == "プラン不一致"
+                and any(badge.x1 <= plv.x0 and abs(badge.cy - plv.cy) <= plv.h / 2
+                        for plv in visible_candidates if _normalize_plv_token(plv.text))
+                for badge in v.elements if badge.kind == "text"
+            )
+        if enable:
             st.setup_rental_filter_toggled = True
+            st.setup_rental_picked = False
+            _clear_rental_pass_state(st)
             result["recommendation"] = {
                 "action": "filter_rental_plan",
                 "step": step_tag,
@@ -1928,19 +1946,13 @@ def _plan_rental_picker(
             result["planned_tap"] = {
                 "label": plan_filter_el.text,
                 "point": list(plan_filter_el.centre),
-                "reason": "toggle プラン適正 filter on rental_picker",
+                "reason": "enable プラン適正 filter on rental_picker",
             }
-        else:
-            result["recommendation"] = {
-                "action": "stop_no_rental_card",
-                "step": step_tag,
-                "reason": "no friend card of the idol's plan found on screen",
-            }
-        return result
+            return result
 
     # 3-5. Target search: direct match (Lv/LB tiebreak), inspect uncontradicted row,
     #      bounded scroll, bounded friend-list refresh (`リスト更新`), and prioritized fallback selection.
-    if target_spec is not None and primary_info is not None and active_info is not None:
+    if visible_candidates and target_spec is not None and primary_info is not None and active_info is not None:
         if not using_fallback and not st.setup_rental_exhausted and fallback_infos:
             for fb in fallback_infos:
                 if fb.id and fb.id not in st.setup_rental_seen_fallback_ids:
@@ -1948,7 +1960,12 @@ def _plan_rental_picker(
                         st.setup_rental_seen_fallback_ids.append(fb.id)
 
         stable_rows = [r for r in rental_rows if r.has_plv or r.y_min >= 0.45]
-        viewport_sig = tuple(r.row_id for r in (stable_rows or rental_rows))
+        # An all-excluded viewport can be mid-list. Track its friend identities
+        # for end detection without ever offering these rows for selection.
+        viewport_rows = stable_rows or rental_rows or _extract_rental_rows(
+            v, visible_candidates, follow_ys, has_friend_list_layout, y_min
+        )
+        viewport_sig = tuple(r.row_id for r in viewport_rows)
         pass_exhausted = bool(
             not st.setup_rental_exhausted
             and st.setup_rental_scrolls > 0
@@ -2142,7 +2159,7 @@ def _plan_rental_picker(
 
         # 6a. Exhausted friend list without finding target (explicit fallback opt-in only):
         #     confirm picked fallback and sync `terminal_setup`.
-        if confirm_active and st.setup_rental_picked:
+        if rental_rows and confirm_active and st.setup_rental_picked:
             actual_entry = _build_rental_setup_entry(header_rec) if header_rec is not None else None
             return _emit_confirm(
                 actual_entry=actual_entry,
@@ -2155,6 +2172,14 @@ def _plan_rental_picker(
                     "rental_name": actual_entry.get("name") if actual_entry else header_name,
                 },
             )
+
+    if not rental_rows:
+        result["recommendation"] = {
+            "action": "stop_no_rental_card",
+            "step": step_tag,
+            "reason": "no eligible friend card on screen",
+        }
+        return result
 
     # 6b. Select best eligible row (fallback after target exhaustion, or default when no target is configured).
     fallback_pool = (
@@ -5068,7 +5093,7 @@ class ProduceState:
     # loadout winner (or the run keeps the preset as it is, `loadout=keep`).
     slot20_done: dict[str, bool] = field(default_factory=dict)
     setup_rental_picked: bool = False
-    setup_rental_filter_toggled: bool = False
+    setup_rental_filter_toggled: bool = False  # per visit only, old saves may record a toggle OFF
     setup_rental_target: dict[str, Any] | None = None
     setup_rental_fallbacks: list[dict[str, Any]] = field(default_factory=list)
     setup_rental_allow_fallback: bool = False
@@ -5715,7 +5740,6 @@ class ProduceState:
             "final_visit_confirmed": self.final_visit_confirmed,
             "slot20_done": dict(self.slot20_done),
             "setup_rental_picked": self.setup_rental_picked,
-            "setup_rental_filter_toggled": self.setup_rental_filter_toggled,
             "setup_rental_target": dict(self.setup_rental_target) if isinstance(self.setup_rental_target, Mapping) else None,
             "setup_rental_fallbacks": [dict(fb) for fb in self.setup_rental_fallbacks if isinstance(fb, Mapping)],
             "setup_rental_allow_fallback": self.setup_rental_allow_fallback,
@@ -5826,7 +5850,6 @@ class ProduceState:
             final_visit_confirmed=bool(raw.get("final_visit_confirmed")),
             slot20_done=dict(raw.get("slot20_done") or {}),
             setup_rental_picked=bool(raw.get("setup_rental_picked")),
-            setup_rental_filter_toggled=bool(raw.get("setup_rental_filter_toggled")),
             setup_rental_target=(
                 dict(raw["setup_rental_target"])
                 if isinstance(raw.get("setup_rental_target"), Mapping)
@@ -11363,6 +11386,9 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             frame = await r.frame()
         except (Failed, OSError, TimeoutError):
             frame = None
+    if (frame is None and not state.setup_rental_filter_toggled and hasattr(r, "frame")
+            and _find_rental_plan_filter_el(v) is not None):
+        frame = await r.frame()
     prepared = await _schedule_sp_view(r, await _reread_week_p_points(r, await _reread_week_stamina(r, v), state=state))
     prepared, tooltip_recovered = await _reread_schedule_below_tooltip(r, prepared, state=state)
     if tooltip_recovered:
@@ -13969,7 +13995,7 @@ def scout_scene(
         if step_tag == "rental_picker":
             # POLICY[DESKTOP-08] Target configured `rental_support` first (with bounded scroll);
             # fall back to best available rental and sync `terminal_setup` when absent.
-            return _plan_rental_picker(v, st, result, step_tag, joined_wizard)
+            return _plan_rental_picker(v, st, result, step_tag, joined_wizard, training_frame)
 
         # Steps 1-3: on step2/step3, NEVER tap `おまかせ` or `リセット` (guardrail forbids overwriting
         # saved formations). Instead:
