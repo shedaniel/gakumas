@@ -34,3 +34,23 @@ def rebind_archived_memories(monkeypatch):
         return setup
 
     monkeypatch.setattr(terminal, "setup_for", replay_setup)
+
+
+@pytest.fixture
+def draw_skip_plate(monkeypatch):
+    """Render a synthetic button relative to a simulated inventory detection."""
+    from gk.agent import battle_targets
+
+    def draw(frame, dx=0, dy=0):
+        height, width = frame.shape[:2]
+        bag = (round(.76 * width) + dx, round(.92 * height) + dy)
+        monkeypatch.setattr(battle_targets, "inventory_button", lambda _: bag)
+        box = battle_targets.skip_plate(frame)
+        x, y, w, h = box
+        plate = frame[y:y+h, x:x+w]
+        plate[:] = 240
+        plate[:, :round(.08 * w)] = 20
+        plate[:, round(.88 * w):] = 150
+        return box
+
+    return draw

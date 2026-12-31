@@ -5006,7 +5006,7 @@ def test_road_direct_reader_calls_are_instrumented_on_clock():
     assert clock(r).cur == "other"
 
 
-def test_skip_changes_and_wait_hand_still_use_subregion_frame_part(monkeypatch):
+def test_skip_changes_and_wait_hand_still_use_subregion_frame_part(monkeypatch, draw_skip_plate):
     """`skip_changes` and `_wait_hand_still` grab only narrow `part=` sub-regions on poll ticks."""
     import asyncio
     from types import SimpleNamespace
@@ -5041,12 +5041,9 @@ def test_skip_changes_and_wait_hand_still_use_subregion_frame_part(monkeypatch):
     assert parts_seen == [(476, 592, 48, 40), (476, 592, 48, 40)]
 
     # 2. road_produce skip_changes polls the cached detected skip region with `part=`, then confirms full frame.
-    skip_region = (460, 600, 60, 24)
-    f_prod_off = np.zeros((960, 540, 3), dtype=np.uint8)
-    f_prod_on = np.zeros((960, 540, 3), dtype=np.uint8)
-    f_prod_on[600:624, 460:520] = 230
-    f_prod_on[600:624, 460:466] = 30
-    monkeypatch.setattr(battle_targets, "hand_and_skip", lambda _f: {"skip": skip_region, "hand": (20, 700, 500, 40)})
+    f_prod_off = np.zeros_like(f_no_skip)
+    f_prod_on = f_prod_off.copy()
+    plate = draw_skip_plate(f_prod_on)
 
     prod_parts: list[tuple[int, int, int, int] | None] = []
     prod_seq = iter([f_prod_off, f_prod_on, f_prod_on])
@@ -5059,9 +5056,10 @@ def test_skip_changes_and_wait_hand_still_use_subregion_frame_part(monkeypatch):
             return f[y:y + h, x:x + w]
         return f
 
-    r_prod = SimpleNamespace(road_produce=True, _skip_region_cache=skip_region, frame=fake_prod_frame)
+    r_prod = SimpleNamespace(road_produce=True, frame=fake_prod_frame)
+    assert not road._skip_visible(r_prod, f_prod_off)
     assert asyncio.run(road.skip_changes(r_prod, 1.0, shown=True)) is True
-    assert prod_parts == [skip_region, skip_region, None]
+    assert prod_parts == [plate, plate, None]
 
     # 3. _wait_hand_still polls only the detected hand strip via `part=`.
     hand_parts: list[tuple[int, int, int, int] | None] = []
@@ -5076,7 +5074,8 @@ def test_skip_changes_and_wait_hand_still_use_subregion_frame_part(monkeypatch):
 
     r_hand = SimpleNamespace(frame=fake_hand_frame)
     asyncio.run(road._wait_hand_still(r_hand, hold=0.0, limit=0.5, poll=0.0, initial=still_frame))
-    assert hand_parts and all(p == (20, 700, 500, 40) for p in hand_parts)
+    hand = battle_targets.hand_and_skip(still_frame)["hand"]
+    assert hand_parts and all(p == hand for p in hand_parts)
 
 
 def test_wait_ready_skips_initial_read_hud_when_skip_local_already_calibrated(monkeypatch):

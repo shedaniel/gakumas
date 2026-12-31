@@ -1424,6 +1424,21 @@ cargo test --offline --locked -j 1 -p gk-produce --lib sim::activity -- --test-t
 
 Arguments are activity week, simulated campaign seed, independent future seed and number of futures per scenario (at least two). The example uses one worker, two deals per pick, eight lesson rollouts and 128 exam rollouts per decision. Scenarios before the midterm can cost several times more because they cover every compatible removal reward separately. For a small W8 menu smoke test run `target/release/examples/activity_compare 8 13110000 17031400 2`. The Python summary is for reached, three-option W11 checkpoints with the outing as the aligned baseline. It checks matching worlds, unique seeds, unchanged midterm and paired statistics. Intervals are paired mean ±1.96 standard errors. The raw outputs include host-dependent timing.
 
+### Replay battle SKIP detection offline
+
+With the server environment and extension from setup, run the commands below from the repository root in Bash. Keep the original archived evidence directories and their image files together. Each command reads saved observations only. The exclusions remove images sampled for prototype calibration. See [Wave 75H](waves/wave-75h.md) for the labels and counts.
+
+```bash
+export GK_DATA=/media/gakumas/data GK_PY_SO="$PWD/target/release/libgk_py.so"
+e="$GK_DATA/produce/evidence"
+plate_replay() { uv run --project server --no-sync python tools/agent/replay_skip_plate.py "$@"; }
+plate_replay "$e"/20261219-213714-*
+plate_replay "$e"/20261225-153654-* --exclude hud-{003,018,019,110} scene-{018,051,127,182,345}
+plate_replay "$e"/20261225-173829-* --exclude hud-{086,096,111,129} scene-{031,3681,3701,3703,3723}
+plate_replay "$e"/20261229-115118-* --exclude hud-{003,013,070,177} scene-{003,114,117,135,182}
+plate_replay "$e"/20261229-123354-* --exclude hud-{016,046,137,140} scene-{001,007,021,025,3705}
+```
+
 ### Measure Produce controller latency offline
 
 For completed campaigns, run `python3 tools/run_timings.py --runs-dir "$GK_DATA/produce/runs" --since 20261230-143608` from the repository root. The cutoff selects final run IDs and includes their earlier segments. The summary splits Wait by transition and Scene by wait action or screen. Add `--json` for each campaign’s `wait_detail_s`, `scene_detail_s` and `dialogue_waits_s`. The last list records consecutive wait intervals following each planned dialogue skip, including zero when none follow. It ends at another planned tap, a non-wait decision or the segment boundary. Its sum is already included in Wait. These intervals include observation time. The logs cannot isolate tap settle or card lift verification.

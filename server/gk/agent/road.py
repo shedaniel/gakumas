@@ -1799,9 +1799,10 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
                         labels[near[0]] = (labels[near[0]][0], band)
     exact = (slot_exact or exam_observation.isolated_labels(hand, labels, regions["hand"], deck=deck_for_match)
              if labels and not selected and "hand" in regions else [])
+    if not selected:
+        hud.update(_shield_fields(got, shield_digits(f, regions.get("genki"))))
     hud.update(exact_slots=bool(exact), turns_left=lesson_turn(f, regions, scalar("turn")),
                hp=None if selected else hp_val,
-               genki=None if selected else number(got.get("genki", ())),
                hand=labels, select=selected, skip="SKIP" in text("skip"),
                deselect=_stage_deselect(
                    f,
@@ -1867,12 +1868,45 @@ def shield_digits(frame, box):
     return counts[0] if counts[0]==counts[1] else None
 
 
-def shield_value(got,count):
-    choices=[number(got.get(k,[])) for k in ("genki","genki_inv","genki_alt")]
-    if count and count>1:
-        valid={v for v in choices if v is not None and len(str(v))==count}
-        return valid.pop() if len(valid)==1 else None
-    return next((v for v in choices if v is not None),None)
+_SHIELD_KEYS = ("genki", "genki_inv", "genki_alt")
+
+
+def shield_value(got, count, *, min_reads=1):
+    """Require unanimity across numeric crops and any reliable foreground count."""
+    reads = [v for k in _SHIELD_KEYS if (v := number(got.get(k, ()))) is not None]
+    if len(reads) < min_reads or len(set(reads)) != 1:
+        return None
+    value = reads[0]
+    return value if count is None or len(str(value)) == count else None
+
+
+def _shield_fields(got, count):
+    value = shield_value(got, count)
+    if value is None and any(number(got.get(k, ())) is not None for k in _SHIELD_KEYS):
+        return {"genki": None, "genki_conflict": True}
+    return {"genki": value}
+
+
+def _short_shield(value: int | None, expected: int) -> bool:
+    if value is None:
+        return False
+    digits, full = str(value), str(expected)
+    return len(digits) < len(full) and (full.startswith(digits) or full.endswith(digits))
+
+
+async def _verify_shield(r, hud, expected):
+    """A possible clipped digit needs two fresh observations before any mirror write."""
+    if not hud.get("genki_conflict") and not _short_shield(hud.get("genki"), expected):
+        return hud
+    frame = await r.frame()
+    boxes = _hud_roi_boxes(r, hud, frame)
+    box = (boxes or {}).get("genki")
+    value = None
+    if box and not battle_targets.tooltip(frame):
+        # One OCR batch, two renderings of the newly located shield.
+        got = await ocr_regions(r, frame, {"genki": (*box, 5), "genki_inv": (*box, 5, 2)})
+        value = shield_value(got, shield_digits(frame, box), min_reads=2)
+    return {**hud, "genki": value, "genki_conflict": value is None, "genki_verified": value is not None}
 
 
 def _battle_recorder(r):
@@ -1964,7 +1998,6 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         # OCR can omit a clear single numeral (W10 T7). Reuse the isolated
         # glyph match on the current dial only. Never override a numeric read.
         turns_left = lesson_turn(f, digit_regions, None)
-    genki = shield_value(got, shield_count if dynamic else None)
     mtext = "".join(norm(e["text"]) for e in got["mult"])
     mult = re.search(r"(\d{2,5})\s*%", mtext)
     mtype = next((TYPES[n] for n in TYPES if n in mtext.replace("ピ", "ビ")), None) or next(
@@ -2011,7 +2044,7 @@ async def read_hud(r: Run, names: list[str]) -> dict:
         "mult": int(mult.group(1)) if mult else None,
         "type": mtype or type_by_colour(f, regions["mult"] if dynamic else None),
         "hp": number(got["hp"]),
-        "genki": genki,
+        **_shield_fields(got, shield_count if dynamic else None),
         "score": (0 if col and "".join(norm(e["text"]) for e in got.get("leading", [])) == "0"
                   and (exam_score_number(got["score"]) or 0) < 10 else exam_score_number(got["score"]) if col else None),
         "hand": labels,
@@ -2400,6 +2433,8 @@ def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], las
     if hp_ok and hud["hp"] != s.stamina:
         return f"体力 {hud['hp']} vs mirror {s.stamina}"
     genki_ok = plausible_genki(hud.get("genki"), s)
+    if hud.get("genki_conflict") or (hud.get("genki_verified") and not genki_ok):
+        return "元気 unresolved"
     if genki_ok and hud["genki"] != s.genki:
         return f"元気 {hud['genki']} vs mirror {s.genki}"
     score = hud.get("score")
@@ -2412,6 +2447,15 @@ def status_check_due(s: sim.State, hud: dict, turn: int, ev_turns: set[int], las
     if turn - last >= interval:
         return "periodic check"
     return ""
+
+
+async def _same_turn_status(r, hud, expected):
+    """A newly confirmed shield drop or inconclusive retry also needs a check mid-turn."""
+    value = hud.get("genki")
+    if hud.get("genki_conflict") or (value is not None and value < expected) or (
+            hud.get("genki_verified") and value != expected):
+        return True, await read_statuses(r)
+    return False, None
 
 
 async def read_statuses(r: Run) -> dict[str, dict] | None:
@@ -4031,11 +4075,15 @@ class Mirror:
             s.known = 0
         return out
 
-    def sync_status(self, st: dict[str, dict] | None, hp: int | None, genki: int | None) -> None:
+    def sync_hud(self, st, hud):
+        self.sync_status(st, hud["hp"], hud["genki"], genki_verified=hud.get("genki_verified", False))
+
+    def sync_status(self, st: dict[str, dict] | None, hp: int | None, genki: int | None,
+                    *, genki_verified: bool = False) -> None:
         s = self.s
         if plausible_hp(hp, s):
             s.stamina = hp
-        if plausible_genki(genki, s):
+        if plausible_genki(genki, s) and (genki_verified or not _short_shield(genki, s.genki)):
             s.genki = genki
         if st is None:
             return
@@ -5455,7 +5503,9 @@ def skip_shown(frame: np.ndarray) -> bool:
 def _skip_patch_visible(patch: np.ndarray) -> bool:
     if patch.size == 0 or patch.ndim != 3:
         return False
-    return bool((patch.min(axis=2) > 200).mean() > .45 and (patch.max(axis=2) < 120).mean() > .025)
+    white = (patch.min(axis=2) > 200).mean()
+    dark = (patch.max(axis=2) < 120).mean()
+    return bool(.75 <= white <= .90 and .04 <= dark <= .12)
 
 
 SKIP_CHANGES_POLL_S = 0.12
@@ -5482,21 +5532,20 @@ async def _frame_part(r: Run, part: tuple[int, int, int, int]) -> np.ndarray:
 def _skip_visible(r: Run, frame: np.ndarray) -> bool:
     if not getattr(r, "road_produce", False):
         return skip_shown(frame)
-    region = battle_targets.hand_and_skip(frame).get("skip")
-    if region is None:
-        return False
+    region = battle_targets.skip_plate(frame)
     try:
         r._skip_region_cache = region
     except AttributeError:
         pass
+    if region is None:
+        return False
     x, y, w, h = region
     patch = frame[y:y+h, x:x+w]
     return _skip_patch_visible(patch)
 
 
 async def skip_changes(r: Run, limit: float, shown: bool, *, poll: float = SKIP_CHANGES_POLL_S) -> bool:
-    """Wait until skip_shown(frame) is `shown`, at most `limit` s, polling a narrow sub-region every 0.12 s.
-    Whether it did."""
+    """Poll the cached plate in Produce, confirming changes against a fresh full-frame anchor."""
     end = time.monotonic() + limit
     produce = bool(getattr(r, "road_produce", False))
     while True:
@@ -8656,7 +8705,8 @@ async def play_battle(
         if m.s.turn > now:  # resumed in a turn a ターン追加 added (dial 1): the trace's rows know which one
             now = m.s.turn
             total = max(m.s.max_turns, m.s.turn + (hud["turns_left"] or 1) - 1)
-    m.sync_status(st, hud["hp"], hud["genki"])
+    hud = await _verify_shield(r, hud, m.s.genki)
+    m.sync_hud(st, hud)
     last_st, last_st_turn = st, m.s.turn
     if hud.get("lesson_dial"):
         m.s.score = hud["score"]
@@ -8912,6 +8962,7 @@ async def play_battle(
                     m.s.turn_types = m.s.turn_types + [m.s.turn_types[-1]] * (total - len(m.s.turn_types))
             for _ in range(max(added, turn_seen - hud["turns_left"])):
                 m.end_turn()
+            hud = await _verify_shield(r, hud, m.s.genki)
             if fast:
                 now_turn = total - hud["turns_left"] + 1
                 next_scripted = bool(script_turn(script, now_turn)) or should_retire_at(now_turn, retire_at)
@@ -8942,7 +8993,7 @@ async def play_battle(
                     m.s.plays_left = 1 + st["スキルカード使用数追加"].get("n", 0)
             if st is not None:
                 was = {k: v for k, v in trace_state(m.s).items() if k not in ("score", "stamina", "genki")}
-            m.sync_status(st, hud["hp"], hud["genki"])
+            m.sync_hud(st, hud)
             save_battle_state(r, m.s, last_row_t=last_traced_t, turns_left=hud.get("turns_left"))
             if st is not None:
                 last_st, last_st_turn = st, m.s.turn
@@ -8980,7 +9031,23 @@ async def play_battle(
                 misplay = await follow_landed(r, m, check, hud, None, 0, gone)
             if tapped is not None:
                 prev_landed = tap_landed(tapped, misplay, [n for n, _ in hud["hand"]])
-            m.sync_status(None, hud["hp"], hud["genki"])
+            hud = await _verify_shield(r, hud, m.s.genki)
+            checked_status, observed = await _same_turn_status(r, hud, m.s.genki)
+            m.sync_hud(observed, hud)
+            if checked_status:
+                status_reads += 1
+                if observed is not None:
+                    st = last_st = observed
+                    last_st_turn = m.s.turn
+                    fresh_status = True
+                hud = await _post_status_hud(r, names, hud, raw_turns_left, observed_status=True, uncertain=True)
+                if hud is None:
+                    await ahead.drop()
+                    break
+                if hud.get("turns_left") != turn_seen:
+                    from gk.agent.actions import Failed
+
+                    raise Failed("battle counter moved during shield check")
         check = tapped = None
         fresh = False
         if hud["score"] is not None and hud["score"] < m.s.score * 0.9:

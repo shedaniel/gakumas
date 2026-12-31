@@ -79,13 +79,14 @@ def test_five_stops_recover_from_fresh_evidence(monkeypatch, tmp_path, key):
 
 
 @pytest.mark.parametrize("key", ["w18t11", "w18t11b"])
-def test_t11_clipped_shield_uses_two_detected_digits(key):
+def test_t11_clipped_shield_requires_agreement_with_two_detected_digits(key):
     _, frame = saved(key)
     box = road.battle_targets.exam_regions(frame)[1]["genki"]
     count = road.shield_digits(frame, box)
     assert count == 2
     got = {"genki": [{"text": "2"}], "genki_inv": [], "genki_alt": [{"text":"12"}]}
-    assert road.shield_value(got, count) == 12
+    assert road.shield_value(got, count) is None
+    assert road.shield_value(dict(got, genki=[]), count) == 12
     assert road.shield_value(dict(got, genki_inv=[{"text":"13"}]), count) is None
     assert road.shield_value(dict(got, genki_alt=[]), count) is None
 

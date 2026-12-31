@@ -800,3 +800,7 @@ card tile with an exact catalog title can now retain that keyword. Ordinary
 effect text, partial matches and drink tiles remain excluded. Memory A title
 extraction similarly checks exact rule names before filtering effect lines.
 These are synthetic replay findings. There was no live game interaction.
+
+### Produce SKIP plate and faded labels
+
+The bag-relative SKIP OCR rectangle includes moving stage pixels below the button. Measuring white and dark shares over the whole rectangle lost visible buttons and admitted some backgrounds. Measure the upper 58% between 6% and 88% of the rectangle width for settle polling. During card selection the letters can remain legible to OCR while the face fades and the ink loses contrast. The [Wave 75H replay](waves/wave-75h.md) counts these as misses. An absent bag gives no plate.

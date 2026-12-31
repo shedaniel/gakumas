@@ -488,7 +488,7 @@ def test_settled_result_frame_gates_and_keeps_double_read_ranking(monkeypatch):
 # ─────────────────────────── 4. Wave 64A-4: cropped part= polling & status_check_due interval=8 ───────────────────────────
 
 
-def test_skip_changes_and_wait_hand_still_use_cropped_frame_part_and_coarser_poll(monkeypatch):
+def test_skip_changes_and_wait_hand_still_use_cropped_frame_part_and_coarser_poll(monkeypatch, draw_skip_plate):
     """Wave 64A-4: `skip_changes` (0.12s poll) and `_wait_hand_still` (0.10s poll) request cropped
     `r.frame(part=...)` when supported, and fall back gracefully to full `r.frame()` on mock runners
     that do not accept `part=`."""
@@ -536,12 +536,9 @@ def test_skip_changes_and_wait_hand_still_use_cropped_frame_part_and_coarser_pol
     # Case B: `skip_changes` on produce mode with cached skip region polls cropped `part=region`, then verifies once with full frame.
     naps.clear()
     parts_prod: list[tuple[int, int, int, int] | None] = []
-    cached_region = (468, 584, 64, 50)
-    f_prod_off = np.full((960, 540, 3), 80, np.uint8)
+    f_prod_off = f_hidden.copy()
     f_prod_on = f_prod_off.copy()
-    p_on = np.full((50, 64, 3), 240, np.uint8)
-    p_on[:, :4] = 40
-    f_prod_on[584:634, 468:532] = p_on
+    cached_region = draw_skip_plate(f_prod_on)
     seq_prod = iter([f_prod_off, f_prod_on, f_prod_on])
 
     async def prod_frame(*, part=None):
@@ -552,7 +549,6 @@ def test_skip_changes_and_wait_hand_still_use_cropped_frame_part_and_coarser_pol
             return f[y:y + h, x:x + w]
         return f
 
-    monkeypatch.setattr(road.battle_targets, "hand_and_skip", lambda _f: {"skip": cached_region, "hand": (0, 818, 540, 42)})
     r_prod = SimpleNamespace(road_produce=True, _skip_region_cache=cached_region, frame=prod_frame)
     assert asyncio.run(road.skip_changes(r_prod, 1.0, shown=True)) is True
     assert parts_prod == [cached_region, cached_region, None]
@@ -571,7 +567,7 @@ def test_skip_changes_and_wait_hand_still_use_cropped_frame_part_and_coarser_pol
 
     # Case D: `_wait_hand_still` uses cropped `part=hand_region`, 0.10s poll, and waits out moving hand before settling.
     naps.clear()
-    hand_region = (0, 818, 540, 42)
+    hand_region = road.battle_targets.hand_and_skip(f_prod_on)["hand"]
     f_h0 = np.full((960, 540, 3), 60, np.uint8)
     f_h1 = np.full((960, 540, 3), 200, np.uint8)  # moved (diff = 140 > 1.5)
     f_h2 = f_h1.copy()                             # calm (diff = 0 <= 1.5)

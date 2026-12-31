@@ -658,6 +658,16 @@ def hand_and_skip(frame: np.ndarray) -> dict[str, tuple[int, int, int, int]]:
     return boxes
 
 
+def skip_plate(frame: np.ndarray) -> tuple[int, int, int, int] | None:
+    """Isolate the button face inside the bag-relative OCR box, above the moving stage."""
+    box = hand_and_skip(frame).get("skip")
+    if box is None:
+        return None
+    x, y, w, h = box
+    left, right = round(.06 * w), round(.88 * w)
+    return x + left, y, right - left, round(.58 * h)
+
+
 def _has_interior_digit(frame: np.ndarray, x: int, y: int, a: int, d: int) -> bool:
     """True when the cyan candidate box contains an enclosed bright glyph (white text/rim)."""
     h, w = frame.shape[:2]

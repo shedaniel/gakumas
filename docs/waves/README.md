@@ -17,6 +17,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 
 | Wave | Date | Title | Status | Commit | Summary / CRN | Report |
 |---|---|---|---|---|---|---|
+| 75H | 2026-12-31 | Battle SKIP plate and 元気 OCR | Verified offline | See report | 958/967 HUD frames detected and 0/520 false accepts. Short shield reads require two agreeing fresh crops. | [75H](wave-75h.md) |
 | 75G | 2026-12-31 | Repair battle mocks and reward replays | Verified offline | See report | Road and reward transitions passed 255 tests. Preserved receipt and recovery stops. Separate Produce failures tracked in the report. | [75G](wave-75g.md) |
 | 75F | 2026-12-31 | Fast memory farm mode | Local, offline | Report commit | Stronger W17 fixture gained both offered targets and cleared 58/64 vs 61/64 normal. Both arms failed the weaker fixture. | [75F](wave-75f.md) |
 | 75D | 2026-12-31 | Semantic offers and bounded recovery | Verified offline | See report | 22 archived scenes. Six fresh votes, one consult exit, 15 parks and zero mismatched targets. | [75D](wave-75d.md) |

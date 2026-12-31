@@ -201,5 +201,5 @@ def test_wait_ready_skips_wasted_read_hud_while_skip_hidden_and_guards_false_neg
     got2 = asyncio.run(road._wait_ready(r2, []))
     assert got2 is not None and got2["score"] == 197437
     assert events2 == [("skip_changes", road.SKIP_BACK, True), "read_hud", "scene", "read_hud", "read_hud"]
-    # When roi_ms=0 (fast/mock read), full 0.18s inter-read nap is preserved.
-    assert naps2 == [0.18]
+    # When roi_ms=0 (fast/mock read), full 0.15s inter-read nap from Wave 62A-3 is preserved.
+    assert naps2 == [0.15]
