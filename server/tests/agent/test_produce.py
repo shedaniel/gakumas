@@ -16937,16 +16937,17 @@ def test_post_loading_unknown_fade_in_waits_for_min_elapsed_before_stopping(tmp_
     assert "produce complete: rank S+, score 14,520" in summary_ok, summary_ok
     assert [lbl for lbl, _, _ in r_ok.taps] == ["SPボーカルレッスン", "完了"]
 
-    # 2. Prolonged post-loading unknown frames spanning >= 8.0s stop safely once >= 4 frames & >= 8s.
+    # 2. Prolonged post-loading unknown frames spanning >= UNKNOWN_POST_LOADING_MIN_ELAPSED_S
+    #    stop safely once >= 4 frames & >= 15.0s.
     r_prolonged = FakeProduceRun(
         [
             _loading(199.0),
             _classroom_fade(200.0),
-            _classroom_fade(202.5),
-            _classroom_fade(205.0),
-            _classroom_fade(207.5),
-            _classroom_fade(208.5),  # 5th unknown, elapsed=8.5s >= 8.0s -> stops here
-            _classroom_fade(209.5),
+            _classroom_fade(204.0),
+            _classroom_fade(208.0),
+            _classroom_fade(212.0),
+            _classroom_fade(215.5),  # 5th unknown, elapsed=15.5s >= 15.0s -> stops here
+            _classroom_fade(216.5),
         ],
         args={"dry_run": "0", "max_steps": "15"},
         data_dir=tmp_path / "post_loading_prolonged",
@@ -17073,16 +17074,17 @@ def test_post_skip_support_commu_splash_waits_within_grace_and_keeps_guards(tmp_
     assert summary_cleared == f"stopped safely on unknown screen after {2 + produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
     assert [lbl for lbl, _, _ in r_cleared.taps] == ["SKIP", "SPボーカルレッスン"]
 
-    # 3. Prolonged post-SKIP unknown frames spanning >= 8.0s stop safely once >= 4 frames & >= 8.0s.
+    # 3. Prolonged post-SKIP unknown frames spanning >= UNKNOWN_POST_LOADING_MIN_ELAPSED_S
+    #    stop safely once >= 4 frames & >= 15.0s.
     r_prolonged = FakeProduceRun(
         [
             _commu_skip(199.0),
             _splash(200.0),
-            _splash(202.5),
-            _splash(205.0),
-            _splash(207.5),
-            _splash(208.5),  # 5th unknown, elapsed=8.5s >= 8.0s -> stops here
-            _splash(209.5),
+            _splash(204.0),
+            _splash(208.0),
+            _splash(212.0),
+            _splash(215.5),  # 5th unknown, elapsed=15.5s >= 15.0s -> stops here
+            _splash(216.5),
         ],
         args={"dry_run": "0", "max_steps": "15"},
         data_dir=tmp_path / "post_skip_prolonged",
@@ -17284,16 +17286,16 @@ def test_post_reward_classroom_transition_waits_within_grace_and_keeps_guards(tm
     assert summary_dialog == "stopped safely on unknown screen after 6 step(s)"
     assert len(r_dialog.taps) == 1
 
-    # 4. Prolonged buttonless transition >= 8.0s stops safely once >= 4 frames & >= 8.0s.
+    # 4. Prolonged buttonless transition >= UNKNOWN_POST_LOADING_MIN_ELAPSED_S stops safely.
     r_prolonged = FakeProduceRun(
         [
             _card_popup(249.0),
             _classroom_fade(250.0),
-            _classroom_fade(252.5),
-            _classroom_fade(255.0),
-            _classroom_fade(257.5),
-            _classroom_fade(258.5),
-            _classroom_fade(259.5),
+            _classroom_fade(254.0),
+            _classroom_fade(258.0),
+            _classroom_fade(262.0),
+            _classroom_fade(265.5),
+            _classroom_fade(266.5),
         ],
         args={"dry_run": "0", "max_steps": "15"},
         data_dir=tmp_path / "post_reward_prolonged",
@@ -28918,3 +28920,172 @@ def test_wave73l_paused37_saved_frame_replay(tmp_path):
     assert rep["planned_tap"] is not None
     assert rep["planned_tap"]["label"] == "残す"
     assert guard.check_tap(v, rep["planned_tap"], rep["screen"])["decision"] == "allow"
+
+
+def test_wave74b_slow_post_loading_classroom_transition_survives_and_keeps_fail_closed_guards(
+    tmp_path: Path, monkeypatch
+):
+    """Wave 74B regression (`20261231-040527` W3->W4 steps 119-125): a slow ~11s 5-frame
+    buttonless classroom whiteboard transition (`日月日までに | 16:00 | 17:00`) right after
+    `loading/transition` must wait cleanly and settle onto `week_schedule`, while prolonged
+    >= 15.0s stalls, unexpected interactive buttons/tiles/system-interrupt text, dialogs,
+    `danger.dangerous`, and `dry_run=1` remain strictly fail-closed."""
+    async def _no_nap(_r, _secs: float) -> None:
+        return None
+
+    monkeypatch.setattr(produce, "nap", _no_nap)
+
+    def _loading(ts: float) -> View:
+        return _view(_el("text", "NOW LOADING..", 0.35, 0.88, 0.30, 0.04), ts=ts)
+
+    def _whiteboard(ts: float, *, dialog: str | None = None, extra_el: El | None = None) -> View:
+        els = [
+            _el("text", "日月日までに", 0.58, 0.22, 0.13, 0.05),
+            _el("timer", "16:00", 0.73, 0.40, 0.06, 0.02),
+            _el("timer", "17:00", 0.73, 0.44, 0.06, 0.02),
+        ]
+        if dialog is not None:
+            els.append(_el("dialog", dialog, 0.10, 0.25, 0.80, 0.40))
+        if extra_el is not None:
+            els.append(extra_el)
+        return _view(*els, ts=ts)
+
+    week_view = _view(
+        _el("text", "中間まで 6週", 0.05, 0.04),
+        _el("text", "体力 20/30", 0.65, 0.04),
+        _el("text", "Pポイント 0", 0.65, 0.08),
+        _el("text", "Vo 466", 0.08, 0.12),
+        _el("text", "Da 85", 0.38, 0.12),
+        _el("text", "Vi 307", 0.68, 0.12),
+        _el("button", "SPボーカルレッスン", 0.08, 0.72),
+        _el("button", "ダンスレッスン", 0.40, 0.72),
+        _el("button", "休む", 0.72, 0.72),
+        ts=1798690262.500,
+    )
+    result_view = _view(
+        _el("text", "プロデュース結果", 0.25, 0.08, 0.50, 0.05),
+        _el("text", "S+", 0.43, 0.25, 0.14, 0.08),
+        _el("text", "14,520", 0.36, 0.36, 0.28, 0.06),
+        _el("button", "完了", 0.35, 0.87, 0.30, 0.06, state="primary"),
+        ts=1798690264.000,
+    )
+
+    # 1. Exact incident timestamps (steps 119-125: 2 loading + 5 post-loading spanning 10.82s)
+    #    survive and proceed cleanly when W4 `week_schedule` arrives next.
+    r_ok = FakeProduceRun(
+        [
+            _loading(1798690244.967),
+            _loading(1798690245.836),
+            _whiteboard(1798690248.845),
+            _whiteboard(1798690249.604),
+            _whiteboard(1798690252.810),
+            _whiteboard(1798690256.264),
+            _whiteboard(1798690259.661),
+            week_view,
+            result_view,
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "w74b_incident_ok",
+    )
+    r_ok.tapped_at = 0.0
+    summary_ok = asyncio.run(produce.produce_play(r_ok))
+    assert "produce complete: rank S+, score 14,520" in summary_ok, summary_ok
+    assert [lbl for lbl, _, _ in r_ok.taps] == ["SPボーカルレッスン", "完了"]
+    saved_ok = json.loads(next((tmp_path / "w74b_incident_ok" / "produce" / "runs").glob("*.json")).read_text())
+    assert [e.get("wait_kind") for e in saved_ok["history"][:2]] == ["loading/transition"] * 2
+    assert [e.get("wait_kind") for e in saved_ok["history"][2:7]] == ["post-loading transition"] * 5
+
+    # 2. Negative: prolonged stall >= UNKNOWN_POST_LOADING_MIN_ELAPSED_S (15.0s) still stops safely.
+    r_stall = FakeProduceRun(
+        [
+            _loading(100.0),
+            _whiteboard(101.0),
+            _whiteboard(105.0),
+            _whiteboard(109.0),
+            _whiteboard(113.0),
+            _whiteboard(116.2),  # elapsed=15.2s >= 15.0s -> stops here
+            week_view,
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "w74b_prolonged_stall",
+    )
+    r_stall.tapped_at = 0.0
+    summary_stall = asyncio.run(produce.produce_play(r_stall))
+    assert summary_stall == "stopped safely on unknown screen after 6 step(s)"
+    assert r_stall.taps == []
+
+    # 3. Negative: unexpected interactive button right after `NOW LOADING..` does NOT get
+    #    post-loading grace and stops strictly at UNKNOWN_STRICT_MAX_RETRIES (4).
+    r_button = FakeProduceRun(
+        [
+            _loading(200.0),
+            *[
+                _whiteboard(
+                    201.0 + i * 0.5,
+                    extra_el=_el("button", "謎のボタン", 0.35, 0.80, 0.30, 0.06, state="primary"),
+                )
+                for i in range(6)
+            ],
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "w74b_unexpected_button",
+    )
+    r_button.tapped_at = 0.0
+    summary_button = asyncio.run(produce.produce_play(r_button))
+    assert summary_button == f"stopped safely on unknown screen after {1 + produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
+    assert r_button.taps == []
+    saved_btn = json.loads(next((tmp_path / "w74b_unexpected_button" / "produce" / "runs").glob("*.json")).read_text())
+    assert [e.get("wait_kind") for e in saved_btn["history"][1:]] == ["unknown screen"] * produce.UNKNOWN_STRICT_MAX_RETRIES
+
+    # 4. Negative: unexpected dialog appearing mid-transition (frame 5) stops immediately on that frame.
+    r_dialog = FakeProduceRun(
+        [
+            _loading(300.0),
+            _whiteboard(301.0),
+            _whiteboard(303.0),
+            _whiteboard(305.0),
+            _whiteboard(307.0),
+            _whiteboard(309.0, dialog="確認"),
+            week_view,
+        ],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "w74b_dialog",
+    )
+    r_dialog.tapped_at = 0.0
+    summary_dialog = asyncio.run(produce.produce_play(r_dialog))
+    assert summary_dialog == "stopped safely on unknown screen after 6 step(s)"
+    assert r_dialog.taps == []
+
+    # 5. Negative: dangerous screen (`ジュエル購入`) after `NOW LOADING..` raises GuardBlocked immediately.
+    danger_view = _view(
+        _el("text", "ジュエル購入", 0.30, 0.30, 0.40, 0.05),
+        _el("button", "購入する", 0.35, 0.70, 0.30, 0.06, state="primary"),
+        ts=401.0,
+    )
+    r_danger = FakeProduceRun(
+        [_loading(400.0), danger_view],
+        args={"dry_run": "0", "max_steps": "15"},
+        data_dir=tmp_path / "w74b_danger",
+    )
+    r_danger.tapped_at = 0.0
+    with pytest.raises(produce.GuardBlocked):
+        asyncio.run(produce.produce_play(r_danger))
+    assert r_danger.taps == []
+
+    # 6. Negative: `dry_run=1` after `NOW LOADING..` never receives post-loading grace.
+    r_dry = FakeProduceRun(
+        [
+            _loading(500.0),
+            _whiteboard(501.0),
+            _whiteboard(502.0),
+            _whiteboard(503.0),
+            _whiteboard(504.0),
+            week_view,
+        ],
+        args={"dry_run": "1", "max_steps": "15"},
+        data_dir=tmp_path / "w74b_dry_run",
+    )
+    r_dry.tapped_at = 0.0
+    summary_dry = asyncio.run(produce.produce_play(r_dry))
+    assert summary_dry == f"stopped safely on unknown screen after {produce.UNKNOWN_STRICT_MAX_RETRIES} step(s)"
+    assert r_dry.taps == []

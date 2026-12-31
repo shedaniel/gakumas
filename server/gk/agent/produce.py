@@ -17139,7 +17139,7 @@ IN_PRODUCE_TRANSITION_MAX_RETRIES = 54  # 10.8s sleep-only (~30s wall-clock budg
 ANIMATION_SKIP_MAX_STREAK = 6
 ANIMATION_SKIP_SLEEP_S = 0.25
 UNKNOWN_STRICT_MAX_RETRIES = 4
-UNKNOWN_POST_LOADING_MIN_ELAPSED_S = 8.0
+UNKNOWN_POST_LOADING_MIN_ELAPSED_S = 15.0  # covers slow ~11-14s frame-gated 3D week/classroom transitions
 UNKNOWN_POST_LOADING_MAX_RETRIES = 27  # 5.40s sleep-only parity with prior 12 * 0.45s
 UNKNOWN_RETRY_SLEEP_S = 0.20
 NO_PLANNED_TAP_MAX_STREAK = 4
@@ -21953,12 +21953,14 @@ async def produce_play(r: Run) -> str:
                         and (report.get("recommendation") or {}).get("action") == "wait_offer_changed"
                     ):
                         post_action_transition = True
-                    post_buttonless_transition = (
-                        (post_action_transition or hud_transition_streak > 0)
-                        and not has_interactive_controls
-                    )
                     post_transition_grace = (
-                        (loading_streak > 0 or post_skip_transition or post_buttonless_transition)
+                        (
+                            loading_streak > 0
+                            or post_skip_transition
+                            or post_action_transition
+                            or hud_transition_streak > 0
+                        )
+                        and not has_interactive_controls
                         and not dry_run
                         and not danger.dangerous
                         and v.dialog is None
