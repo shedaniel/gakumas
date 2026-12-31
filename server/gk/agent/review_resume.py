@@ -777,15 +777,25 @@ def _verify_resume_views(first, later, guard, state, err_msg, *, terminal=None):
         raise ValueError(err_msg)
 
 
+async def _read_verified_resume_views(run, first, guard, state, err_msg, *, what, terminal=None):
+    first = await retry._reread_unmodal_retry(run, guard, first)
+    later = await run.scene(lambda v: v.ts > first.ts, what, timeout=18)
+    later = await retry._reread_unmodal_retry(run, guard, later)
+    _verify_resume_views(first, later, guard, state, err_msg, terminal=terminal)
+    return later
+
+
 async def _passing_read(run, root, state, saved, first, guard):
     passing_review(root, state, saved)
-    later = await run.scene(lambda v: v.ts > first.ts, "verify passing final and retry terms", timeout=18)
-    _verify_resume_views(first, later, guard, state, "passing result or retry terms changed")
-    return later
+    return await _read_verified_resume_views(
+        run, first, guard, state, "passing result or retry terms changed",
+        what="verify passing final and retry terms",
+    )
 
 
 async def _archived_review_read(run, root, state, saved, first, guard):
     terminal = archived_review(root, state, saved, allow_failed=True)
-    later = await run.scene(lambda v: v.ts > first.ts, "verify final ranking and retry terms", timeout=18)
-    _verify_resume_views(first, later, guard, state, "final result or retry terms changed", terminal=terminal)
-    return later
+    return await _read_verified_resume_views(
+        run, first, guard, state, "final result or retry terms changed",
+        what="verify final ranking and retry terms", terminal=terminal,
+    )

@@ -2076,3 +2076,160 @@ def test_wave73c_failed_exit_x_button_and_transition_resume(tmp_path):
             assert tap_live["point"][0] == pytest.approx(0.3037, abs=0.002)
             assert tap_live["point"][1] == pytest.approx(0.90625, abs=0.002)
             assert guard.check_tap(later_live, tap_live["label"], tap_live["reason"])["decision"] == "allow"
+
+
+def test_merged_retry_button_jitter_reread_and_fail_closed(monkeypatch, tmp_path):
+    """Wave 73S: transient perception contour-fusion merging `6th` + `あと3回` + `再挑戦`
+    into a single `dim` button triggers bounded fresh-scene re-read on unmodalized ranking,
+    while keeping genuinely disabled, missing-badge, blocked/jewel, modal, and persistent-merge
+    frames strictly fail-closed."""
+    from gk.agent import review_resume
+    from gk.agent.scene import El, View
+
+    def make_ranking_view(*, merged: bool = False, retry_state: str = "secondary",
+                          badge: str | None = "あと3回", extra_els=(), ts: float = 100.0):
+        els = [
+            El("text", (0.1796, 0.1292, 0.0333, 0.0167), "位"),
+            El("button", (0.037, 0.2052, 0.9259, 0.1125), "1st 姫崎 莉波 403,060pt", "dim"),
+            El("button", (0.037, 0.3094, 0.9259, 0.1125), "2nd 259,258Pt 月村手毬", "dim"),
+            El("button", (0.037, 0.4302, 0.6315, 0.1052), "3rd 葛城 リーリヤ 174,561pt", "dim"),
+            El("button", (0.6685, 0.4302, 0.2944, 0.1052), "ログ", "dim"),
+            El("text", (0.063, 0.5792, 0.1167, 0.0437), "4th"),
+            El("text", (0.2944, 0.599, 0.2019, 0.0281), "143,084Pt"),
+            El("text", (0.0407, 0.6771, 0.1519, 0.0615), "5th"),
+            El("text", (0.2944, 0.7115, 0.2019, 0.0281), "126,980Pt"),
+            El("button", (0.3222, 0.8542, 0.3556, 0.0625), "次へ", "primary"),
+        ]
+        if merged:
+            els.append(El("button", (0.0056, 0.7906, 0.2852, 0.1187), "6th あと3回 再挑戦", "dim"))
+        else:
+            els.append(El("text", (0.0519, 0.801, 0.1241, 0.0375), "6th"))
+            if badge is not None:
+                els.append(El("text", (0.0222, 0.8354, 0.1333, 0.0292), badge))
+            els.append(El("button", (0.0278, 0.8615, 0.2556, 0.0448), "再挑戦", retry_state))
+        els.extend(extra_els)
+        return View(els, ts)
+
+    # 1. Pure predicate checks (positive & fail-closed negatives).
+    assert retry._is_merged_retry_jitter(make_ranking_view(merged=True)) is True
+    assert retry._is_merged_retry_jitter(make_ranking_view(merged=False)) is False
+    assert retry._is_merged_retry_jitter(make_ranking_view(merged=False, retry_state="dim")) is False
+    assert retry._is_merged_retry_jitter(make_ranking_view(merged=False, badge=None)) is False
+    assert retry._is_merged_retry_jitter(
+        make_ranking_view(merged=True, extra_els=(El("text", (0.2, 0.8, 0.2, 0.03), "ジュエル50消費"),))
+    ) is False
+    assert retry._is_merged_retry_jitter(
+        make_ranking_view(merged=True, extra_els=(El("text", (0.2, 0.8, 0.2, 0.03), "あと0回"),))
+    ) is False
+    assert retry._is_merged_retry_jitter(
+        make_ranking_view(merged=True, extra_els=(El("text", (0.3, 0.2, 0.2, 0.04), "再挑戦確認"),))
+    ) is False
+    assert retry._is_merged_retry_jitter(
+        make_ranking_view(merged=True, extra_els=(El("dialog", (0.1, 0.2, 0.8, 0.5), ""),))
+    ) is False
+
+    # 2. `final_retry.review()` recovers when BOTH entry and post-eval fresh frames hit merged jitter.
+    class QueueRun:
+        def __init__(self, views):
+            self._views = list(views)
+        async def scene(self, pred, what="", timeout=18):
+            while self._views:
+                v = self._views.pop(0)
+                await asyncio.sleep(0.002)
+                v.ts = time.time()
+                if pred(v):
+                    return v
+            raise TimeoutError("no more scenes")
+
+    guard = ProduceGuard()
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st = setup()
+    entry_merged = make_ranking_view(merged=True, ts=time.time() - 0.1)
+    run = QueueRun([
+        make_ranking_view(merged=False),   # entry reread succeeds
+        make_ranking_view(merged=True),    # post-eval fresh hits merged jitter
+        make_ranking_view(merged=False),   # post-eval reread succeeds
+    ])
+    report = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh = asyncio.run(retry.review(run, tmp_path / "pos", st, guard, entry_merged, report))
+    assert report["recommendation"]["action"] == "retry_final"
+    assert report["planned_tap"]["label"] == "再挑戦"
+    audit = authorize(st, tmp_path / "pos", report, fresh, guard)
+    assert audit["decision"] == "allow"
+
+    # 3. Negative-EV keep path also recovers from merged entry + post-eval frames (`keep_final` -> `次へ`).
+    monkeypatch.setattr(
+        retry, "_evaluate",
+        lambda context, observed: dict(
+            retry=False, reason="keep: mean gain -1016.2", semantics="last",
+            delta=-1016.2, lower_gain=-1244.2, midterm_included=True,
+            current_evaluation=17000, score_is_bound=False,
+            scenarios=[dict(ss_plus_probability=0.0, worse_probability=1.0)],
+        ),
+    )
+    st_keep = setup()
+    run_keep = QueueRun([
+        make_ranking_view(merged=False),
+        make_ranking_view(merged=True),
+        make_ranking_view(merged=False),
+    ])
+    rep_keep = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    fresh_keep = asyncio.run(retry.review(run_keep, tmp_path / "keep", st_keep, guard, make_ranking_view(merged=True, ts=time.time() - 0.1), rep_keep))
+    assert rep_keep["recommendation"]["action"] == "keep_final"
+    assert rep_keep["planned_tap"]["label"] == "次へ"
+    tap_el = produce._el_for_planned_tap(fresh_keep, rep_keep["planned_tap"])
+    assert guard.check_tap(fresh_keep, tap_el, reason=rep_keep["planned_tap"]["reason"])["decision"] == "allow"
+
+    # 4. Fail-closed: persistent merged frames across all re-reads MUST hold and NEVER tap the `dim` box.
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+    st_stuck = setup()
+    run_stuck = QueueRun([make_ranking_view(merged=True) for _ in range(5)])
+    rep_stuck = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    asyncio.run(retry.review(run_stuck, tmp_path / "stuck", st_stuck, guard, make_ranking_view(merged=True, ts=time.time() - 0.1), rep_stuck))
+    assert rep_stuck["recommendation"] == {"action": "stop_final_retry", "reason": "unverified retry button or payment"}
+    assert rep_stuck["planned_tap"] is None
+
+    # 5. Fail-closed: merged frame followed by a jewel/dangerous frame MUST stop immediately.
+    st_danger = setup()
+    jewel_view = make_ranking_view(
+        merged=False,
+        extra_els=(El("text", (0.2, 0.8, 0.2, 0.03), "ジュエル50消費"),),
+    )
+    run_danger = QueueRun([jewel_view, make_ranking_view(merged=False)])
+    rep_danger = {"screen": "exam_ranking", "recommendation": {}, "planned_tap": None}
+    asyncio.run(retry.review(run_danger, tmp_path / "danger", st_danger, guard, make_ranking_view(merged=True, ts=time.time() - 0.1), rep_danger))
+    assert rep_danger["recommendation"]["action"] == "stop_final_retry"
+    assert rep_danger["planned_tap"] is None
+
+    # 6. `review_resume._read_verified_resume_views()` recovers when `first` & `later` hit merged jitter,
+    #    and fails closed when `later` stays merged.
+    st_res = setup()
+    run_res = QueueRun([
+        make_ranking_view(merged=False),   # reread for `first`
+        make_ranking_view(merged=True),    # initial `later` hits merged jitter
+        make_ranking_view(merged=False),   # reread for `later`
+    ])
+    later = asyncio.run(
+        review_resume._read_verified_resume_views(
+            run_res, make_ranking_view(merged=True, ts=time.time() - 0.1), guard, st_res,
+            "final result or retry terms changed", what="verify final ranking",
+        )
+    )
+    assert retry._control(later, False) is not None
+    assert retry._payment(later) == {"currency": "retry_allowance", "amount": 1, "display": "あと3回"}
+
+    run_res_fail = QueueRun([
+        make_ranking_view(merged=False),
+        make_ranking_view(merged=True),
+        make_ranking_view(merged=True),
+        make_ranking_view(merged=True),
+        make_ranking_view(merged=True),
+        make_ranking_view(merged=True),
+    ])
+    with pytest.raises(ValueError, match="final result or retry terms changed"):
+        asyncio.run(
+            review_resume._read_verified_resume_views(
+                run_res_fail, make_ranking_view(merged=True, ts=time.time() - 0.1), guard, st_res,
+                "final result or retry terms changed", what="verify final ranking",
+            )
+        )

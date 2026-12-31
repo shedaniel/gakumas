@@ -216,6 +216,49 @@ def _attached_remaining_badge(view: View):
     return badge if (horiz_ok and vert_ok) else None
 
 
+def _is_merged_retry_jitter(view: View) -> bool:
+    """True when an unmodalized ranking frame has no cleanly separated retry button+payment,
+    zero blocked/modal words, and an element merging `再挑戦` with neighboring text
+    (e.g. `6th あと3回 再挑戦` from contour fusion over the dark 6th-place card)."""
+    labels = _texts(view)
+    if (view.dialog or _has_blocked_text(labels)
+            or any("確認" in t or "終了" in t for t in labels)):
+        return False
+    if _control(view, False) is not None and _payment(view) is not None:
+        return False
+    return any("再挑戦" in t and t != "再挑戦" for t in labels)
+
+
+async def _reread_unmodal_retry(r, guard, view: View, *, max_attempts: int = 4, timeout: float = 4.0) -> View:
+    """Re-read fresh scenes when transient perception contour-fusion merges `再挑戦`
+    with neighboring ranking text. Strictly fail-closed: stops immediately on any
+    dangerous/blocked frame and never relaxes button or payment verification."""
+    if (_control(view, False) is not None and _payment(view) is not None
+            or r is None or not hasattr(r, "scene")
+            or guard.classify(view).dangerous or not _is_merged_retry_jitter(view)):
+        return view
+    cur = view
+    for _ in range(max_attempts):
+        try:
+            nxt = await r.scene(
+                lambda v, prev_ts=cur.ts: v.ts > prev_ts,
+                what="reread ranking retry button and payment",
+                timeout=timeout,
+            )
+        except (TimeoutError, asyncio.TimeoutError):
+            break
+        if nxt is None or nxt.ts <= cur.ts:
+            break
+        cur = nxt
+        if guard.classify(cur).dangerous:
+            return cur
+        if _control(cur, False) is not None and _payment(cur) is not None:
+            return cur
+        if not _is_merged_retry_jitter(cur):
+            break
+    return cur
+
+
 def _control(view, modal):
     from gk.agent.review_resume import free_dialog
     if modal:
@@ -765,6 +808,8 @@ async def review(r, root, state, guard, view, report):
 
     if ctx.get("restriction"):
         return hold(ctx["restriction"])
+    if not modal and not failed_exit:
+        view = await _reread_unmodal_retry(r, guard, view)
     payment = _payment(view)
     button = failed_exit_free_modal(view) if failed_exit else _control(view, modal)
     if (ctx["origin"] != state.campaign_origin or state.idol != ctx["idol"]
@@ -814,6 +859,8 @@ async def review(r, root, state, guard, view, report):
     # Force a new result read after the model finishes. No old coordinates are retained.
     since = time.time()
     fresh = await r.scene(lambda v: v.ts >= since, what="reverify final result and retry terms")
+    if not modal and not failed_exit:
+        fresh = await _reread_unmodal_retry(r, guard, fresh)
     target = failed_exit_free_modal(fresh) if failed_exit else _control(fresh, modal)
     if modal and ctx.get("free_receipt"):
         from gk.agent.review_resume import free_dialog
