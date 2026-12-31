@@ -47,6 +47,7 @@ from gk.agent.produce_guard import (
     card_reroll_allowed,
     classify_danger,
     is_forbidden_tap_label,
+    sanitize_passive_stat_toast_yen_view,
     sanitize_passive_yaruki_ishi_view,
     sanitize_rental_picker_passive_gacha_view,
 )
@@ -3294,9 +3295,11 @@ def inspect_produce_screen(
     _ = guard  # `gk_produce::inspect_produce_screen` invokes `classify_danger` directly in Rust.
     v = _as_view(scene)
     from gk.agent import slot20
-    v_guard = sanitize_passive_yaruki_ishi_view(
-        sanitize_rental_picker_passive_gacha_view(
-            slot20.sanitize_challenge_badge_view(v)
+    v_guard = sanitize_passive_stat_toast_yen_view(
+        sanitize_passive_yaruki_ishi_view(
+            sanitize_rental_picker_passive_gacha_view(
+                slot20.sanitize_challenge_badge_view(v)
+            )
         )
     )
     raw = _rust.load().inspect_produce_screen(

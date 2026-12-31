@@ -1575,3 +1575,241 @@ def test_wave72u_mid_consult_exchange_confirm_resume_and_fail_closed():
         )
 
 
+def _wave73r_step104_stat_toast_view(ts: float = 1798675159.45) -> View:
+    """Exact OCR scene from Speedrun Idol #7 step 104 (events.jsonl seq 3883, scene-178.jpg):
+    W12 Vi.レッスン post-reward support-ability stat toast where PP-OCR misread `+2` as `￥2`."""
+    return View(
+        [
+            El(kind="button", box=(0.0444, 0.0187, 0.2241, 0.0927), text="Vi.レッスン"),
+            El(kind="button", box=(0.3889, 0.0729, 0.2222, 0.0333), text="85"),
+            El(
+                kind="button",
+                box=(0.037, 0.3417, 0.6574, 0.0938),
+                text="アクティブスキルカード獲 得時、ビジュア形上昇￥2",
+            ),
+            El(
+                kind="text",
+                box=(0.2722, 0.449, 0.6148, 0.0208),
+                text="元気効果のスキルカード獲得時、ピジュアルが200以上",
+            ),
+            El(kind="text", box=(0.2278, 0.4688, 0.0926, 0.0219), text="の場合、"),
+            El(kind="text", box=(0.2556, 0.4917, 0.463, 0.0177), text="+ランダムなPドリンク（SR以上）を獲得"),
+            El(kind="text", box=(0.2537, 0.5125, 0.2741, 0.0177), text="(プロデュース中4回)"),
+            El(kind="button", box=(0.7796, 0.8146, 0.137, 0.025), text="あと1回"),
+            El(kind="button", box=(0.3222, 0.825, 0.3556, 0.0615), text="受け取る", state="primary"),
+            El(kind="button", box=(0.7741, 0.8385, 0.15, 0.0365), text="再抽選"),
+            El(kind="text", box=(0.4426, 0.0365, 0.163, 0.0354), text="31/31"),
+            El(kind="text", box=(0.7833, 0.0271, 0.1204, 0.0219), text="審查基準"),
+            El(kind="text", box=(0.7481, 0.0667, 0.063, 0.0198), text="950"),
+            El(kind="tile", box=(0.2185, 0.6406, 0.1778, 0.1), text="ゆるふわおしゃべり"),
+            El(kind="tile", box=(0.4111, 0.6406, 0.1778, 0.1), text="前途洋々"),
+            El(kind="tile", box=(0.6056, 0.6406, 0.1778, 0.1), text="おまもりミラクル"),
+        ],
+        ts=ts,
+    )
+
+
+def test_wave73r_stat_toast_yen_ocr_replay_and_unit_normalization():
+    """Wave 73R: support-ability stat toast `<stat_verb>￥<1-99>` OCR misread (step 104
+    `アクティブスキルカード獲 得時、ビジュア形上昇￥2`) passes `classify_danger`,
+    `check_tap`, and `inspect_produce_screen`, while normalizing to `+<N>`."""
+    from gk.agent import produce
+    from gk.agent.produce_guard import (
+        sanitize_passive_stat_toast_yen_items,
+        sanitize_passive_stat_toast_yen_view,
+    )
+
+    v = _wave73r_step104_stat_toast_view()
+    guard = ProduceGuard()
+
+    rep = guard.classify(v)
+    assert rep.dangerous is False
+    assert rep.categories == ()
+    assert rep.matches == ()
+
+    audit = guard.check_tap(v, "受け取る", "confirm card pick during support stat toast")
+    assert audit["decision"] == "allow"
+
+    info = produce.inspect_produce_screen(v, guard=guard)
+    assert info.kind == "card_pick"
+    assert info.danger.dangerous is False
+
+    v_san = sanitize_passive_stat_toast_yen_view(v)
+    assert any(
+        e.kind == "button" and e.text == "アクティブスキルカード獲 得時、ビジュア形上昇+2"
+        for e in v_san.elements
+    )
+
+    # All supported produce stat/effect verbs, 1-2 digit values, half/full-width ¥/￥,
+    # on both `text` and `button` elements.
+    for kind in ("text", "button"):
+        for raw, expected in (
+            ("ビジュアル上昇￥2", "ビジュアル上昇+2"),
+            ("ボーカル上昇¥15", "ボーカル上昇+15"),
+            ("体力回復￥8", "体力回復+8"),
+            ("好印象増加￥3", "好印象増加+3"),
+            ("消費体力減少￥1", "消費体力減少+1"),
+            ("Pポイント獲得￥30", "Pポイント獲得+30"),
+            ("ダンスアップ￥99", "ダンスアップ+99"),
+            ("好調ダウン¥4", "好調ダウン+4"),
+        ):
+            items = [(raw, kind, "", None)]
+            san = sanitize_passive_stat_toast_yen_items(items)
+            assert san[0][0] == expected
+            r = classify_danger([{"kind": kind, "text": raw}])
+            assert r.dangerous is False, f"{kind} {raw!r} should not trigger danger: {r}"
+
+
+def test_wave73r_stat_toast_yen_fail_closed_real_money_still_blocks():
+    """Wave 73R fail-closed negative tests: genuine JPY/USD prices, standalone `￥2`,
+    3+ digit / decimal / `円` amounts, dialogs, titles, and any disqualified screen MUST
+    continue hard-blocking as `real_money`."""
+    from gk.agent.produce_guard import (
+        sanitize_passive_stat_toast_yen_items,
+        sanitize_passive_stat_toast_yen_view,
+    )
+
+    # 1. Genuine real-money prices and non-stat-toast yen labels MUST hard-block.
+    for label, scene in [
+        ("jpy_160", ["アイテムパック", "￥160"]),
+        ("jpy_480", ["限定パック", "￥480"]),
+        ("jpy_1000", ["スペシャルセット", "￥1,000"]),
+        ("jpy_10000", ["ジュエルパック", "￥10,000"]),
+        ("halfwidth_yen_120", ["パック", "¥120"]),
+        ("yen_suffix_160", ["アイテム", "160円"]),
+        ("standalone_yen_2", ["レッスン", "￥2"]),
+        ("standalone_halfwidth_yen_5", ["レッスン", "¥5"]),
+        ("stat_verb_3_digit_160", ["ビジュアル上昇￥160"]),
+        ("stat_verb_3_digit_480", ["ビジュアル上昇￥480"]),
+        ("stat_verb_comma_1000", ["ビジュアル上昇￥1,000"]),
+        ("stat_verb_decimal", ["ビジュアル上昇￥2.5"]),
+        ("stat_verb_yen_suffix", ["ビジュアル上昇￥20円"]),
+        ("stat_verb_usd_dollar", ["ビジュアル上昇$1.99"]),
+        ("dialog_stat_toast_yen_2", [{"kind": "dialog", "text": "ビジュアル上昇￥2"}]),
+        ("title_stat_toast_yen_2", [{"kind": "title", "text": "ビジュアル上昇￥2"}]),
+        ("purchase_plus_stat_toast_yen_2", ["購入", "ビジュアル上昇￥2"]),
+    ]:
+        r = classify_danger(scene)
+        assert r.dangerous is True, f"{label} MUST remain blocked: {r}"
+        assert "real_money" in r.categories, f"{label} MUST include real_money: {r}"
+        with pytest.raises(GuardBlocked) as exc_info:
+            check_tap(scene, "決定", f"must block {label}")
+        assert exc_info.value.report is not None
+        assert "real_money" in exc_info.value.report.categories
+
+    # 2. Disqualifiers paired with the exact step-104 toast MUST refuse sanitization and block.
+    base_v = _wave73r_step104_stat_toast_view()
+    for bad_cue in (
+        "購入",
+        "ジュエル",
+        "無償ジュエル",
+        "有償ジュエル",
+        "課金",
+        "ショップ",
+        "交換所",
+        "決済",
+        "特定商取引法",
+        "DMMポイント",
+        "AP回復",
+        "スタミナ回復",
+        "ガシャ",
+        "￥160",
+        "480円",
+        "USD 10",
+    ):
+        disqualified = View(
+            list(base_v.elements) + [El(kind="text", box=(0.1, 0.25, 0.4, 0.03), text=bad_cue)],
+            ts=base_v.ts + 1.0,
+        )
+        assert sanitize_passive_stat_toast_yen_view(disqualified) is disqualified
+        r = classify_danger(disqualified)
+        assert r.dangerous is True, f"disqualifier {bad_cue!r} MUST keep scene blocked"
+        assert "real_money" in r.categories, f"disqualifier {bad_cue!r} MUST preserve real_money: {r}"
+
+    # 3. Dialog element anywhere on screen refuses sanitization even when toast is a `button`.
+    with_dialog = View(
+        list(base_v.elements) + [El(kind="dialog", box=(0.1, 0.2, 0.8, 0.5), text="確認")],
+        ts=base_v.ts + 2.0,
+    )
+    assert sanitize_passive_stat_toast_yen_view(with_dialog) is with_dialog
+    assert sanitize_passive_stat_toast_yen_items(
+        [("ビジュアル上昇￥2", "button", "", None), ("確認", "dialog", "", None)]
+    )[0][0] == "ビジュアル上昇￥2"
+    assert "real_money" in classify_danger(with_dialog).categories
+
+
+def test_wave73r_tmp_path_isolated_campaign_resume_after_guard_block(tmp_path):
+    """Wave 73R: `tmp_path`-isolated `campaign_state.restore` after a W12 `guard_blocked`
+    stop cleanly resumes onto W13 `week_schedule` with zero `/tmp` dependency."""
+    import json
+    from gk.agent import campaign_state, produce
+
+    run_id = "20261230-234646-初-legend-有村麻央_Feel_Jewel_Dream_"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    snap = {
+        "run_id": run_id,
+        "dry_run": False,
+        "status": "guard_blocked",
+        "idol": "有村麻央【Feel Jewel Dream】",
+        "plan": "ロジック",
+        "scenario": "初",
+        "difficulty": "legend",
+        "started_at": 1798674406.0,
+        "updated_at": 1798675159.45,
+        "week": 12,
+        "stamina": 31,
+        "max_stamina": 31,
+        "p_points": 5,
+        "stats": {"vo": 625, "da": 689, "vi": 1294},
+        "deck": ["前途洋々+", "ファンシーチャーム"],
+        "items": [],
+        "drinks": ["フレッシュビネガー"],
+        "campaign_origin": run_id,
+        "campaign_sources": [],
+        "history": [
+            {
+                "ts": 1798675158.31,
+                "step": 103,
+                "screen": "popup_reward",
+                "week": 12,
+                "stamina": 31,
+                "max_stamina": 31,
+                "p_points": 5,
+                "stats": {"vo": 625, "da": 689, "vi": 1294},
+                "recommendation": {"action": "dismiss_popup", "drink": "フレッシュビネガー"},
+            }
+        ],
+    }
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(snap, ensure_ascii=False))
+
+    st = produce.ProduceState(
+        "wave73r-resume",
+        idol="有村麻央【Feel Jewel Dream】",
+        scenario="初",
+        difficulty="legend",
+    )
+    restored = campaign_state.restore(tmp_path, st, expected_id=run_id)
+    assert restored is not None
+    assert st.week == 12
+    assert st.p_points == 5
+
+    w13_view = View(
+        [
+            El(kind="text", box=(0.05, 0.02, 0.25, 0.04), text="残り6週"),
+            El(kind="text", box=(0.44, 0.03, 0.16, 0.03), text="31/31"),
+            El(kind="text", box=(0.45, 0.07, 0.10, 0.03), text="5"),
+            El(kind="button", box=(0.10, 0.65, 0.25, 0.10), text="Vo.レッスン"),
+            El(kind="button", box=(0.38, 0.65, 0.25, 0.10), text="Da.レッスン"),
+            El(kind="button", box=(0.66, 0.65, 0.25, 0.10), text="Vi.レッスン"),
+            El(kind="button", box=(0.20, 0.78, 0.25, 0.08), text="相談"),
+            El(kind="button", box=(0.55, 0.78, 0.25, 0.08), text="おでかけ"),
+        ],
+        ts=1798675200.0,
+    )
+    g = ProduceGuard()
+    info = produce.inspect_produce_screen(w13_view, guard=g)
+    assert info.kind == "week_schedule"
+    assert info.danger.dangerous is False
+
+

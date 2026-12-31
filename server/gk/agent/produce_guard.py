@@ -198,7 +198,11 @@ def _report_from_rust(raw: Mapping[str, Any]) -> DangerReport:
 
 _PASSIVE_GACHA_RE = re.compile(r"ガ[チシ][ャヤ]")
 _YARUKI_ISHI_OCR_RE = re.compile(r"や石(\+\d+)")
-_YARUKI_ISHI_SCREEN_DISQUALIFIERS: tuple[str, ...] = (
+_STAT_TOAST_YEN_PLUS_OCR_RE = re.compile(
+    r"(上昇|回復|増加|減少|獲得|アップ|ダウン)\s*[¥￥]\s*([1-9]\d?)(?!\d|,|\.|円)"
+)
+_STAT_TOAST_YEN_KINDS: frozenset[str] = frozenset(("text", "button"))
+_PASSIVE_OCR_SCREEN_DISQUALIFIERS: tuple[str, ...] = (
     "ジュエル",
     "無償",
     "有償",
@@ -503,6 +507,20 @@ def sanitize_rental_picker_passive_gacha_view(v: View) -> View:
     return View(new_els, v.ts, v.size) if changed else v
 
 
+def _replace_el_text(e: El, text: str) -> El:
+    return El(
+        e.kind,
+        e.box,
+        text,
+        e.state,
+        e.badge,
+        e.tile_class,
+        e.score,
+        e.ref,
+        e.fill,
+    )
+
+
 def _can_sanitize_yaruki_ishi(items: list[_SceneTuple]) -> bool:
     """Return True iff `items` has `や石+<N>` on a `text` element with zero spend/jewel/AP/gacha cues."""
     if not any(
@@ -511,7 +529,7 @@ def _can_sanitize_yaruki_ishi(items: list[_SceneTuple]) -> bool:
     ):
         return False
     joined = " ".join(norm(text) for text, _kind, _state, _box in items if text)
-    if any(bad in joined for bad in _YARUKI_ISHI_SCREEN_DISQUALIFIERS):
+    if any(bad in joined for bad in _PASSIVE_OCR_SCREEN_DISQUALIFIERS):
         return False
     if _RENTAL_PRICE_RE.search(joined):
         return False
@@ -554,19 +572,76 @@ def sanitize_passive_yaruki_ishi_view(v: View) -> View:
     new_els: list[El] = []
     for e in v.elements:
         if e.kind == "text" and _YARUKI_ISHI_OCR_RE.search(unicodedata.normalize("NFKC", e.text or "")):
-            new_els.append(
-                El(
-                    e.kind,
-                    e.box,
-                    _normalize_yaruki_ishi_text(e.text or ""),
-                    e.state,
-                    e.badge,
-                    e.tile_class,
-                    e.score,
-                    e.ref,
-                    e.fill,
-                )
-            )
+            new_els.append(_replace_el_text(e, _normalize_yaruki_ishi_text(e.text or "")))
+            changed = True
+        else:
+            new_els.append(e)
+    return View(new_els, v.ts, v.size) if changed else v
+
+
+def _normalize_stat_toast_yen_text(text: str) -> str:
+    nfkc = unicodedata.normalize("NFKC", text)
+    return _STAT_TOAST_YEN_PLUS_OCR_RE.sub(r"\1+\2", nfkc)
+
+
+def _can_sanitize_stat_toast_yen(items: list[_SceneTuple]) -> bool:
+    """Return True iff `items` has a stat/effect-verb `￥<1-99>` OCR misread on a non-dialog
+    `text`/`button` element with zero spend/jewel/AP/gacha/other-price cues."""
+    if any(kind == "dialog" for _text, kind, _state, _box in items):
+        return False
+    if not any(
+        kind in _STAT_TOAST_YEN_KINDS
+        and _STAT_TOAST_YEN_PLUS_OCR_RE.search(unicodedata.normalize("NFKC", text))
+        for text, kind, _state, _box in items
+    ):
+        return False
+    joined = " ".join(norm(text) for text, _kind, _state, _box in items if text)
+    if any(bad in joined for bad in _PASSIVE_OCR_SCREEN_DISQUALIFIERS):
+        return False
+    residual = " ".join(
+        norm(_normalize_stat_toast_yen_text(text)) if kind in _STAT_TOAST_YEN_KINDS else norm(text)
+        for text, kind, _state, _box in items
+        if text
+    )
+    if _RENTAL_PRICE_RE.search(residual):
+        return False
+    return True
+
+
+def sanitize_passive_stat_toast_yen_items(
+    items: list[_SceneTuple],
+) -> list[_SceneTuple]:
+    """Normalize OCR misread `<stat_verb>￥<1-99>` → `<stat_verb>+<1-99>` on non-dialog
+    `text`/`button` elements (e.g., support-ability toast `ビジュア形上昇￥2` → `ビジュア形上昇+2`).
+
+    Strictly fail-closed: returns `items` unchanged if any dialog, jewel, purchase, shop,
+    AP-refill, gacha, or other real-currency price cue appears anywhere on the screen.
+    Only rewrites 1–2 digit values (`1..99`) immediately following a produce stat/effect verb.
+    """
+    if not _can_sanitize_stat_toast_yen(items):
+        return items
+    return [
+        (
+            _normalize_stat_toast_yen_text(text) if kind in _STAT_TOAST_YEN_KINDS else text,
+            kind,
+            state,
+            box,
+        )
+        for text, kind, state, box in items
+    ]
+
+
+def sanitize_passive_stat_toast_yen_view(v: View) -> View:
+    """Return a copy of `v` with OCR misread `<stat_verb>￥<1-99>` normalized to `<stat_verb>+<1-99>`."""
+    if not _can_sanitize_stat_toast_yen(_scene_to_items(v)):
+        return v
+    changed = False
+    new_els: list[El] = []
+    for e in v.elements:
+        if e.kind in _STAT_TOAST_YEN_KINDS and _STAT_TOAST_YEN_PLUS_OCR_RE.search(
+            unicodedata.normalize("NFKC", e.text or "")
+        ):
+            new_els.append(_replace_el_text(e, _normalize_stat_toast_yen_text(e.text or "")))
             changed = True
         else:
             new_els.append(e)
@@ -592,6 +667,12 @@ def _guard_items(scene: Any) -> list[_SceneTuple]:
         for text, kind, _state, _box in items
     ):
         items = sanitize_passive_yaruki_ishi_items(items)
+    if any(
+        kind in _STAT_TOAST_YEN_KINDS
+        and _STAT_TOAST_YEN_PLUS_OCR_RE.search(unicodedata.normalize("NFKC", text))
+        for text, kind, _state, _box in items
+    ):
+        items = sanitize_passive_stat_toast_yen_items(items)
     return items
 
 
