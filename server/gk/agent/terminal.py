@@ -364,16 +364,8 @@ def _event_choice_labels_equivalent(a: str, b: str) -> bool:
         return True
     if produce._converge_choice_icon_prefix(sa, sb) is not None:
         return True
-    short, long_ = (sa, sb) if len(sa) < len(sb) else (sb, sa)
-    if len(long_) - len(short) == 1:
-        if len(short) >= 4 and long_.startswith(short):
-            trail = long_[-1]
-            if not (
-                trail.isdigit()
-                or trail in "+-＋−"
-                or (trail.isascii() and trail.isalnum() and not short[-1].isascii())
-            ):
-                return True
+    if produce._converge_truncated_choice_label(sa, sb) is not None:
+        return True
     return False
 
 

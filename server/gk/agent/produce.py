@@ -6424,7 +6424,7 @@ def _separate_class_cost(v: View, ev: EventScreen, st: ProduceState) -> View:
 _EVENT_LEADING_ICON_PUNCT = "「」『』|｜§ß•・●○◆◇■□△▲▼▽☆★♪♫"
 _CHOICE_ICON_PUNCT_SET = frozenset(_EVENT_LEADING_ICON_PUNCT)
 _CHOICE_ICON_DELIM_CHARS = frozenset("」』)]>|｜")
-_CHOICE_ICON_CHARS = frozenset(_EVENT_LEADING_ICON_PUNCT + "()[]<>日县区田目口ロ因回月且白自貝具百申由甲四皿円国図団園以鸽〇◯◎◉")
+_CHOICE_ICON_CHARS = frozenset(_EVENT_LEADING_ICON_PUNCT + "()[]<>日县県区田目口ロ因回月且白自貝具百申由甲四皿円国図団園以鸽嬰〇◯◎◉")
 _CHOICE_DIGIT_UNITS = ("回", "位", "個", "%", "倍", "枚", "人", "タ", "周", "P", "pt", "点", "話", "章", "週")
 _CHOICE_COST_BADGE_RE = re.compile(r"^[Pp]?[-−+]\d{1,3}$")
 
@@ -6438,20 +6438,27 @@ def _is_choice_icon_prefix(prefix: str) -> bool:
     return len(prefix) == 2 and not prefix[0].isdigit() and prefix[1] in _CHOICE_ICON_DELIM_CHARS
 
 
+def _merge_small_kana_slice(sa: str, sb: str) -> str:
+    """Symmetrically merge equal-length slices that match up to small/large kana, preferring full-size kana on diffs."""
+    return "".join(ca if ca == cb else ocr_norm.fold_small_kana(ca) for ca, cb in zip(sa, sb))
+
+
 def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
-    """Strip circular icon glyph OCR noise (`日」`, `县`, `鸽`, `2`), merged cost badges (`-80`, `P-80`), trailing confirm-chevron/ellipsis artifacts (` +`, ` >>`, `……`, `·`), and Latin diacritic jitter (`Š`->`S`) on a shared choice label."""
+    """Strip circular icon glyph OCR noise (`日」`, `县`, `鸽`, `2`), merged cost badges (`-80`, `P-80`), trailing confirm-chevron/ellipsis artifacts (` +`, ` >>`, `……`, `·`), Latin diacritic jitter (`Š`->`S`), and small/large kana jitter (`ア`↔`ァ`) on a shared choice label."""
     a = ocr_norm.fold_latin_diacritics(_clean(ocr_norm.strip_trailing_choice_artifacts(prev_text)))
     b = ocr_norm.fold_latin_diacritics(_clean(ocr_norm.strip_trailing_choice_artifacts(cur_text)))
     if not a or not b:
         return None
-    if a == b:
-        return a
-    limit = min(len(a), len(b))
+    fa = ocr_norm.fold_small_kana(a)
+    fb = ocr_norm.fold_small_kana(b)
+    if fa == fb:
+        return _merge_small_kana_slice(a, b)
+    limit = min(len(fa), len(fb))
     suf = 0
-    while suf < limit and a[-(suf + 1)] == b[-(suf + 1)]:
+    while suf < limit and fa[-(suf + 1)] == fb[-(suf + 1)]:
         suf += 1
     pa, pb = a[:len(a) - suf], b[:len(b) - suf]
-    shared = a[len(a) - suf:] if suf else ""
+    shared = _merge_small_kana_slice(a[len(a) - suf:], b[len(b) - suf:]) if suf else ""
     if (
         suf >= 3
         and len(pa) == 1
@@ -6508,24 +6515,80 @@ def _converge_choice_icon_prefix(prev_text: str, cur_text: str) -> str | None:
     return shared
 
 
+_TRUNCATED_CHOICE_FORBIDDEN_TAIL_CHARS = frozenset("+-＋−?？!！")
+_TRUNCATED_CHOICE_SEP_CHARS = frozenset("・･·•/／(（")
+_TRUNCATED_CHOICE_NEGATION_EXACT = frozenset(("な", "ぬ", "ず"))
+_TRUNCATED_CHOICE_NEGATION_PREFIXES = ("ない", "しない", "ません", "ずに")
+
+
+def _converge_truncated_choice_label(prev_text: str, cur_text: str) -> str | None:
+    """Converge an event choice label whose right tail was OCR-truncated on a low-contrast/frosted pill.
+
+    Returns the full (longer) label when the shorter label is a digit-strict, non-negated,
+    non-sign/tier prefix of the longer label (up to small/large kana folding) with either a
+    1-char trailing clip on >=4 chars, or a separator-boundary clip (`・/（`) on >=4 chars
+    covering at least half the full label.
+    """
+    a = ocr_norm.fold_latin_diacritics(_clean(ocr_norm.strip_trailing_choice_artifacts(prev_text))).lstrip(_EVENT_LEADING_ICON_PUNCT)
+    b = ocr_norm.fold_latin_diacritics(_clean(ocr_norm.strip_trailing_choice_artifacts(cur_text))).lstrip(_EVENT_LEADING_ICON_PUNCT)
+    if not a or not b or len(a) == len(b):
+        return None
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    if len(short) < 4:
+        return None
+    if not ocr_norm.fold_small_kana(long_).startswith(ocr_norm.fold_small_kana(short)):
+        return None
+    tail = long_[len(short):]
+    if any(ch.isdigit() or ch in _TRUNCATED_CHOICE_FORBIDDEN_TAIL_CHARS for ch in tail):
+        return None
+    if len(tail) == 1 and tail.isascii() and tail.isalnum() and not short[-1].isascii():
+        return None
+    if tail in _TRUNCATED_CHOICE_NEGATION_EXACT or tail.startswith(_TRUNCATED_CHOICE_NEGATION_PREFIXES):
+        return None
+    if not (
+        len(tail) == 1
+        or (tail[0] in _TRUNCATED_CHOICE_SEP_CHARS and len(short) * 2 >= len(long_))
+    ):
+        return None
+    return _merge_small_kana_slice(short, long_[:len(short)]) + tail
+
+
 def _stabilize_event_review(
     v: View,
     ev: EventScreen,
     prior: Mapping[str, Any] | None,
 ) -> tuple[View, Mapping[str, Any] | None]:
-    """Converge matching choices whose leading icon or cost-badge OCR drifted between preview taps."""
+    """Converge matching choices whose leading icon, cost-badge, or low-contrast right-tail OCR drifted between preview taps."""
     if not isinstance(prior, Mapping) or not isinstance(prior.get("labels"), list) or len(prior["labels"]) != len(ev.choices):
         return v, prior
     new_prior_labels = list(prior["labels"])
     repl: dict[int, str] = {}
     changed = False
+    matched_indices: set[int] = set()
     for idx, (prev_lbl, choice) in enumerate(zip(prior["labels"], ev.choices)):
         prev_s = str(prev_lbl)
         conv = _converge_choice_icon_prefix(prev_s, choice.text)
-        if conv is not None and _clean(prev_s) != _clean(choice.text):
-            new_prior_labels[idx] = conv
-            repl[id(choice)] = conv
-            changed = True
+        if conv is not None:
+            matched_indices.add(idx)
+            if _clean(prev_s) != _clean(choice.text):
+                new_prior_labels[idx] = conv
+                repl[id(choice)] = conv
+                changed = True
+        elif _event_labels_ocr_similar(prev_s, choice.text):
+            matched_indices.add(idx)
+    if matched_indices and len(matched_indices) < len(ev.choices):
+        for idx, (prev_lbl, choice) in enumerate(zip(prior["labels"], ev.choices)):
+            if idx in matched_indices:
+                continue
+            trunc = _converge_truncated_choice_label(str(prev_lbl), choice.text)
+            if trunc is not None and not any(
+                _event_labels_ocr_similar(trunc, str(other))
+                for j, other in enumerate(new_prior_labels)
+                if j != idx
+            ):
+                new_prior_labels[idx] = trunc
+                repl[id(choice)] = trunc
+                changed = True
     if changed:
         decide_prior = {**prior, "labels": new_prior_labels}
         decide_v = View([replace(e, text=repl[id(e)]) if id(e) in repl else e for e in v.elements], v.ts)

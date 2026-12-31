@@ -1491,3 +1491,200 @@ def test_wave73p_saved_frame_paused41_replay_and_fail_closed(monkeypatch, tmp_pa
         assert rep_bad["recommendation"]["action"] == "wait_event_effects", changed
         assert rep_bad["recommendation"]["reason"] == "Event or selection changed unexpectedly", changed
         assert rep_bad["planned_tap"] is None, changed
+
+
+def test_wave73w_event_choice_small_kana_prefix_and_truncation_unit_and_fail_closed():
+    """Wave 73W: small/large kana + circular-icon prefix drift and frosted-pill right-tail truncation converge cleanly while semantic/numeric/negated/short diffs fail closed."""
+    from gk.agent import ocr_norm, terminal
+
+    assert ocr_norm.fold_small_kana("ァィゥェォャュョッぁぃぅぇぉゃゅょっ") == "アイウエオヤユヨツあいうえおやゆよつ"
+    assert ocr_norm.fold_small_kana("がだぱ") == "がだぱ"
+
+    for a, b, expected in (
+        ("日アンノ・ドミニ", "県ァンノ・ドミニ", "アンノ・ドミニ"),
+        ("日アンノ・ドミニ", "嬰ァンノ・ドミニ", "アンノ・ドミニ"),
+        ("アンノ・ドミニ", "嬰ァンノ・ドミニ", "アンノ・ドミニ"),
+        ("日アンノ・ドミニ", "日ァンノ・ドミニ", "日アンノ・ドミニ"),
+        ("ファッション", "日ファッション", "ファッション"),
+    ):
+        assert produce._converge_choice_icon_prefix(a, b) == expected, (a, b)
+        assert produce._converge_choice_icon_prefix(b, a) == expected, (b, a)
+        assert terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert terminal._event_choice_labels_equivalent(b, a), (b, a)
+
+    for a, b, expected in (
+        ("アシスタント・ディレクタ", "アシスタント", "アシスタント・ディレクタ"),
+        ("アシスタント・ディレクター", "アシスタント・ディレクタ", "アシスタント・ディレクター"),
+        ("ァシスタント・ディレクタ", "アシスタント", "アシスタント・ディレクタ"),
+        ("ボーカル・ダンス", "ボーカル", "ボーカル・ダンス"),
+    ):
+        assert produce._converge_truncated_choice_label(a, b) == expected, (a, b)
+        assert produce._converge_truncated_choice_label(b, a) == expected, (b, a)
+        assert terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert terminal._event_choice_labels_equivalent(b, a), (b, a)
+
+    for a, b in (
+        ("がを選ぶ", "かを選ぶ"),
+        ("だを選ぶ", "たを選ぶ"),
+        ("白シャツを着る", "黒シャツを着る"),
+        ("赤にする", "日にする"),
+        ("月村さんとは", "月村さんとは?"),
+    ):
+        assert produce._converge_choice_icon_prefix(a, b) is None, (a, b)
+        assert produce._converge_choice_icon_prefix(b, a) is None, (b, a)
+        assert produce._converge_truncated_choice_label(a, b) is None, (a, b)
+        assert produce._converge_truncated_choice_label(b, a) is None, (b, a)
+
+    for a, b in (
+        ("選択肢1", "選択肢10"),
+        ("ポイント10", "ポイント100"),
+        ("カード強化", "カード強化+"),
+        ("体力回復", "体力回復-"),
+        ("プラン選択", "プラン選択A"),
+        ("体力回復", "体力回復しない"),
+        ("選択する", "選択するな"),
+        ("はい", "はい、そうです"),
+        ("休む", "休むことにする"),
+        ("ボーカルの", "ボーカルの特別なレッスンを受ける"),
+    ):
+        assert produce._converge_choice_icon_prefix(a, b) is None, (a, b)
+        assert produce._converge_choice_icon_prefix(b, a) is None, (b, a)
+        assert produce._converge_truncated_choice_label(a, b) is None, (a, b)
+        assert produce._converge_truncated_choice_label(b, a) is None, (b, a)
+        assert not terminal._event_choice_labels_equivalent(a, b), (a, b)
+        assert not terminal._event_choice_labels_equivalent(b, a), (b, a)
+
+
+def test_wave73w_saved_frame_paused48_replay_and_fail_closed(monkeypatch, tmp_path):
+    """Wave 73W: tmp_path-isolated replay of W6 授業 paused48 (`日 アンノ・ドミニ` -> `嬰ァンノ・ドミニ`/`県ァンノ・ドミニ`, `アシスタント・ディレクタ` -> `アシスタント`)."""
+    from dataclasses import replace
+    from gk.agent.produce_guard import ProduceGuard
+
+    data = CONFIG.data
+    if not (data / "master/produce_hajime_legend.json").exists():
+        pytest.skip("requires produce-006 extract")
+    monkeypatch.setenv("GK_DATA", str(data))
+
+    paused48_payload = {
+        "ms": 586,
+        "size": [540, 960],
+        "misses": 26,
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0292, 0.2222, 0.0917], "text": "授業", "score": 1.0, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "button", "box": [0.7333, 0.0292, 0.2222, 0.0917], "text": "審查基準 300", "score": 0.932, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "button", "box": [0.2593, 0.049, 0.1519, 0.0292], "text": "6", "score": 0.848, "fill": [255, 255, 255], "state": "secondary"},
+            {"kind": "button", "box": [0.6944, 0.2031, 0.0574, 0.0385], "text": "D", "score": 0.519, "fill": [255, 232, 173], "state": "secondary"},
+            {"kind": "icon", "box": [0.2111, 0.1865, 0.1463, 0.1062], "text": "251", "score": 0.999},
+            {"kind": "icon", "box": [0.4333, 0.1865, 0.1481, 0.1052], "text": "320", "score": 0.998},
+            {"kind": "icon", "box": [0.6537, 0.1865, 0.15, 0.1052], "text": "620", "score": 0.999},
+            {"kind": "button", "box": [0.1407, 0.4073, 0.7815, 0.0917], "text": "ボーカル上昇+150 やる気関係のスキルカードを選択して獲得", "score": 0.984, "fill": [244, 244, 244], "state": "secondary"},
+            {"kind": "button", "box": [0.0556, 0.5167, 0.8889, 0.0583], "text": "嬰ァンノ・ドミニ", "score": 0.893, "fill": [242, 53, 132], "state": "primary"},
+            {"kind": "button", "box": [0.0741, 0.5958, 0.8519, 0.0583], "text": "ßアフター・デス", "score": 0.956, "fill": [213, 195, 186], "state": "secondary"},
+            {"kind": "button", "box": [0.0741, 0.675, 0.8519, 0.0583], "text": "アシスタント", "score": 0.991, "fill": [217, 196, 189], "state": "secondary"},
+            {"kind": "button", "box": [0.7889, 0.9187, 0.1741, 0.0375], "text": "早送り", "score": 0.993, "fill": [232, 108, 16], "state": "primary"},
+            {"kind": "text", "box": [0.4481, 0.049, 0.15, 0.0312], "text": "33/33", "score": 0.931},
+            {"kind": "text", "box": [0.5389, 0.0844, 0.0741, 0.0281], "text": "70", "score": 0.996},
+            {"kind": "text", "box": [0.213, 0.1427, 0.1333, 0.0302], "text": "+150", "score": 0.978},
+            {"kind": "text", "box": [0.9056, 0.5062, 0.0315, 0.0187], "text": "6", "score": 0.996},
+            {"kind": "text", "box": [0.7556, 0.5844, 0.1611, 0.0208], "text": "トラプル追加", "score": 0.919},
+        ],
+        "ts": 1798679812.5136237,
+    }
+    scene_file = tmp_path / "paused48_scene.json"
+    scene_file.write_text(json.dumps({"topic": "scene", "payload": paused48_payload}, ensure_ascii=False), encoding="utf-8")
+    step66_view = View.parse(json.loads(scene_file.read_text(encoding="utf-8"))["payload"])
+
+    step65_view = View(
+        [
+            El(kind="button", box=(0.0444, 0.0292, 0.2222, 0.0917), text="授業", state="secondary"),
+            El(kind="button", box=(0.7889, 0.9187, 0.1741, 0.0375), text="早送り", state="primary"),
+            El(kind="button", box=(0.0741, 0.5167, 0.8519, 0.0583), text="日 アンノ・ドミニ", state="secondary"),
+            El(kind="button", box=(0.0741, 0.5958, 0.8519, 0.0583), text="』アフター・デス", state="secondary"),
+            El(kind="button", box=(0.0741, 0.675, 0.8519, 0.0583), text="アシスタント・ディレクタ", state="secondary"),
+        ],
+        1798679776.6,
+    )
+
+    st = produce.ProduceState(
+        run_id="wave73w-replay",
+        week=6,
+        plan="ロジック",
+        stamina=33,
+        max_stamina=33,
+        p_points=70,
+        stats={"vo": 251, "da": 320, "vi": 620},
+    )
+    rep65 = produce.scout_scene(step65_view, st)
+    assert rep65["recommendation"]["action"] == "preview_choice"
+    assert rep65["recommendation"]["choice_index"] == 0
+    assert rep65["recommendation"]["review"]["labels"] == ["日アンノ・ドミニ", "』アフター・デス", "アシスタント・ディレクタ"]
+    st.history.append(rep65)
+
+    # Step 66 (`嬰ァンノ・ドミニ` + `ßアフター・デス` + truncated `アシスタント`) converges cleanly and advances to choice 1.
+    rep66 = produce.scout_scene(step66_view, st)
+    rec66 = rep66["recommendation"]
+    assert rep66["screen"] == "event_choice"
+    assert rec66["action"] == "preview_choice"
+    assert rec66["choice_index"] == 1
+    assert rec66["review"]["labels"] == ["アンノ・ドミニ", "アフター・デス", "アシスタント・ディレクタ"]
+    assert rec66["ranked"][0]["effect_source"] == "master"
+    assert rec66["ranked"][0]["score"] is not None
+    assert rep66["planned_tap"] is not None
+    assert rep66["planned_tap"]["label"] == "ßアフター・デス"
+    assert produce._anchored_tap(step66_view, rep66["planned_tap"])
+    assert ProduceGuard().check_tap(step66_view, rep66["planned_tap"]["label"], rep66["planned_tap"]["reason"])["decision"] == "allow"
+
+    # Step 68 variant (`県ァンノ・ドミニ` + truncated `アシスタント`) also converges cleanly.
+    step68_view = View(
+        [replace(e, text="県ァンノ・ドミニ") if e.text == "嬰ァンノ・ドミニ" else e for e in step66_view.elements],
+        step66_view.ts + 1.0,
+    )
+    rep68 = produce.scout_scene(step68_view, st)
+    assert rep68["recommendation"]["action"] == "preview_choice"
+    assert rep68["recommendation"]["choice_index"] == 1
+    assert rep68["recommendation"]["review"]["labels"] == ["アンノ・ドミニ", "アフター・デス", "アシスタント・ディレクタ"]
+
+    # Step 70 continuation: after tapping choice 1, choice 0 unselects back to `日 アンノ・ドミニ` without breaking review.
+    st.history.append(rep66)
+    step70_view = View(
+        [
+            El(kind="button", box=(0.0444, 0.0292, 0.2222, 0.0917), text="授業", state="secondary"),
+            El(kind="button", box=(0.7889, 0.9187, 0.1741, 0.0375), text="早送り", state="primary"),
+            El(kind="button", box=(0.1407, 0.4864, 0.7815, 0.0917), text="ダンス上昇+150 やる気関係のスキルカードを選択して獲得", state="secondary"),
+            El(kind="button", box=(0.0741, 0.5167, 0.8519, 0.0583), text="日 アンノ・ドミニ", state="secondary"),
+            El(kind="button", box=(0.0556, 0.5958, 0.8889, 0.0583), text="ßアフター・デス", state="primary"),
+            El(kind="button", box=(0.0741, 0.675, 0.8519, 0.0583), text="アシスタント", state="secondary"),
+        ],
+        step66_view.ts + 2.0,
+    )
+    rep70 = produce.scout_scene(step70_view, st)
+    assert rep70["recommendation"]["action"] == "preview_choice"
+    assert rep70["recommendation"]["choice_index"] == 2
+    assert rep70["recommendation"]["review"]["labels"] == ["アンノ・ドミニ", "アフター・デス", "アシスタント・ディレクタ"]
+    assert rep70["planned_tap"] is not None and rep70["planned_tap"]["label"] == "アシスタント"
+
+    # Fail-closed negatives against step 65 prior: genuine change, numeric/sign/negated/short tail, or zero matched siblings.
+    st.history.pop()
+    for bad_choice2 in ("別の選択肢", "アシスタント1", "アシスタント+", "アシスタントしない", "アシス"):
+        bad_view = View(
+            [replace(e, text=bad_choice2) if e.text == "アシスタント" else e for e in step66_view.elements],
+            step66_view.ts + 3.0,
+        )
+        rep_bad = produce.scout_scene(bad_view, st)
+        assert rep_bad["recommendation"]["action"] == "wait_event_effects", bad_choice2
+        assert rep_bad["recommendation"]["reason"] == "Event or selection changed unexpectedly", bad_choice2
+        assert rep_bad["planned_tap"] is None, bad_choice2
+
+    all_different_view = View(
+        [
+            replace(e, text="全く別の選択肢A") if e.text == "嬰ァンノ・ドミニ" else (
+                replace(e, text="全く別の選択肢B") if e.text == "ßアフター・デス" else e
+            )
+            for e in step66_view.elements
+        ],
+        step66_view.ts + 4.0,
+    )
+    rep_zero_siblings = produce.scout_scene(all_different_view, st)
+    assert rep_zero_siblings["recommendation"]["action"] == "wait_event_effects"
+    assert rep_zero_siblings["recommendation"]["reason"] == "Event or selection changed unexpectedly"
+    assert rep_zero_siblings["planned_tap"] is None

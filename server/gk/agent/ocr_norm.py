@@ -16,6 +16,12 @@ from gk.exam import _rust
 WEEK_SCHEDULE_LESSON_LABEL_RE = re.compile(r"^(VO|DA|VI)[.・。,:･]?レツスン?$")
 _TRAILING_CHOICE_CHEVRON_RE = re.compile(r"\s+(?:[+＋]|>{1,2}|＞{1,2}|[»≫])$")
 _TRAILING_CHOICE_ELLIPSIS_RE = re.compile(r"(?:\s*[…‥⋯・･·•.．])+$")
+_SMALL_KANA_TRANS = str.maketrans("ぁぃぅぇぉゃゅょっァィゥェォャュョッ", "あいうえおやゆよつアイウエオヤユヨツ")
+
+
+def fold_small_kana(text: str) -> str:
+    """Fold Japanese small kana (`ァ`->`ア`, `っ`->`つ`, etc.) to full-size kana without touching dakuten."""
+    return (text or "").translate(_SMALL_KANA_TRANS)
 
 
 def strip_trailing_choice_chevron(text: str) -> str:
