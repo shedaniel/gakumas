@@ -4779,3 +4779,265 @@ def test_wave73m_event_choice_trailing_ellipsis_replay_and_fail_closed(tmp_path)
     assert rep_sel["recommendation"]["action"] == "wait_event_effects"
     assert rep_sel["recommendation"]["reason"] == "Event or selection changed unexpectedly"
     assert rep_sel["planned_tap"] is None
+
+
+def test_wave73v_week_schedule_icon_text_jitter_order_and_same_tap(monkeypatch):
+    """Wave 73V: `parse_week_status` sorts schedule options deterministically across `icon`/`text`
+    element-kind jitter, and `_same_planned_tap` tolerates vertical tile-icon vs bottom-label
+    centre shift exclusively on `week_schedule` while keeping X-shift, large Y-shift, label
+    mismatch, and non-`week_schedule` screens strictly fail-closed."""
+    from gk.agent import produce
+    from gk.agent.scene import View
+
+    def _make_w4_view(*, vi_as_icon: bool) -> View:
+        els = [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "中間まで 6週", "state": "secondary"},
+            {"kind": "button", "box": [0.3889, 0.0729, 0.2222, 0.0333], "text": "70", "state": "dim"},
+            {"kind": "text", "box": [0.4444, 0.0385, 0.1574, 0.0323], "text": "33/33"},
+            {"kind": "text", "box": [0.25, 0.526, 0.11, 0.035], "text": "190"},
+            {"kind": "text", "box": [0.45, 0.526, 0.11, 0.035], "text": "252"},
+            {"kind": "icon", "box": [0.6093, 0.4583, 0.1667, 0.1052], "text": "348"},
+            {"kind": "text", "box": [0.3407, 0.6635, 0.2074, 0.024], "text": "行動を選択して"},
+        ]
+        if vi_as_icon:
+            # Mirrors perception emitting `icon` elements before `text` elements (evidence scenes 66/68).
+            els.append({"kind": "icon", "box": [0.6296, 0.7510, 0.1852, 0.1052], "text": "Vi.レッスン"})
+            els.append({"kind": "text", "box": [0.1759, 0.8313, 0.1944, 0.0250], "text": "Vo.レッスン"})
+            els.append({"kind": "text", "box": [0.3981, 0.8302, 0.2019, 0.0281], "text": "Da.レッスン"})
+        else:
+            # Mirrors evidence scenes 64/70/72 (`/tmp/speedrun_paused47_scene.json`).
+            els.append({"kind": "text", "box": [0.1759, 0.8313, 0.1944, 0.0250], "text": "Vo.レッスン"})
+            els.append({"kind": "text", "box": [0.3981, 0.8302, 0.2019, 0.0281], "text": "Da.レッスン"})
+            els.append({"kind": "text", "box": [0.6278, 0.8292, 0.1870, 0.0271], "text": "Vi.レッスン"})
+        return View.parse({"ts": 1000.0, "size": [540, 960], "elements": els})
+
+    ws_text = produce.parse_week_status(_make_w4_view(vi_as_icon=False))
+    ws_icon = produce.parse_week_status(_make_w4_view(vi_as_icon=True))
+
+    assert [(o.kind, o.stat) for o in ws_text.options] == [("lesson", "vo"), ("lesson", "da"), ("lesson", "vi")]
+    assert [(o.kind, o.stat) for o in ws_icon.options] == [("lesson", "vo"), ("lesson", "da"), ("lesson", "vi")]
+
+    monkeypatch.setattr(terminal, "setup_for", lambda state: {
+        "idol": "姫崎莉波【L.U.V】",
+        "plan": "ロジック",
+        "supports": [],
+        "memories": [],
+        "challenge": [],
+        "producer_level": 65,
+    })
+    st = ProduceState(
+        run_id="w73v-order",
+        idol="姫崎莉波【L.U.V】",
+        plan="ロジック",
+        week=4,
+        stamina=33,
+        max_stamina=33,
+        p_points=70,
+        stats={"vo": 190, "da": 252, "vi": 348},
+        deck=["基本"],
+        drinks=[],
+        items=[],
+    )
+    _, _, key_text = terminal.comparison_inputs(st, [terminal._activity_choice(o.to_pick_dict()) for o in ws_text.options], 8)
+    _, _, key_icon = terminal.comparison_inputs(st, [terminal._activity_choice(o.to_pick_dict()) for o in ws_icon.options], 8)
+    assert key_text == key_icon
+
+    # Same tile (`Vi.レッスン`) icon centre vs bottom text label centre: dy=0.0391 <= 0.07, dx=0.0009 <= 0.03.
+    rep_icon = {"screen": "week_schedule", "planned_tap": {"label": "Vi.レッスン", "point": [0.7222, 0.8036]}}
+    rep_text = {"screen": "week_schedule", "planned_tap": {"label": "Vi.レッスン", "point": [0.7213, 0.8427]}}
+    assert terminal._same_planned_tap(rep_icon, rep_text) is True
+    assert terminal._same_planned_tap(rep_text, rep_icon) is True
+    assert terminal._same_planned_tap(
+        rep_icon,
+        {"screen": "week_schedule", "planned_tap": {"label": "Vi.レッスン", "point": [0.7520, 0.8735]}},
+    ) is True
+
+    # Negative fail-closed checks:
+    # 1. Horizontal shift > 0.03 on week_schedule rejects.
+    assert terminal._same_planned_tap(
+        rep_icon,
+        {"screen": "week_schedule", "planned_tap": {"label": "Vi.レッスン", "point": [0.755, 0.8036]}},
+    ) is False
+    # 2. Vertical shift > 0.07 on week_schedule rejects.
+    assert terminal._same_planned_tap(
+        rep_icon,
+        {"screen": "week_schedule", "planned_tap": {"label": "Vi.レッスン", "point": [0.7222, 0.88]}},
+    ) is False
+    # 3. Different canonical schedule label at identical coordinates rejects.
+    assert terminal._same_planned_tap(
+        rep_icon,
+        {"screen": "week_schedule", "planned_tap": {"label": "Da.レッスン", "point": [0.7222, 0.8036]}},
+    ) is False
+    # 4. Non-week_schedule screens still strictly enforce dy <= 0.03.
+    for other_screen in ("card_pick", "event_choice", "consult", "drink_pick"):
+        assert terminal._same_planned_tap(
+            {"screen": other_screen, "planned_tap": {"label": "Vi.レッスン", "point": [0.7222, 0.8036]}},
+            {"screen": other_screen, "planned_tap": {"label": "Vi.レッスン", "point": [0.7213, 0.8427]}},
+        ) is False
+    # 5. Malformed tap point rejects.
+    assert terminal._same_planned_tap(
+        rep_icon,
+        {"screen": "week_schedule", "planned_tap": {"label": "Vi.レッスン", "point": [0.7222]}},
+    ) is False
+
+
+def test_wave73v_terminal_scout_replay_week_schedule_icon_text_jitter(monkeypatch, tmp_path):
+    """Wave 73V `tmp_path`-isolated replay of Speedrun Idol #8 W4 `week_schedule`
+    (`20261231-010010-初-legend-姫崎莉波_L_U_V_`, evidence scenes 64/66/68/70/72):
+    both `text -> icon` and `icon -> text` transitions on `Vi.レッスン` converge on the
+    first fresh check with 0 replans, 1 Rust evaluation, and `ProduceGuard.check_tap == 'allow'`,
+    while genuine offer/position changes still fail closed."""
+    import asyncio
+    import time
+    import pytest
+    from gk.agent import produce
+    from gk.agent.actions import Failed
+    from gk.agent.produce_guard import ProduceGuard
+    from gk.agent.scene import View
+
+    def _make_state() -> ProduceState:
+        st = ProduceState(
+            run_id="w73v-replay",
+            idol="姫崎莉波【L.U.V】",
+            plan="ロジック",
+            week=4,
+            stamina=33,
+            max_stamina=33,
+            p_points=70,
+            stats={"vo": 190, "da": 252, "vi": 348},
+            deck=["基本"],
+            drinks=[],
+            items=[],
+            terminal_version=1,
+            terminal_setup={
+                "idol": "姫崎莉波【L.U.V】",
+                "plan": "ロジック",
+                "supports": [],
+                "memories": [],
+                "challenge": [],
+                "producer_level": 65,
+            },
+        )
+        st.run_data_dir = tmp_path
+        return st
+
+    def _make_scene(ts: float, *, vi_as_icon: bool, swap_vi_to_outing: bool = False, shift_vi_x: float = 0.0) -> View:
+        els = [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "中間まで 6週", "state": "secondary"},
+            {"kind": "button", "box": [0.3889, 0.0729, 0.2222, 0.0333], "text": "70", "state": "dim"},
+            {"kind": "text", "box": [0.4444, 0.0385, 0.1574, 0.0323], "text": "33/33"},
+            {"kind": "text", "box": [0.25, 0.526, 0.11, 0.035], "text": "190"},
+            {"kind": "text", "box": [0.45, 0.526, 0.11, 0.035], "text": "252"},
+            {"kind": "icon", "box": [0.6093, 0.4583, 0.1667, 0.1052], "text": "348"},
+            {"kind": "text", "box": [0.3407, 0.6635, 0.2074, 0.024], "text": "行動を選択して"},
+        ]
+        vi_label = "おでかけ" if swap_vi_to_outing else "Vi.レッスン"
+        if vi_as_icon:
+            els.append({"kind": "icon", "box": [0.6296 + shift_vi_x, 0.7510, 0.1852, 0.1052], "text": vi_label})
+            els.append({"kind": "text", "box": [0.1759, 0.8313, 0.1944, 0.0250], "text": "Vo.レッスン"})
+            els.append({"kind": "text", "box": [0.3981, 0.8302, 0.2019, 0.0281], "text": "Da.レッスン"})
+        else:
+            els.append({"kind": "text", "box": [0.1759, 0.8313, 0.1944, 0.0250], "text": "Vo.レッスン"})
+            els.append({"kind": "text", "box": [0.3981, 0.8302, 0.2019, 0.0281], "text": "Da.レッスン"})
+            els.append({"kind": "text", "box": [0.6278 + shift_vi_x, 0.8292, 0.1870, 0.0271], "text": vi_label})
+        return View.parse({"ts": ts, "size": [540, 960], "elements": els})
+
+    rust_calls = {"n": 0}
+    real_rust = terminal._rust.load()
+
+    class _FakeRust:
+        def __getattr__(self, name):
+            return getattr(real_rust, name)
+
+        def produce_terminal(self, _master_dir, _rules_dir, req, *extra):
+            rust_calls["n"] += 1
+            req_d = json.loads(req) if isinstance(req, str) else req
+            choices = req_d["choices"]
+            # Rank `vi` lesson (index 2 in sorted [vo, da, vi]) highest so planned_tap is `Vi.レッスン`.
+            vi_idx = next((i for i, c in enumerate(choices) if c.get("stat") == "vi"), 0)
+            ranked = [
+                {
+                    "index": i,
+                    "mean_grade": 15200.0 if i == vi_idx else 14800.0 - 50.0 * i,
+                    "delta_vs_base": 400.0 if i == vi_idx else 0.0,
+                    "p10": 14000.0,
+                    "p90": 16000.0,
+                    "paired_se_vs_base": 50.0,
+                    "win_rate_vs_base": 0.9 if i == vi_idx else 0.5,
+                    "seeds_evaluated": 8,
+                }
+                for i in range(len(choices))
+            ]
+            ranked.sort(key=lambda r: -r["mean_grade"])
+            return {
+                "best_index": ranked[0]["index"],
+                "choices": choices,
+                "ranked": ranked,
+                "effort": "fast",
+            }
+
+    monkeypatch.setattr(terminal._rust, "load", lambda: _FakeRust())
+    monkeypatch.setattr(terminal, "setup_for", lambda state: {
+        "idol": "姫崎莉波【L.U.V】",
+        "plan": "ロジック",
+        "supports": [],
+        "memories": [],
+        "challenge": [],
+        "producer_level": 65,
+    })
+
+    class _ReplayRun:
+        def __init__(self, fresh_views):
+            self._views = list(fresh_views)
+            self.steps = []
+            self.service = None
+
+        async def step(self, text):
+            self.steps.append(text)
+
+        async def scene(self, pred, desc):
+            while self._views:
+                v = self._views.pop(0)
+                if pred(v):
+                    return v
+            raise AssertionError(f"no fresh scene for {desc}")
+
+    guard = ProduceGuard()
+
+    # 1. Both directions (`text -> icon` and `icon -> text`) succeed on first fresh check with 0 replans.
+    for init_icon, fresh_icon in ((False, True), (True, False)):
+        rust_calls["n"] = 0
+        now = time.time()
+        init_v = _make_scene(now, vi_as_icon=init_icon)
+        fresh_v = _make_scene(now + 10.0, vi_as_icon=fresh_icon)
+        run = _ReplayRun([fresh_v])
+        view_out, report = asyncio.run(terminal.scout(run, init_v, _make_state(), 8, guard))
+        assert report["screen"] == "week_schedule"
+        assert report["planned_tap"] is not None
+        assert report["planned_tap"]["label"] == "Vi.レッスン"
+        assert rust_calls["n"] == 1
+        assert not any("re-planning" in s for s in run.steps), run.steps
+        verdict = guard.check_tap(view_out, report["planned_tap"]["label"], report["planned_tap"]["reason"])
+        assert verdict["decision"] == "allow", verdict
+
+    # 2. Negative fail-closed: horizontal shift > 0.03 of `Vi.レッスン` on fresh screen must still fail closed.
+    now = time.time()
+    init_v = _make_scene(now, vi_as_icon=True)
+    shifted_v1 = _make_scene(now + 10.0, vi_as_icon=False, shift_vi_x=0.06)
+    shifted_v2 = _make_scene(now + 20.0, vi_as_icon=False, shift_vi_x=0.06)
+    run_shift = _ReplayRun([shifted_v1, shifted_v2])
+    with pytest.raises(Failed, match="campaign offer changed during calculation"):
+        asyncio.run(terminal.scout(run_shift, init_v, _make_state(), 8, guard))
+
+    # 3. Negative fail-closed: genuine schedule offer change (`Vi.レッスン` <-> `おでかけ`) must still fail closed.
+    now = time.time()
+    init_v = _make_scene(now, vi_as_icon=False)
+    changed_views = [
+        _make_scene(now + 10.0, vi_as_icon=False, swap_vi_to_outing=True),
+        _make_scene(now + 20.0, vi_as_icon=False, swap_vi_to_outing=True),
+        _make_scene(now + 30.0, vi_as_icon=False, swap_vi_to_outing=False),
+        _make_scene(now + 40.0, vi_as_icon=False, swap_vi_to_outing=False),
+    ]
+    run_chg = _ReplayRun(changed_views)
+    with pytest.raises(Failed, match="campaign offer changed during calculation"):
+        asyncio.run(terminal.scout(run_chg, init_v, _make_state(), 8, guard))

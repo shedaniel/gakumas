@@ -4075,6 +4075,7 @@ def parse_week_status(
             has_merged_option = True
             continue
         options.append(wo)
+    options.sort(key=lambda o: (round(o.point[0], 2), round(o.point[1], 2), o.kind, o.stat or ""))
     if not has_merged_option:
         has_merged_option = any(
             e.kind in ("button", "text", "icon")

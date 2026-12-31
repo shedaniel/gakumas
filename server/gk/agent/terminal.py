@@ -1826,7 +1826,7 @@ def _week_schedule_label_canonical(label: str) -> str | None:
 
 
 def _same_planned_tap(report: Mapping[str, Any] | None, checked: Mapping[str, Any] | None) -> bool:
-    return bool(
+    if not (
         checked
         and checked.get("planned_tap")
         and report
@@ -1836,8 +1836,19 @@ def _same_planned_tap(report: Mapping[str, Any] | None, checked: Mapping[str, An
             checked["planned_tap"]["label"],
             screen=report["screen"],
         )
-        and all(abs(a - b) <= 0.03 for a, b in zip(checked["planned_tap"]["point"], report["planned_tap"]["point"]))
-    )
+    ):
+        return False
+    before_pt = report["planned_tap"]["point"]
+    after_pt = checked["planned_tap"]["point"]
+    if len(before_pt) != 2 or len(after_pt) != 2:
+        return False
+    dx = abs(after_pt[0] - before_pt[0])
+    dy = abs(after_pt[1] - before_pt[1])
+    # On `week_schedule`, perception can alternate between the full tile `icon` box
+    # and its bottom `text` label strip for the same tile: X stays aligned (<=0.03)
+    # while Y shifts within the tile (~0.04-0.06).
+    max_dy = 0.07 if report["screen"] == "week_schedule" else 0.03
+    return dx <= 0.03 and dy <= max_dy
 
 
 def _tap_labels_match(before_label: str, after_label: str, *, screen: str | None = None) -> bool:
