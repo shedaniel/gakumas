@@ -9371,7 +9371,7 @@ def test_formation_detail_overlay_classifies_setup_modal_and_taps_back():
     rep = produce.scout_scene(live_payload, state=st, guard=guard)
     assert rep["screen"] == "setup_modal"
     assert rep["screen_info"]["cues"] == ["編成詳細"]
-    assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "編成詳細"}
+    assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "編成詳細", "capability": {"kind": "cancel"}}
     assert rep["planned_tap"]["label"] == "戻る"
     assert rep["planned_tap"]["point"] == pytest.approx([0.1112, 0.95], abs=1e-3)
     assert guard.check_tap(live_payload, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
@@ -9918,7 +9918,7 @@ def test_rental_modal_cancels_until_step3_memory_done():
     st_pending = produce.ProduceState(run_id="rental-pending", target_preset=20, slot20_done={})
     rep_both = produce.scout_scene(modal_both, state=st_pending, guard=guard)
     assert rep_both["screen"] == "setup_modal"
-    assert rep_both["recommendation"] == {"action": "dismiss_setup_modal", "modal": "レンタル可能"}
+    assert rep_both["recommendation"] == {"action": "dismiss_setup_modal", "modal": "レンタル可能", "capability": {"kind": "cancel"}}
     assert rep_both["planned_tap"] is not None
     assert rep_both["planned_tap"]["label"] == "× キャンセル"
     assert guard.check_tap(modal_both, rep_both["planned_tap"]["label"], rep_both["planned_tap"]["reason"])["decision"] == "allow"
@@ -16687,7 +16687,7 @@ def test_full_hp_event_recovery_modal_confirms_and_resumes(tmp_path):
     )
     report = produce.scout_scene(v_modal, st, guard=guard)
     assert report["screen"] == "setup_modal"
-    assert report["recommendation"] == {"action": "dismiss_setup_modal", "modal": "体力最大回復確認"}
+    assert report["recommendation"] == {"action": "dismiss_setup_modal", "modal": "体力最大回復確認", "capability": {"kind": "confirm_offer"}}
     planned = report["planned_tap"]
     assert planned is not None
     assert planned["label"] == "選択する"
@@ -24767,7 +24767,7 @@ def test_wave70c_owned_cards_overlay_classified_and_dismissed_safely(tmp_path):
 
         rep = produce.scout_scene(v, guard=guard)
         assert rep["screen"] == "setup_modal", title
-        assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": expected_modal}, title
+        assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": expected_modal, "capability": {"kind": "cancel"}}, title
         assert rep["planned_tap"] is not None, title
         assert rep["planned_tap"]["label"] == "閉じる", title
         close_el = produce._el_for_planned_tap(v, rep["planned_tap"])

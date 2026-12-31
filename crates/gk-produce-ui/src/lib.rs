@@ -2,6 +2,7 @@
 //! split out of `gk-produce` so `[profile.dev-release]` compiles them at `opt-level = 0`
 //! while keeping `gk-produce` (`master`, `sim`, `pick`, `loadout`) and `gk-exam` at `-O3`.
 
+pub mod account_guard;
 pub mod event;
 pub mod guard;
 pub mod ocr_norm;

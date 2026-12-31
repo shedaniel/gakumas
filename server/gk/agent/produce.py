@@ -37,7 +37,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from gk.agent import activity_schedule, campaign_state, final_retry, growth, handlers, ocr_norm, road, slot20
+from gk.agent import account_guard, activity_schedule, campaign_state, final_retry, growth, handlers, ocr_norm, road, slot20
 from gk.gateway import produceweb
 from gk.agent.handlers.base import HandlerContext
 from gk.agent.produce_guard import (
@@ -11888,7 +11888,8 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                 tap=report["planned_tap"]=None
                 if button:=await _next_pill(r,v,v.dialog.box[1]):
                     v.elements.append(button)
-                    report["recommendation"]={"action":"dismiss_setup_modal","modal":"レンタル可能"}
+                    report["recommendation"] = {"action": "dismiss_setup_modal", "modal": "レンタル可能",
+                                                "capability": {"kind": "navigate_setup"}}
                     tap=report["planned_tap"]={"label":button.text,"point":list(button.centre),
                         "reason":"confirm four verified owned memories without rental"}
         if tap and report["screen"] == "setup_wizard":
@@ -13634,7 +13635,8 @@ def scout_scene(
             inv_overlay = pile_scan.owned_inventory_overlay_close(v)
             if inv_overlay is not None:
                 inv_title, close_el = inv_overlay
-                result["recommendation"] = {"action": "dismiss_setup_modal", "modal": inv_title}
+                result["recommendation"] = {"action": "dismiss_setup_modal", "modal": inv_title,
+                                            "capability": {"kind": "cancel"}}
                 result["planned_tap"] = {
                     "label": close_el.text,
                     "point": list(close_el.centre),
@@ -13916,13 +13918,33 @@ def scout_scene(
                 None,
             )
             if back_el is not None:
-                result["recommendation"] = {"action": "dismiss_setup_modal", "modal": modal_title}
+                result["recommendation"] = {"action": "dismiss_setup_modal", "modal": modal_title,
+                                            "capability": {"kind": "cancel"}}
                 result["planned_tap"] = {
                     "label": "戻る" if back_el.kind == "icon" else back_el.text,
                     "point": list(back_el.centre),
                     "reason": "close detail modal (編成詳細)",
                 }
                 return result
+        # Both detected and mirrored modal buttons carry the intent of this branch.
+        if is_retry_confirm_modal:
+            modal_cap = "advance_result"
+        elif is_memory_photo_save_modal:
+            modal_cap = "finish_memory"
+        elif (is_detail_modal or is_follow_confirm_modal or is_swap_confirm_modal or is_sort_filter_modal
+              or guard_rental_slot20 or modal_words_override == ("キャンセル",)):
+            modal_cap = "cancel"
+        elif is_full_hp_recovery_modal or modal_title.endswith(("獲得確認", "強化確認", "削除確認", "チェンジ確認")):
+            modal_cap = "confirm_offer"
+        elif is_turn_end_modal or modal_title.endswith(("開始確認", "試験確認", "レッスン確認")) or modal_title in (
+            "休み確認", "休む確認", "お出かけ確認", "おでかけ確認", "confirm_dialog",
+        ):
+            modal_cap = "confirm_schedule"
+        elif modal_title.startswith(("報酬スキップ", "スキップ確認")):
+            modal_cap = "skip_offer"
+        else:
+            modal_cap = "navigate_setup"
+
         if confirm_btn is not None:
             clean_confirm = _clean(confirm_btn.text)
             tap_label = (
@@ -13940,7 +13962,8 @@ def scout_scene(
                 else confirm_btn.text
             )
             rec_modal = _SORT_FILTER_MODAL_TITLE if is_sort_filter_modal else modal_title
-            result["recommendation"] = {"action": "dismiss_setup_modal", "modal": rec_modal}
+            result["recommendation"] = {"action": "dismiss_setup_modal", "modal": rec_modal,
+                                        "capability": {"kind": modal_cap}}
             planned_modal_tap: dict[str, Any] = {
                 "label": tap_label,
                 "point": list(confirm_btn.centre),
@@ -13998,6 +14021,7 @@ def scout_scene(
                 ]
                 result["recommendation"] = {
                     "action": "dismiss_setup_modal",
+                    "capability": {"kind": modal_cap},
                     "modal": modal_title,
                     "fallback": "symmetric_right_button",
                 }
@@ -14883,6 +14907,8 @@ async def guarded_tap(
     card_reroll: bool = False,
     prior_count: int | None = None,
     verified_retry: bool = False,
+    capability: dict | None = None,
+    lease: str = "none",
 ) -> dict[str, Any]:
     """Run `ProduceGuard.check_tap` before any tap or drag; abort with error step on `GuardBlocked`.
 
@@ -14890,6 +14916,8 @@ async def guarded_tap(
     """
     from gk.agent import training_debit
 
+    pt = point or el.centre
+    guard_view = slot20.sanitize_challenge_badge_view(view)
     try:
         if (reason.startswith("confirm verified training at ")
                 or _clean(el.text) == "実行する" and training_debit.present(view)):
@@ -14906,14 +14934,14 @@ async def guarded_tap(
         elif card_reroll:
             audit = guard.check_card_reroll(view, reason, prior_count=prior_count)
         else:
-            from gk.agent import slot20
             audit = guard.check_tap(
-                slot20.sanitize_challenge_badge_view(view),
+                guard_view,
                 el.text,
                 reason,
                 allow_cancel=allow_cancel,
                 allow_unknown_dialog=allow_unknown_dialog,
             )
+        audit = account_guard.check(guard_view, el, pt, drag_to, capability, lease, guard.audit_log, audit)
     except GuardBlocked as err:
         await r.step(
             f"GUARD BLOCKED [{err.category}]: {err.reason} (matched={err.matched_text!r})",
@@ -14933,7 +14961,6 @@ async def guarded_tap(
                 save_run(data_dir, state, {"ts": time.time(), "event": "guard_blocked", **state.guard_block})
         raise
 
-    pt = point or el.centre
     if dry_run:
         if drag_to is not None:
             await r.step(
@@ -15146,17 +15173,20 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
         end -= 1
     while end and _pre_lesson_transition(history[end - 1], state.week):
         end -= 1
+    # Persisted histories before Wave 75C omit the capability.
+    start_modal = {"action": "dismiss_setup_modal", "modal": "confirm_dialog"}
+    start_modals = (start_modal, {**start_modal, "capability": {"kind": "confirm_schedule"}})
     # Low stamina can insert a start confirmation after confirm_selected (with or without a fading repeat).
     if end >= 3 and history[end - 1].get("screen") == "setup_modal":
         modal = history[end - 1]
         if (modal.get("week") == state.week and not modal.get("dry_run")
-                and modal.get("recommendation") == {"action": "dismiss_setup_modal", "modal": "confirm_dialog"}
+                and modal.get("recommendation") in start_modals
                 and (modal.get("planned_tap") or {}).get("label") == "開始する"):
             end -= 1
     elif end >= 4 and history[end-2].get("screen") == "setup_modal":
         confirm, modal, repeat = history[end-3:end]
         if (modal.get("week") != state.week or modal.get("dry_run")
-                or modal.get("recommendation") != {"action": "dismiss_setup_modal", "modal": "confirm_dialog"}
+                or modal.get("recommendation") not in start_modals
                 or (modal.get("planned_tap") or {}).get("label") != "開始する"
                 or not confirm.get("ts", 0) < modal.get("ts", 0) < repeat.get("ts", 0)
                 or repeat.get("screen") != "week_schedule"):
@@ -16819,6 +16849,7 @@ async def _dismiss_entry_notices_overlay(
             v,
             close_btn,
             f"dismiss お知らせ overlay on fresh produce entry ({attempt + 1}/{max_attempts})",
+            capability={"kind": "recover_title"}, lease="none",
             dry_run=False,
             state=state,
             data_dir=data_dir,
@@ -18652,6 +18683,7 @@ async def _recover_post_produce_commu_to_home(
                 v,
                 ctrl,
                 f"skip post-produce commu ({v.name})",
+                capability={"kind": "advance_dialogue"}, lease="post_produce",
                 state=state,
                 data_dir=data_dir,
             )
@@ -18763,6 +18795,7 @@ async def _recover_reroll_confirm(
         second,
         cancel_btn,
         "cancel interrupted reroll confirmation",
+        capability={"kind": "cancel"}, lease="in_produce",
         dry_run=dry_run,
         allow_cancel=True,
         state=state,
@@ -19696,6 +19729,7 @@ async def produce_play(r: Run) -> str:
             if not close or later.ts <= first_view.ts:
                 return "stopped safely: inventory changed"
             await guarded_tap(r, guard, later, close, "close verified interrupted lesson inventory",
+                              capability={"kind": "cancel"}, lease="in_produce",
                               dry_run=dry_run, state=state, data_dir=data_dir)
             if dry_run:
                 return "dry_run: verified open lesson inventory"
@@ -19728,6 +19762,7 @@ async def produce_play(r: Run) -> str:
                 await guarded_tap(
                     r, guard, verified_view, close_btn,
                     "cancel interrupted lesson P-drink modal",
+                    capability={"kind": "cancel"}, lease="in_produce",
                     dry_run=True, state=state, data_dir=data_dir, allow_cancel=True,
                 )
                 return "dry_run: verified open lesson P-drink modal"
@@ -20094,6 +20129,7 @@ async def produce_play(r: Run) -> str:
                                 later,
                                 later_btn,
                                 "retry transient network error on campaign resume",
+                                capability={"kind": "retry_network"}, lease="none",
                                 state=state,
                                 data_dir=data_dir,
                             )
@@ -20510,6 +20546,7 @@ async def produce_play(r: Run) -> str:
                     v,
                     mv_el,
                     mv_reason,
+                    capability={"kind": "advance_dialogue"}, lease="post_produce",
                     allow_unknown_dialog=mv_allow_unknown_dlg,
                     state=state,
                     data_dir=data_dir,
@@ -20572,6 +20609,7 @@ async def produce_play(r: Run) -> str:
                     v,
                     mv_start_el,
                     mv_start_reason,
+                    capability={"kind": "advance_dialogue"}, lease="post_produce",
                     state=state,
                     data_dir=data_dir,
                 )
@@ -20834,6 +20872,7 @@ async def produce_play(r: Run) -> str:
                         v,
                         retry_btn,
                         "retry transient network error",
+                        capability={"kind": "retry_network"}, lease="none",
                         state=state,
                         data_dir=data_dir,
                     )
@@ -21005,6 +21044,7 @@ async def produce_play(r: Run) -> str:
                         v,
                         reveal_el,
                         reveal_reason,
+                        capability={"kind": "advance_dialogue"}, lease="post_produce",
                         point=reveal_el.centre,
                         state=state,
                         data_dir=data_dir,
@@ -21043,6 +21083,7 @@ async def produce_play(r: Run) -> str:
                     skip = _animation_control(v, danger=danger, post_produce=state.post_produce)
                     if skip is not None:
                         await guarded_tap(r, guard, v, skip, "skip via detected animation control",
+                                          capability={"kind": "advance_dialogue"}, lease=account_guard.lease_for(state, screen),
                                           state=state, data_dir=data_dir)
                         animation_skip_streak += 1
                         if _is_skip_control_text(skip.text):
@@ -21397,6 +21438,7 @@ async def produce_play(r: Run) -> str:
                         v,
                         el,
                         str(planned.get("reason") or "finish produce result"),
+                        capability=account_guard.capability_for(report, state), lease=account_guard.lease_for(state, screen),
                         dry_run=dry_run,
                         point=tap_point,
                         hold=float(tap_hold) if tap_hold is not None else None,
@@ -21582,6 +21624,7 @@ async def produce_play(r: Run) -> str:
                     v,
                     el,
                     str(planned.get("reason") or f"handle {screen}"),
+                    capability=account_guard.capability_for(report, state), lease=account_guard.lease_for(state, screen),
                     dry_run=dry_run,
                     point=tuple(planned["point"]),
                     drag_to=drag_to,

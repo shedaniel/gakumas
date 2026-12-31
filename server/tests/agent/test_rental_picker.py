@@ -2245,7 +2245,7 @@ def test_wave71i_sort_filter_modal_cancels_and_fresh_entry_recovers(tmp_path: Pa
     # 1. `scout_scene()` plans `キャンセル` (NOT `決定`) with `allow_cancel=True`, passing guard.
     rep = produce.scout_scene(v_sort, state=st, guard=guard)
     assert rep["screen"] == "setup_modal"
-    assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "ソート・フィルタ"}
+    assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "ソート・フィルタ", "capability": {"kind": "cancel"}}
     planned = rep["planned_tap"]
     assert planned is not None
     assert "キャンセル" in planned["label"]
@@ -2347,6 +2347,7 @@ def test_wave71i_sort_filter_modal_cancels_and_fresh_entry_recovers(tmp_path: Pa
     assert saved["history"][0]["recommendation"] == {
         "action": "dismiss_setup_modal",
         "modal": "ソート・フィルタ",
+        "capability": {"kind": "cancel"},
     }
     assert saved["history"][1]["screen"] == "setup_wizard"
     assert saved["history"][1]["recommendation"]["step"] == "rental_picker"

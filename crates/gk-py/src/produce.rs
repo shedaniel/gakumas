@@ -1609,6 +1609,18 @@ fn guard_audit_to_py<'py>(py: Python<'py>, entry: &GuardAuditEntry) -> PyResult<
 }
 
 #[pyfunction]
+pub fn guard_authorize_tap(
+    py: Python<'_>,
+    items: Vec<PySceneItem>,
+    request_json: &str,
+) -> PyResult<Py<PyAny>> {
+    let request = serde_json::from_str(request_json)
+        .map_err(|e| PyValueError::new_err(format!("invalid tap request: {e}")))?;
+    let decision = gk_produce_ui::account_guard::authorize(&py_items_to_scene(items), &request);
+    to_py_json(py, &decision)
+}
+
+#[pyfunction]
 pub fn guard_classify_danger<'py>(
     py: Python<'py>,
     items: Vec<PySceneItem>,

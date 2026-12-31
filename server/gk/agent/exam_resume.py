@@ -312,6 +312,7 @@ async def cancel_interrupted_drink(
             return second, close
         await p.guarded_tap(
             r, guard, second, close, "cancel interrupted P-drink review",
+            capability={"kind": "cancel"}, lease="in_produce",
             state=state, data_dir=data_dir, allow_cancel=True,
         )
         if not road._drink_button(second, "決定"):
@@ -405,6 +406,7 @@ async def verify(r, data_dir, state, guard, source, *, initial: View | None = No
         if state.dry_run:
             return None
         await p.guarded_tap(r, guard, second, close, "close verified interrupted exam inventory",
+                            capability={"kind": "cancel"}, lease="in_produce",
                             dry_run=False, state=state, data_dir=data_dir)
     elif battle_targets.is_battle_pile_picker(first):
         from gk.agent.actions import Failed
@@ -441,6 +443,7 @@ async def verify(r, data_dir, state, guard, source, *, initial: View | None = No
         if state.dry_run:
             return None
         await p.guarded_tap(r, guard, second, close, "close verified interrupted exam status",
+                            capability={"kind": "cancel"}, lease="in_produce",
                             dry_run=False, state=state, data_dir=data_dir)
     elif first.dialog or guard.classify(first).dangerous or not p.parse_battle_hud(first).get("is_exam_cue"):
         raise ValueError("not an exam or its inventory")

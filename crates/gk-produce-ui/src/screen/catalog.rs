@@ -955,7 +955,7 @@ pub(super) fn is_dialogue_prose_text(e: &SceneItem, ct: &str) -> bool {
     PROSE_MARKERS.iter().any(|&m| ct.contains(m))
 }
 
-pub(super) fn is_week_action_item(e: &SceneItem, min_y: f64) -> bool {
+pub(crate) fn is_week_action_item(e: &SceneItem, min_y: f64) -> bool {
     let ct = clean_text(&e.text);
     e.centre()[1] >= min_y
         && !is_dialogue_prose_text(e, &ct)

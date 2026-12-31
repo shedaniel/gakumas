@@ -1,0 +1,151 @@
+"""Translate structured Produce recommendations into Rust account guard requests."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from collections.abc import Mapping
+from itertools import chain
+from typing import TYPE_CHECKING
+
+from gk.agent.produce_guard import GuardBlocked, _guard_items
+from gk.agent.scene import El, View
+from gk.exam import _rust
+
+if TYPE_CHECKING:
+    from gk.agent.produce import ProduceState
+
+log = logging.getLogger(__name__)
+
+_SETUP = {"setup_wizard", "scenario_select"}
+_PICKERS = {"change_pick", "delete_pick", "upgrade_pick"}
+_IN_PRODUCE = _PICKERS | {"week_schedule", "consult", "lesson_or_exam", "card_pick", "drink_pick",
+                          "event_choice", "popup_reward"}
+_NAVIGATION = {
+    "setup_step", "setup_next", "switch_scenario", "toggle_legend_mode", "next_idol", "prev_idol",
+    "next_setup_preset", "prev_setup_preset", "cancel_setup_picker", "dismiss_another_ver_modal",
+    "open_rental_picker", "scroll_rental_picker", "refresh_rental_picker", "filter_rental_plan",
+    "select_rental_card", "confirm_rental", "scroll_support_picker", "scroll_memory_picker",
+}
+_RECOVERY = {
+    "enter_produce": "enter_produce", "recover_title_interruption": "recover_title",
+    "return_to_title": "recover_title", "dismiss_login_bonus": "recover_title",
+    "retry_comm_error": "retry_network", "reveal_landscape_mv_skip": "advance_dialogue",
+}
+_ACTIONS = {
+    "card_pick": {
+        "select_card": "select_offer", "pick": "select_offer", "confirm_card": "confirm_offer",
+        "confirm_reroll": "confirm_free_reroll", "cancel_reroll": "cancel", "skip_card": "skip_offer",
+    },
+    "drink_pick": {
+        "select_drink": "select_offer", "select_overflow_drink": "select_offer",
+        "select_pitem_slot": "select_offer", "open_drink_banner": "select_offer", "pick": "select_offer",
+        "confirm_drink": "confirm_offer", "confirm_overflow": "confirm_offer", "confirm_pitem": "confirm_offer",
+        "skip_drink": "skip_offer", "confirm_skip_drink": "skip_offer",
+    },
+    "consult": {
+        "delete": "select_offer", "upgrade": "select_offer", "tap_customize": "select_offer",
+        "tap_exchange": "select_offer", "confirm_exchange": "spend_p_points",
+        "tap_customize_confirm": "spend_p_points", "confirm_customize": "spend_p_points",
+        "ack_custom_receipt": "advance_reward", "exit": "exit_visit", "confirm_exit": "exit_visit",
+    },
+    "event_choice": {
+        "preview_choice": "select_offer", "confirm_choice": "confirm_offer", "skip": "advance_dialogue",
+        "fast_forward": "advance_dialogue", "advance": "advance_dialogue",
+    },
+    "week_schedule": {
+        "confirm_selected": "confirm_schedule",
+        **dict.fromkeys(("lesson", "class", "allowance", "consult", "special_guidance", "exam", "outing",
+                         "rest", "oikomi"), "select_schedule"),
+    },
+    "popup_reward": {"dismiss_popup": "advance_reward", "start_victory_live": "advance_dialogue"},
+    "exam_ranking": {"advance_exam_ranking": "advance_ranking", "keep_final": "advance_ranking",
+                     "retry_final": "free_retry"},
+    "result": {"advance_result": "advance_result", "finish": "advance_result", "generate_memory": "finish_memory"},
+    "setup_modal": {"receive_legend": "advance_reward", "confirm_delete_payment": "spend_p_points",
+                    "confirm_final_ticket": "free_retry", "retry_final": "free_retry"},
+    "lobby": _RECOVERY,
+    "unknown": _RECOVERY,
+}
+
+
+def capability_for(report: Mapping, state: ProduceState) -> dict | None:
+    """Translate controller output only. A wait, unknown action or untagged modal has no authority."""
+    screen = report.get("screen")
+    rec = report.get("recommendation")
+    if not isinstance(rec, Mapping):
+        return None
+    if screen == "week_schedule":
+        action = rec.get("kind", rec.get("action"))
+    elif screen == "consult":
+        action = (rec.get("best") or {}).get("kind", rec.get("action", rec.get("kind")))
+    else:
+        action = rec.get("action", "pick" if rec.get("pick") else "")
+    if not isinstance(action, str):
+        return None
+    if screen == "setup_modal" and action == "dismiss_setup_modal":
+        return rec.get("capability")
+    if screen == "card_pick" and action == "reroll_offer":
+        count = (report.get("parsed") or {}).get("rerolls_left", rec.get("prior_count"))
+        return {"kind": "free_reroll", "prior_count": count}
+    if screen in _PICKERS:
+        if not action and rec.get(screen.removesuffix("_pick")):
+            return {"kind": "select_offer"}
+        if action.startswith("select_") or action == "upgrade" or (screen == "change_pick" and not action):
+            return {"kind": "select_offer"}
+        if action.startswith("confirm_") or action == "preview_upgrade":
+            return {"kind": "confirm_offer"}
+        if action == "pay_upgrade":
+            return {"kind": "spend_p_points"}
+    if screen == "consult" and action.startswith(("buy_", "select_custom_")):
+        return {"kind": "select_offer"}
+    if (screen in _PICKERS or screen == "consult") and action.startswith("cancel_"):
+        return {"kind": "cancel"}
+    if screen in _SETUP:
+        if action in _NAVIGATION:
+            return {"kind": "navigate_setup"}
+        kind = {"write_slot20": "edit_preset20", "start_produce": "start_produce"}.get(action)
+    else:
+        kind = _ACTIONS.get(screen, {}).get(action)
+    return {"kind": kind} if kind else None
+
+
+def lease_for(state: ProduceState | None, screen: str) -> str:
+    """Transient screens inherit the most recent substantive scene across campaign segments."""
+    if screen in ("unknown", "setup_modal") and state is not None:
+        screen = next((s for row in chain(reversed(state.history), reversed(state.prior_history))
+                       if (s := row.get("screen")) and s not in ("unknown", "setup_modal")), "")
+    if screen == "lobby":
+        return "none"
+    if screen in _SETUP:
+        return "setup"
+    if screen in ("exam_ranking", "result") or (state is not None and state.post_produce):
+        return "post_produce"
+    return "in_produce" if screen in _IN_PRODUCE else "none"
+
+
+def authorize(view: View, el: El, point, drag_to, capability, lease) -> dict:
+    """Both gates receive the same Challenge-sanitized view and standard OCR sanitizers."""
+    gate = getattr(_rust.load(), "guard_authorize_tap", None)
+    if gate is None:
+        log.warning("AccountGuard unavailable in loaded gk-py")
+        return {"allowed": False, "deny": "unavailable", "reason": "missing guard_authorize_tap"}
+    request = {"capability": capability, "lease": lease,
+               "target": {"label": el.text, "point": point, "drag_to": drag_to}}
+    return gate(_guard_items(view), json.dumps(request, ensure_ascii=False, allow_nan=False))
+
+
+def check(view: View, el: El, point, drag_to, capability, lease, audit_log: list, audit: dict) -> dict:
+    """Attach the decision to a copy. Retry reservations rely on the original immutable receipt."""
+    mode = os.getenv("GK_ACCOUNT_GUARD", "shadow")
+    decision = authorize(view, el, point, drag_to, capability, lease)
+    entry = dict(audit, account_guard=dict(decision, mode=mode, capability=capability, lease=lease))
+    if audit_log and audit_log[-1] is audit:
+        audit_log[-1] = entry
+    else:
+        audit_log.append(entry)
+    if not decision["allowed"] and (mode != "shadow" or decision["deny"] == "account_danger"):
+        category = decision["deny"]
+        entry.update(decision="block", category=category, block_reason=decision["reason"])
+        raise GuardBlocked(decision["reason"], category=category, label=el.text, audit=entry)
+    return entry

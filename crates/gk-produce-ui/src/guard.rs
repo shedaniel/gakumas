@@ -1148,7 +1148,7 @@ fn matches_picker_cost_token(joined: &str) -> bool {
 
 /// Returns true if `s` contains any Hiragana/Katakana/Kanji character or at least 2 ASCII letters.
 /// Used to distinguish real dialog titles from stray OCR icon/glyph noise (`""`, `"+"`, `"😎"`, `"?"`, `"-"`, `"•"`, `"1"`).
-fn has_japanese_or_alpha_word(s: &str) -> bool {
+pub(crate) fn has_japanese_or_alpha_word(s: &str) -> bool {
     let mut ascii_letters = 0usize;
     for c in s.chars() {
         if ('\u{3040}'..='\u{30FF}').contains(&c) || ('\u{4E00}'..='\u{9FFF}').contains(&c) {
@@ -1165,7 +1165,7 @@ fn has_japanese_or_alpha_word(s: &str) -> bool {
 }
 
 /// Resolve the real header `button`/`text` element inside or aligned with a noisy `dialog`'s top bar.
-fn resolve_dialog_header<'a>(
+pub(crate) fn resolve_dialog_header<'a>(
     dlg_idx: usize,
     items: &'a [NormItem<'a>],
 ) -> Option<&'a NormItem<'a>> {
@@ -1211,15 +1211,15 @@ fn resolve_dialog_header<'a>(
 
 // ───────────────────────────── internal normalized view ─────────────────────────────
 
-struct NormItem<'a> {
+pub(crate) struct NormItem<'a> {
     raw: &'a str,
-    norm_text: String,
+    pub(crate) norm_text: String,
     kind: &'a str,
     state: &'a str,
     box_xywh: Option<[f32; 4]>,
 }
 
-fn prepare_items(items: &[SceneItem]) -> (Vec<NormItem<'_>>, Vec<usize>) {
+pub(crate) fn prepare_items(items: &[SceneItem]) -> (Vec<NormItem<'_>>, Vec<usize>) {
     let mut norm_items = Vec::with_capacity(items.len());
     let mut dialog_indices = Vec::new();
     for item in items {
@@ -1292,7 +1292,7 @@ fn is_bottom_right_upgrade_confirm(it: &NormItem<'_>) -> bool {
     is_bottom_right_picker_confirm(it, &["強化", "強化する"])
 }
 
-const CHANGE_CONFIRM_LABELS: &[&str] = &[
+pub(crate) const CHANGE_CONFIRM_LABELS: &[&str] = &[
     "チェンジ",
     "チェンジする",
     "チエンジ",
@@ -1570,7 +1570,7 @@ fn canonical_home_widget(nt: &str) -> Option<&'static str> {
     }
 }
 
-fn detect_home_screen(items: &[NormItem<'_>], dialog_indices: &[usize]) -> bool {
+pub(crate) fn detect_home_screen(items: &[NormItem<'_>], dialog_indices: &[usize]) -> bool {
     if !dialog_indices.is_empty() {
         return false;
     }
@@ -2564,18 +2564,18 @@ pub fn classify_danger(items: &[SceneItem]) -> DangerReport {
 
 // ───────────────────────────── tap veto & guard ─────────────────────────────
 
-fn is_confirm_label(label_norm: &str) -> bool {
+pub(crate) fn is_confirm_label(label_norm: &str) -> bool {
     !label_norm.is_empty()
         && CONFIRM_LABELS
             .iter()
             .any(|c| label_norm == *c || label_norm.contains(*c))
 }
 
-fn is_escape_label(label_norm: &str) -> bool {
+pub(crate) fn is_escape_label(label_norm: &str) -> bool {
     !label_norm.is_empty() && ESCAPE_LABELS.contains(&label_norm)
 }
 
-fn is_training_cancel_button(items: &[SceneItem], label_norm: &str) -> bool {
+pub(crate) fn is_training_cancel_button(items: &[SceneItem], label_norm: &str) -> bool {
     matches!(
         label_norm,
         "キャンセル" | "Xキャンセル" | "×キャンセル" | "メキャンセル"
@@ -2584,7 +2584,7 @@ fn is_training_cancel_button(items: &[SceneItem], label_norm: &str) -> bool {
     })
 }
 
-fn match_forbidden_label(label_norm: &str, in_consult_shop: bool) -> Option<(&'static str, &'static str)> {
+pub(crate) fn match_forbidden_label(label_norm: &str, in_consult_shop: bool) -> Option<(&'static str, &'static str)> {
     for &pat in ALWAYS_FORBIDDEN_LABELS {
         if label_norm.contains(pat) {
             let cat = if pat.contains("ジュエル") || pat == "短縮" {
@@ -2634,7 +2634,7 @@ fn match_home_forbidden_tap(
     None
 }
 
-fn is_setup_preset_screen(items: &[NormItem<'_>]) -> bool {
+pub(crate) fn is_setup_preset_screen(items: &[NormItem<'_>]) -> bool {
     items.iter().any(|it| {
         SETUP_PRESET_SCREEN_CUES
             .iter()
@@ -2683,7 +2683,7 @@ fn is_left_middle_preset_band(box_xywh: Option<[f32; 4]>) -> Option<bool> {
     Some(cx <= 0.45 && (0.40..=0.72).contains(&cy))
 }
 
-fn detect_setup_preset_counter<'a>(items: &[NormItem<'a>]) -> Option<(u32, u32, &'a str)> {
+pub(crate) fn detect_setup_preset_counter<'a>(items: &[NormItem<'a>]) -> Option<(u32, u32, &'a str)> {
     for it in items {
         if it.norm_text.contains("親愛度") {
             continue;
@@ -2710,7 +2710,7 @@ fn detect_setup_preset_counter<'a>(items: &[NormItem<'a>]) -> Option<(u32, u32, 
     None
 }
 
-fn is_setup_allowed_nav_label(label_norm: &str) -> bool {
+pub(crate) fn is_setup_allowed_nav_label(label_norm: &str) -> bool {
     if label_norm.is_empty() {
         return false;
     }
@@ -2728,7 +2728,7 @@ fn has_prefix_plus_digit(s: &str, prefix: &str) -> bool {
         .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_digit()))
 }
 
-fn is_setup_modification_tap(label_norm: &str, reason_norm: &str) -> bool {
+pub(crate) fn is_setup_modification_tap(label_norm: &str, reason_norm: &str) -> bool {
     if is_setup_allowed_nav_label(label_norm) {
         return false;
     }
@@ -2754,7 +2754,7 @@ fn is_setup_modification_tap(label_norm: &str, reason_norm: &str) -> bool {
         || reason_norm.contains("編成変更")
 }
 
-fn is_safe_dialog_title(title_norm: &str, in_consult_shop: bool) -> bool {
+pub(crate) fn is_safe_dialog_title(title_norm: &str, in_consult_shop: bool) -> bool {
     if title_norm.is_empty() {
         return false;
     }
@@ -3492,7 +3492,7 @@ struct RerollModalBounds {
     buttons_aligned: bool,
 }
 
-fn valid_box_xywh(b: [f32; 4]) -> bool {
+pub(crate) fn valid_box_xywh(b: [f32; 4]) -> bool {
     b.iter().all(|v| v.is_finite()) && b[2] > 0.0 && b[3] > 0.0
 }
 

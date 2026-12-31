@@ -1761,7 +1761,7 @@ def test_wave72r_failed_exit_modal_button_and_resume(tmp_path):
     st.final_retries_used = 1
     rep = asyncio.run(produce._scout_live_scene(DummyRun(), v1, st, 8, guard))
     assert rep["screen"] == "setup_modal"
-    assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}
+    assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認", "capability": {"kind": "advance_result"}}
     tap = rep["planned_tap"]
     assert tap is not None
     assert tap["label"] == "プロデュース"
@@ -1887,7 +1887,7 @@ def test_wave72r_failed_exit_modal_button_and_resume(tmp_path):
             )
             rep_live = asyncio.run(produce._scout_live_scene(DummyRun(), later_live, st_live, 8, guard))
             assert rep_live["screen"] == "setup_modal"
-            assert rep_live["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}
+            assert rep_live["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認", "capability": {"kind": "advance_result"}}
             assert rep_live["planned_tap"]["label"] == "プロデュース"
             assert rep_live["planned_tap"]["point"][0] == pytest.approx(0.3037, abs=0.002)
             assert rep_live["planned_tap"]["point"][1] == pytest.approx(0.90625, abs=0.002)
@@ -1949,7 +1949,7 @@ def test_wave73c_failed_exit_x_button_and_transition_resume(tmp_path):
         assert retry.failed_exit_free_modal(v) is None
         rep = asyncio.run(produce._scout_live_scene(DummyRun(), v, st, 8, guard))
         assert rep["screen"] == "setup_modal"
-        assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}
+        assert rep["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認", "capability": {"kind": "advance_result"}}
         tap = rep["planned_tap"]
         assert tap is not None
         assert tap["label"] == left_label
@@ -2068,7 +2068,7 @@ def test_wave73c_failed_exit_x_button_and_transition_resume(tmp_path):
             )
             rep_live = asyncio.run(produce._scout_live_scene(DummyRun(), later_live, st_live, 8, guard))
             assert rep_live["screen"] == "setup_modal"
-            assert rep_live["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認"}
+            assert rep_live["recommendation"] == {"action": "dismiss_setup_modal", "modal": "再挑戦確認", "capability": {"kind": "advance_result"}}
             tap_live = rep_live["planned_tap"]
             assert tap_live is not None
             assert tap_live["label"] == "X プロデュース 終了"

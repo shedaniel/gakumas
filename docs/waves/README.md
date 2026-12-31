@@ -17,6 +17,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 
 | Wave | Date | Title | Status | Commit | Summary / CRN | Report |
 |---|---|---|---|---|---|---|
+| 75C | 2026-12-31 | Capability-based AccountGuard | Implemented offline | See report | Rust authorization and Python action mapping behind the mandatory legacy guard. Shadow rollout logs mismatches and blocks account danger. | [wave-75c.md](wave-75c.md) |
 | 75E | 2026-12-31 | Extract three Produce screen planners | Local | `05aaccb1`, `73916f84`, report commit | Event choices, weekly schedules and reward popups use a shared planner contract. Seven handler tests passed. All 19 broader failures reproduced on the baseline. | [75E](wave-75e.md) |
 | 75B | 2026-12-31 | Fix double deck scans and expose wait times | Implemented | `git log -1 -- docs/waves/wave-75b.md` | Start with the six-notch desktop scan that recovered 59 of 60 saved retries. Split Wait and Scene across eight campaigns. Dialogue wait p90 was 11.51 s. | [wave-75b.md](wave-75b.md) |
 | 75A | 2026-12-31 | Saved-pause replay and OCR noise | Verified offline | See report | 22 saved scenes, 64 deterministic seeds, 20 safe and 9 blocked cases. Added a Produce veto for the actual rental-follow button. | [wave-75a.md](wave-75a.md) |

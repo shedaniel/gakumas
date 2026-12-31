@@ -817,6 +817,7 @@ async def recover(r,root,st,guard,source,view):
                 fresh,
                 again[1],
                 tap_reason,
+                capability=None if label == "data_download" else {"kind": "recover_title"},
                 allow_unknown_dialog=(label=="data_download"),
                 state=st,
                 data_dir=root,

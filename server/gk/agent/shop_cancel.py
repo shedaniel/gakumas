@@ -54,13 +54,15 @@ async def recover(r, guard, first, state):
         raise ValueError("shop payment changed")
     if state.dry_run:
         return first
-    await p.guarded_tap(r, guard, second, cancel, "cancel unverified P-point removal", allow_cancel=True)
+    await p.guarded_tap(r, guard, second, cancel, "cancel unverified P-point removal", allow_cancel=True,
+                        capability={"kind": "cancel"}, lease="in_produce")
     picker = await r.scene(lambda v: v.ts > second.ts and p.inspect_produce_screen(v).kind == "delete_pick"
         and not any("スキルカードを削除しますか" in norm(e.text) for e in v.elements)
         and cancel_button(v) and v.all("tile"), "returned deletion picker")
     if picker.dialog or guard.classify(picker).dangerous:
         raise ValueError("unexpected screen after cancellation")
-    await p.guarded_tap(r, guard, picker, cancel_button(picker), "cancel unverified picker", allow_cancel=True)
+    await p.guarded_tap(r, guard, picker, cancel_button(picker), "cancel unverified picker", allow_cancel=True,
+                        capability={"kind": "cancel"}, lease="in_produce")
     shop = await r.scene(lambda v: v.ts > picker.ts and p.inspect_produce_screen(v).kind == "consult"
         and not v.dialog and p.parse_consult_screen(v).p_points == state.p_points, "unchanged shop balance")
     state.consult_skip_actions.add("delete")

@@ -39,7 +39,7 @@ use ocr_norm::{
 
 use produce::{
     PyMasterResolver, PyProduceGuard, PyProduceMaster, extract_bottom_bar_drinks, find_consult_exit,
-    find_supply_gift_target, guard_check_card_reroll, guard_check_tap, guard_check_training, guard_classify_danger, produce_decide_offer_reroll, inspect_produce_screen,
+    find_supply_gift_target, guard_authorize_tap, guard_check_card_reroll, guard_check_tap, guard_check_training, guard_classify_danger, produce_decide_offer_reroll, inspect_produce_screen,
     parse_battle_hud, parse_card_offers, parse_consult_shop, parse_deck_picker, parse_drink_offers,
     parse_event_choices, parse_result_screen, parse_week_status, produce_add_card_to_deck,
     produce_battle_utility_for_week, produce_challenge_triggers, produce_default_turns, produce_eval_deck, produce_final_retry, produce_final_visit,
@@ -4038,6 +4038,7 @@ fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(produce::produce_event_decision, m)?)?;
     m.add_function(wrap_pyfunction!(produce_score_event_choice, m)?)?;
     m.add_function(wrap_pyfunction!(produce_rank_event_choices, m)?)?;
+    m.add_function(wrap_pyfunction!(guard_authorize_tap, m)?)?;
     m.add_function(wrap_pyfunction!(guard_classify_danger, m)?)?;
     m.add_function(wrap_pyfunction!(guard_check_tap, m)?)?;
     m.add_function(wrap_pyfunction!(guard_check_training, m)?)?;

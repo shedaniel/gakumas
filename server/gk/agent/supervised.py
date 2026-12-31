@@ -140,7 +140,7 @@ async def from_title(run, first, state, guard):
             other = day_reset.step(fresh)
             if other and other[0] == kind and not guard.classify(fresh).dangerous:
                 await produce.guarded_tap(run, guard, fresh, other[1], f"verified {kind} transition",
-                                          state=state)
+                                          capability={"kind": "recover_title"}, state=state)
                 sent.add(kind)
             current = fresh
             continue
@@ -201,7 +201,8 @@ async def leave_explanation(run, first, state, guard):
     button=challenge_explanation(fresh)
     if button is None or guard.classify(fresh).dangerous:
         raise ValueError("changed Challenge explanation")
-    await produce.guarded_tap(run,guard,fresh,button,"close verified read-only Challenge explanation",state=state)
+    await produce.guarded_tap(run, guard, fresh, button, "close verified read-only Challenge explanation",
+                              capability={"kind": "cancel"}, lease="setup", state=state)
     return await run.scene(lambda v:v.ts>fresh.ts and not v.dialog and not challenge_explanation(v)
                           and any("選択" in e.text or "編成" in e.text for e in v.elements),
                           "return to the existing setup",timeout=20)
