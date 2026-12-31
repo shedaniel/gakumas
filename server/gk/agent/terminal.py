@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 
-from gk.agent import farm, ocr_norm
+from gk.agent import farm, ocr_norm, slot20
 from gk.agent.actions import Failed
 from gk.config import runs_dir
 from gk.exam import _rust, instances, master, produce_master, produce_pick, resolve, rulelang
@@ -223,8 +223,6 @@ def setup_for(state):
         setup = json.loads((root / archive[origin]).read_text())
     expected_challenge = set(setup.get("challenge") or ())
     if expected_challenge:
-        from gk.agent import slot20
-
         items_challenge = {n for n in state.items if n in slot20.CHALLENGE_ITEMS}
         equipped_challenge = {n for n in state.setup_challenge_equipped if n in slot20.CHALLENGE_ITEMS}
         if not items_challenge.issubset(expected_challenge):
@@ -241,7 +239,16 @@ def setup_for(state):
             for h in start["history"]
         ):
             raise ValueError("campaign challenge items disagree")
-    return _normalize_setup(setup)
+    setup = _normalize_setup(setup)
+    if setup.get("memories"):
+        # Rust restore_setup reads inventory beside master, even when the run log is elsewhere.
+        mdir = master.master_dir()
+        winner = slot20.memory_winner(setup, mdir.parent / "inventory", master_dir=mdir)
+        problems = slot20.plan_problems(winner, state.plan, master_dir=mdir)
+        if problems:
+            raise ValueError("campaign memory mismatch: " + "; ".join(problems))
+        return winner.bound_setup()
+    return setup
 
 
 def custom_slots(state):

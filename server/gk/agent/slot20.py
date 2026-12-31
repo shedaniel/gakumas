@@ -67,6 +67,14 @@ class Winner:
     memories: list[dict]  # memories.json records (idx, plan, cards, abilities, …)
     source: str = ""
     notes: list[str] = field(default_factory=list)
+    inventory: list[dict] = field(default_factory=list, repr=False)
+    setup: dict = field(default_factory=dict, repr=False)
+
+    def bound_setup(self) -> dict:
+        """Record the actual selection, including identity for legacy index-only reports."""
+        entries = self.setup.get("memories") or []
+        return dict(self.setup, memories=[memory_snapshot(rec, entry)
+                                         for rec, entry in zip(self.memories, entries, strict=True)])
 
 
 def plan_allows(idol_plan: str, entry_plan: str | None) -> bool:
@@ -254,13 +262,109 @@ def memory_produce_card_plan(m: dict, *, master_dir: Path | None = None) -> str 
     return str(row.get("plan") or "").strip() or None
 
 
+def _card_key(card: dict) -> tuple[str, bool]:
+    name = norm(card.get("name"))
+    return name.rstrip("+"), card.get("upgraded", name.endswith("+"))
+
+
+def _ability_ids(entry: dict) -> list[str]:
+    return [a.get("id") if isinstance(a, dict) else a for a in entry.get("abilities", [])]
+
+
+def _matches_memory(entry: dict, rec: dict) -> bool:
+    """Compare SearchReport identity against an inferred inventory record. Never break ties by idx."""
+    card = entry.get("card", {})
+    actual = memory_card(rec)
+    if isinstance(card, str):
+        card = {"name": card}
+    if not isinstance(card, dict) or not actual.get("name"):
+        return False
+    if "card" in entry and not (card.get("id") or card.get("name")):
+        return False
+    if "id" in card and (not card["id"] or card["id"] != actual.get("id")):
+        return False
+    base, upgraded = _card_key(actual)
+    if "name" in card:
+        if not isinstance(card["name"], str) or _card_key(card)[0] != base:
+            return False
+        # A suffix always asserts an upgrade. An explicit flag may qualify an unsuffixed base name.
+        if norm(card["name"]).endswith("+") and not upgraded:
+            return False
+        if "upgraded" not in entry and "upgraded" not in card and _card_key(card)[1] is not upgraded:
+            return False
+    for source in (entry, card):
+        if "upgraded" in source and source["upgraded"] is not upgraded:
+            return False
+        if "phase" in source and (source["phase"] not in ("ProduceStart", "EndAuditionMid")
+                                  or source["phase"] != rec.get("phase")):
+            return False
+        if "after_midterm" in source:
+            if rec.get("phase") not in ("ProduceStart", "EndAuditionMid"):
+                return False
+            if source["after_midterm"] is not (rec["phase"] == "EndAuditionMid"):
+                return False
+    if "idol_card_id" in entry and (not entry["idol_card_id"] or entry["idol_card_id"] != rec.get("idol_card_id")):
+        return False
+    if "abilities" in entry:
+        if not isinstance(entry["abilities"], list):
+            return False
+        expected, owned = _ability_ids(entry), _ability_ids(rec)
+        if not all(isinstance(a, str) and a for a in expected + owned) or sorted(expected) != sorted(owned):
+            return False
+    return True
+
+
+def resolve_memories(entries: list, inventory: list[dict], *, master_dir: Path | None = None) -> list[dict]:
+    """Return current inventory rows in slot order. Call plan_problems before using the result."""
+    owned = {}
+    for row in inventory:
+        idx = row.get("idx")
+        if type(idx) is not int or idx < 0 or idx in owned:
+            raise ValueError(f"missing or duplicate inventory memory index {idx}")
+        iid, name, plan = infer_memory_idol_and_plan(row, master_dir=master_dir)
+        owned[idx] = dict(row, idol_card_id=iid, idol_name=name, plan=plan)
+    selected = []
+    for entry in entries:
+        if type(entry) is int:
+            entry = {"idx": entry}
+        if not isinstance(entry, dict):
+            raise ValueError("invalid loadout memory")
+        idx = entry.get("idx")
+        if entry.keys() <= {"idx", "plan"}:
+            matches = [owned[idx]] if type(idx) is int and idx in owned else []
+        else:
+            if not entry.keys() & {"card", "idol_card_id", "abilities", "phase", "after_midterm", "upgraded"}:
+                raise ValueError(f"unrecognized identity for memory #{idx}")
+            matches = [m for m in owned.values() if _matches_memory(entry, m)]
+        if len(matches) != 1:
+            raise ValueError(f"memory #{idx} has {len(matches)} matches in memories.json (expected exactly one)")
+        selected.append(matches[0])
+    return selected
+
+
+def memory_snapshot(rec: dict, entry: dict | int) -> dict:
+    """Freeze the selected identity in Rust's OwnedMemory shape, retaining custom picks."""
+    saved = entry if isinstance(entry, dict) else {}
+    card = memory_card(rec)
+    original = saved.get("card")
+    bound = dict(original) if isinstance(original, dict) else {}
+    bound["name"] = _base_card_name(card["name"]) + ("+" if _card_key(card)[1] else "")
+    if card.get("id"):
+        bound["id"] = card["id"]
+    if rec.get("phase"):
+        bound["after_midterm"] = rec["phase"] == "EndAuditionMid"
+    snapshot = dict(saved, idx=rec["idx"], card=bound, plan=rec["plan"], abilities=_ability_ids(rec))
+    for key in ("phase", "idol_card_id", "idol_name"):
+        if rec.get(key):
+            snapshot[key] = rec[key]
+    return snapshot
+
+
 def load_winner(path: Path, inventory_dir: Path, *, master_dir: Path | None = None) -> Winner:
     """The loadout search's report (`produce_sim --search-loadout --out`, `SearchReport`) joined with the scraped
-    inventory. Supports by `supports[].id` (a string list works too), memories by `memories[].idx` (or ints)."""
+    inventory. Supports by `supports[].id` (a string list works too), memories by unique identity."""
     rep = json.loads(Path(path).read_text())
     sup_inv = {s.get("id"): s for s in json.loads((inventory_dir / "supports.json").read_text())["supports"]}
-    mem_inv = {m.get("idx"): m for m in json.loads((inventory_dir / "memories.json").read_text())["memories"]}
-    mdir = master_dir if master_dir is not None else _default_master_dir(inventory_dir)
     notes: list[str] = []
     sups = []
     for s in rep.get("supports") or []:
@@ -271,35 +375,31 @@ def load_winner(path: Path, inventory_dir: Path, *, master_dir: Path | None = No
             rec = {"id": sid, "name": None if isinstance(s, str) else s.get("name"),
                    "plan": None if isinstance(s, str) else s.get("plan")}
         sups.append(rec)
-    mems = []
-    for m in rep.get("memories") or []:
-        idx = m if isinstance(m, int) else m.get("idx")
-        rep_plan = None if isinstance(m, int) else m.get("plan")
-        rec = mem_inv.get(idx)
-        if rec is None:
-            notes.append(f"memory #{idx} is not in memories.json")
-            rec = {"idx": idx, "plan": rep_plan, "cards": []}
-        else:
-            rec = dict(rec)
-            idol_id, idol_name, resolved_plan = infer_memory_idol_and_plan(
-                rec, master_dir=mdir, loadout_plan=rep_plan
-            )
-            if idol_id:
-                rec["idol_card_id"] = idol_id
-            if idol_name:
-                rec["idol_name"] = idol_name
-            if resolved_plan:
-                rec["plan"] = resolved_plan
-        mems.append(rec)
-    return Winner(idol=str(rep.get("idol") or ""), plan=str(rep.get("plan") or ""), supports=sups,
-                  memories=mems, source=str(path), notes=notes)
+    winner = memory_winner(rep, inventory_dir, master_dir=master_dir)
+    winner.source = str(path)
+    winner.supports = sups
+    winner.notes.extend(notes)
+    return winner
+
+
+def memory_winner(rep: dict, inventory_dir: Path, *, master_dir: Path | None = None) -> Winner:
+    """Bind only memories. Terminal replay must preserve the recorded support levels."""
+    inventory = json.loads((inventory_dir / "memories.json").read_text())["memories"]
+    mdir = master_dir if master_dir is not None else _default_master_dir(inventory_dir)
+    winner = Winner(str(rep.get("idol") or ""), str(rep.get("plan") or ""), [], [],
+                    inventory=inventory, setup=rep)
+    try:
+        winner.memories = resolve_memories(rep.get("memories") or [], inventory, master_dir=mdir)
+    except ValueError as exc:
+        winner.notes.append(str(exc))
+    return winner
 
 
 def plan_problems(w: Winner, idol_plan: str, *, master_dir: Path | None = None) -> list[str]:
     """Why this winner must not be written for an idol of `idol_plan` (empty: fine). The plan guard: every
     support, memory, and memory produce card must be the idol's plan or フリー."""
     out = list(w.notes)
-    if not idol_plan:
+    if idol_plan not in PLANS:
         out.append("the idol's plan is unknown")
     if w.plan and idol_plan and w.plan != idol_plan:
         out.append(f"the loadout was searched for {w.plan}, the idol is {idol_plan}")
@@ -313,13 +413,21 @@ def plan_problems(w: Winner, idol_plan: str, *, master_dir: Path | None = None) 
     for s in w.supports:
         if not plan_allows(idol_plan, s.get("plan")):
             out.append(f"support {s.get('name') or s.get('id')} is {s.get('plan') or 'of unknown plan'}")
-    for m in w.memories:
+    if len({m["idx"] for m in w.memories}) != len(w.memories):
+        out.append("a memory twice")
+    entries = w.setup.get("memories") or []
+    for i, m in enumerate(w.memories):
+        entry = entries[i] if entries else None
+        if isinstance(entry, dict) and entry.get("plan") and entry["plan"] != m.get("plan"):
+            out.append(f"memory #{m['idx']} is {m.get('plan')}, expected {entry['plan']}")
+        if not memory_card(m).get("name"):
+            out.append(f"memory #{m.get('idx')} has no produce card")
         m_plan = infer_memory_plan(m, master_dir=master_dir)
         if not plan_allows(idol_plan, m_plan):
             out.append(f"memory #{m.get('idx')} ({memory_card(m).get('name')}) is "
                        f"{m_plan or 'of unknown plan'}")
         pc_plan = memory_produce_card_plan(m, master_dir=master_dir)
-        if pc_plan and not plan_allows(idol_plan, pc_plan):
+        if not plan_allows(idol_plan, pc_plan):
             out.append(f"memory #{m.get('idx')} produce card {memory_card(m).get('name')} is {pc_plan}")
     return out
 
@@ -1826,8 +1934,7 @@ class Writer:
             c = memory_card(m)
             if not c.get("name"):
                 continue
-            up = bool(c.get("upgraded")) or str(c.get("name")).endswith("+")
-            if str(c["name"]).rstrip("+＋") == base and up == hdr["upgraded"]:
+            if _card_key(c) == (norm(base), hdr["upgraded"]):
                 if hdr.get("phase") and m.get("phase") and hdr["phase"] != m["phase"]:
                     continue
                 m_plan = infer_memory_plan(m, master_dir=self.master_dir)

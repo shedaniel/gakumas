@@ -23,6 +23,7 @@ def _stub_rust(**overrides):
 def _live_plan_memories(plan: str, count: int = 4) -> list[dict]:
     """Select `count` valid memories for `plan` from `$GK_DATA/inventory/memories.json`
     so live Rust `produce_terminal` tests stay immune to inventory index shifts."""
+    from gk.agent import slot20
     from gk.exam import master
 
     prefix = {"センス": "p_card-01-", "ロジック": "p_card-02-", "アノマリー": "p_card-03-"}[plan]
@@ -45,16 +46,11 @@ def _live_plan_memories(plan: str, count: int = 4) -> list[dict]:
         cname = prod.get("name") or ""
         if not cid.startswith(prefix) or not cname or prod.get("custom") is not None:
             continue
-        picked.append({
-            "idx": m.get("idx", i),
-            "plan": plan,
-            "idol_card_id": m.get("idol_card_id"),
-            "card": {
-                "id": cid,
-                "name": cname,
-                "after_midterm": m.get("phase") == "EndAuditionMid",
-            },
-        })
+        iid, name, inferred_plan = slot20.infer_memory_idol_and_plan(m, master_dir=master.master_dir())
+        if inferred_plan != plan:
+            continue
+        rec = dict(m, idx=m.get("idx", i), idol_card_id=iid, idol_name=name)
+        picked.append(slot20.memory_snapshot(rec, {}))
         if len(picked) == count:
             return picked
     raise AssertionError(f"need {count} {plan} memories in {inv_path}, found {len(picked)}")
@@ -1318,7 +1314,7 @@ def test_terminal_setup_null_rental_support_and_missing_optional_fields(tmp_path
     )
     st.run_data_dir = tmp_path
 
-    # `setup_for` normalizes the saved origin setup cleanly without touching masterdata.
+    # `setup_for` normalizes the saved origin and verifies its current memory identities.
     loaded_setup = terminal.setup_for(st)
     assert len(loaded_setup["supports"]) == 5
     assert "rental_support" not in loaded_setup
@@ -3954,6 +3950,8 @@ def test_wave69b_dedup_bit_exact_parity_with_rust_produce_terminal(monkeypatch):
         pytest.skip("saved Run #27 setup unavailable")
     run_data = json.loads(run_file.read_text())
     setup = terminal._normalize_setup(run_data["terminal_setup"])
+    # Both parity arms need the same valid inventory, independent of the archived scan.
+    setup["memories"] = _live_plan_memories(run_data["plan"])
 
     st = ProduceState(
         run_id="w69b-parity",

@@ -2229,3 +2229,12 @@ def test_wave74e_tmp_path_isolated_training_confirm_replay_and_fail_closed(tmp_p
     assert exc_info.value.category == "blind_confirm"
 
 
+
+
+@pytest.mark.parametrize("label", ["決定", "購入", "引く"])
+def test_gacha_news_does_not_exempt_produce_taps(label):
+    scene = _view(("dialog", "お知らせ"), ("text", "ことねガシャ開催！"),
+                  ("button", "× 閉じる"), ("button", label))
+    assert classify_danger(scene).dangerous
+    with pytest.raises(GuardBlocked):
+        ProduceGuard().check_tap(scene, label, "announcement banner")

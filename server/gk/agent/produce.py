@@ -17557,10 +17557,10 @@ async def _slot20_hook(
     await r.step(f"writing preset 20 {step} from {path.name}: {', '.join(names)}")
     w = slot20.Writer(r, guard, state.plan, log_step=say, master_dir=master_dir)
     if is_mem:
-        inv_mems = json.loads((data_dir / "inventory" / "memories.json").read_text())["memories"]
         await w.write_memories(
-            scene, targets, inv_mems, lambda t: resolve.resolve("card", t, plan=state.plan) if t else None
+            scene, targets, winner.inventory, lambda t: resolve.resolve("card", t, plan=state.plan) if t else None
         )
+        state.terminal_setup = winner.bound_setup()
     else:
         await w.write_supports(scene, targets, lambda t: resolve.resolve("support", t) if t else None)
     state.slot20_done[step] = True
@@ -21530,7 +21530,7 @@ async def produce_play(r: Run) -> str:
                         setup_file = _loadout_path(loadout_arg, data_dir, idol=state.idol)
                         if setup_file:
                             try:
-                                loaded_setup = json.loads(setup_file.read_text())
+                                loaded_setup = state.terminal_setup or json.loads(setup_file.read_text())
                                 if isinstance(loaded_setup, dict) and state.setup_rental_verified:
                                     loaded_setup["rental_support"] = (
                                         dict(state.setup_rental_actual)

@@ -131,6 +131,38 @@ def candidate():
                 challenge_unverified=d["challenge"])
 
 
+def check_loadout(path: Path, data: Path) -> dict:
+    """Offline formation smoke test with disposable campaign evidence and a real Rust rollout."""
+    from gk.agent import produce, slot20, terminal
+    from gk.config import runs_dir
+
+    winner = slot20.load_winner(path, data / "inventory", master_dir=data / "master")
+    info = produce.exact_idol(winner.idol)
+    require(info and info.id == winner.setup.get("idol_id", info.id), "unknown or mismatched idol")
+    problems = slot20.plan_problems(winner, info.plan, master_dir=data / "master")
+    require(not problems, "; ".join(problems))
+    require(winner.setup.get("preset_slot", 20) == slot20.TARGET_PRESET, "wrong preset")
+    with tempfile.TemporaryDirectory() as tmp:
+        origin = "offline-preflight"
+        state = produce.ProduceState(origin, idol=winner.idol, plan=info.plan, campaign_origin=origin,
+                                     week=1, stamina=45, max_stamina=45, p_points=80,
+                                     deck=produce._starter_deck_for(info.plan, "legend",
+                                                                    signature_card=info.signature_card_name,
+                                                                    family=info.family or info.specialty))
+        state.run_data_dir = Path(tmp)
+        start = dict(run_id=origin, idol=winner.idol, dry_run=False, terminal_setup=winner.setup,
+                     history=[dict(recommendation=dict(action="start_produce", challenge_empty_slots=0),
+                                   planned_tap=dict(label="プロデュース開始"))])
+        (runs_dir(tmp, mkdir=True) / f"{origin}.json").write_text(json.dumps(start))
+        setup = terminal.setup_for(state)
+        require(setup["memories"] == winner.bound_setup()["memories"], "terminal and picker disagree")
+        report = terminal.evaluate(state, [{"kind": "save"}], deals=1)
+        require(len(report["ranked"]) == 1 and report["best_index"] == 0, "missing Rust result")
+    return dict(idol=winner.idol, plan=info.plan, plan_problems=problems,
+                memories=[(m["idx"], m["card"]["name"]) for m in setup["memories"]],
+                produce_terminal=report["policy"])
+
+
 def storage(data):
     for name in ("produce","produce/retries","produce/runs","road/traces"):
         path=data/name
@@ -216,6 +248,7 @@ def main():
     group=parser.add_mutually_exclusive_group()
     group.add_argument("--stage",type=Path,help="write inert files only to a NEW directory")
     group.add_argument("--check-stage",type=Path,help="also verify the private staged files")
+    group.add_argument("--check-loadout", type=Path, nargs="+", help="offline slot 20 and Rust checks only")
     opt=parser.parse_args()
     data=Path(os.getenv("GK_DATA",ROOT/"data")).resolve()
     result={"checks":{},"blocked":{},"launch_authorized":False,"unattended_proven":False,
@@ -225,6 +258,11 @@ def main():
             result["checks"][name]=fn()
         except Exception as exc:
             result["blocked"][name]=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
+    if opt.check_loadout:
+        for path in opt.check_loadout:
+            check(str(path), lambda: check_loadout(path, data))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return int(bool(result["blocked"]))
     revision=fingerprint()
     check("dance",candidate)
     guard_logger=logging.getLogger("gk.agent.produce_guard")

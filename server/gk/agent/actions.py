@@ -311,6 +311,43 @@ _ACHIEVEMENT_DISMISS_LABELS: frozenset[str] = frozenset({"OK", "閉じる", "次
 _TAP_ADVANCE_CUES: tuple[str, ...] = ("タップで次へ", "TAPで次へ", "タップして次へ", "TAPTONEXT")
 
 
+def _has_announcement(v: View) -> bool:
+    # A missing panel must not send a news sheet through the generic overlay closer.
+    return any(norm(e.text) == "お知らせ" for e in v.all("dialog")) or (
+        not v.dialog and any(norm(e.text) == "お知らせ" for e in v.elements)
+        and road.close_button(v) is not None
+    )
+
+
+def _announcement_close_button(v: View) -> El | None:
+    """Only the single bottom escape of an お知らせ sheet, even when news mentions ガシャ."""
+    d = v.dialog
+    if not d or norm(d.text) != "お知らせ" or len(v.all("dialog")) != 1:
+        return None
+    closes = [b for b in v.dialog_buttons() if b.kind == "button" and norm(b.text) in ("閉じる", "×閉じる")]
+    if len(closes) != 1:
+        return None
+    close = closes[0]
+    # The escape straddles the centre of the panel's lower edge. News tags can look like buttons.
+    if (close.state not in ("", "secondary") or not d.x0 <= close.x0 < d.cx < close.x1 <= d.x1
+            or not 0 < close.h < d.h or not close.y0 - close.h <= d.y1 <= close.y1
+            or any(b is not close and b.cy >= close.y0 for b in v.dialog_buttons())):
+        return None
+    report = produce_guard.classify_danger(v)
+    if report.dangerous and (not report.matches or any(
+        m.category != "gacha" or m.pattern != "ガシャ" for m in report.matches
+    )):
+        return None
+    labels = [norm(e.text).upper() for e in v.elements if e.text]
+    joined = "".join(labels)
+    if (ap_drink._has_currency_price(" ".join(labels)) or ap_drink._has_currency_price(joined)
+            or ap_drink._has_jewel_cue(joined)
+            or any(cue in joined for cue in _RANKING_PT_FORBIDDEN_CUES if cue != "ガシャ")
+            or any(cue in joined for cue in ("引く", "決定", "実行", "はい", "OK", "ガシャ詳細", "提供割合"))):
+        return None
+    return close
+
+
 def _has_celebration_forbidden_cues(v: View, *, allow_dialog: bool = False) -> bool:
     """True when `v` has a dialog (unless `allow_dialog`), guard danger, price, cancel/back button, or spend/confirm/error cue."""
     if v.dialog and not allow_dialog:
@@ -1303,6 +1340,12 @@ class Run:
     async def close_dialog(self, v: View) -> bool:
         """Close a dialog with 閉じる, or OK when there is nothing to cancel. False if there is no dialog."""
         d = v.dialog
+        if _has_announcement(v):
+            close = _announcement_close_button(v)
+            if close is None:
+                raise Failed("refusing to dismiss unverified お知らせ dialog")
+            await self.tap(close, "close 「お知らせ」")
+            return True
         if (interrupt_btn := day_reset.interruption(v)) is not None:
             if produce_guard.classify_danger(v).dangerous:
                 raise Failed(f"refusing to dismiss dangerous dialog 「{d.text if d else v.name}」")
@@ -1391,6 +1434,10 @@ class Run:
                 self.tapped_at = v.ts
                 if any("ダウンロード" in norm(e.text) or "セットアップ" in norm(e.text) for e in v.elements):
                     await asyncio.sleep(1.5)
+                continue
+            if _has_announcement(v):
+                await self.close_dialog(v)
+                steps += 1
                 continue
             if road.main_only(v):
                 steps += 1

@@ -133,7 +133,13 @@ def _inventory(tmp: Path) -> Path:
     return d
 
 
-def test_load_winner_and_plan_guard(tmp_path):
+def test_load_winner_and_plan_guard(tmp_path, monkeypatch):
+    monkeypatch.setenv("GK_DATA", str(tmp_path))
+    (tmp_path / "master").mkdir()
+    (tmp_path / "master/cards.json").write_text(json.dumps([
+        dict(id="sense", name="存在感", plan="センス"),
+        dict(id="free", name="仕切り直し", plan="フリー"),
+    ]))
     inv = _inventory(tmp_path)
     rep = tmp_path / "loadout.json"
     rep.write_text(json.dumps({"idol": "葛城リーリヤ【Agitato】", "plan": "センス", "preset_slot": 20,

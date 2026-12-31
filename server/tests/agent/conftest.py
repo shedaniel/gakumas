@@ -26,14 +26,14 @@ def rebind_archived_memories(monkeypatch):
     from gk.agent import terminal
     from test_terminal import _live_plan_memories
 
-    setup_for = terminal.setup_for
+    normalize = terminal._normalize_setup
 
-    def replay_setup(state):
-        setup = setup_for(state)
+    def replay_setup(raw):
+        setup = normalize(raw)
         setup["memories"] = _live_plan_memories(setup["plan"], len(setup["memories"]))
         return setup
 
-    monkeypatch.setattr(terminal, "setup_for", replay_setup)
+    monkeypatch.setattr(terminal, "_normalize_setup", replay_setup)
 
 
 @pytest.fixture

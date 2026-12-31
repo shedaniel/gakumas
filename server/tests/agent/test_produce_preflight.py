@@ -39,7 +39,16 @@ def test_candidate_guard_and_disposable_camera(monkeypatch):
             monkeypatch.setitem(APP["safety"].__globals__, "TERMINAL_SO", active_so)
     elif not override and APP["SO"].is_symlink():
         monkeypatch.setitem(APP["safety"].__globals__, "SO", APP["SO"].resolve())
-    assert APP["candidate"]()["memories"] == [174,4,172,81]
+    # The supervised historical trial is pinned to both inventory digests. A rescan must block it.
+    import agitato_formation_confirmation as confirmation
+    try:
+        confirmation.check_inventory()
+    except ValueError as exc:
+        assert str(exc) in ("changed inventory supports", "changed inventory memories")
+        with pytest.raises(ValueError, match=str(exc)):
+            APP["candidate"]()
+    else:
+        assert APP["candidate"]()["memories"] == [174,4,172,81]
     assert APP["safety"]()["blocked_probes"] == 5
     assert "verified" in APP["capture_smoke"]()
 

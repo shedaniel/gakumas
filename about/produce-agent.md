@@ -152,6 +152,10 @@ Use `--compare-formation` to compare against a saved team with the same rental o
 
 ### Writing slot 20 and the Challenge P-items
 
+A new inventory scan can move a memory to a different number. Setup and simulation now find the same owned copy by its card, upgrade, timing, idol and abilities when saved. If two copies match or the intended copy is missing, setup stops. Older number-only teams cannot distinguish two cards of the same plan. Save a fresh search report before using those teams after a rescan.
+
+On the way Home, the agent can close an お知らせ sheet that advertises a ガシャ. It uses only the separate 閉じる button along the bottom. If it sees a price or a confirmation prompt, it stops.
+
 During setup, the controller looks for the scenario arrow, Legend switch and Next button on the current screen. It uses the preset number and the two buttons below the cards to find the grid and swipe across it. If a required control is missing or appears twice, the controller waits or stops. The [setup guide](../docs/architecture.md#slot-20-writer) explains how it verifies each gesture.
 
 The live produce now sets up its own formation: preset slot 20 only, never the player's other 19. It reads the loadout search's winner (`<data dir>/produce/loadout.json`), checks every card and memory against the idol's plan (any wrong-plan pick stops the run before anything is tapped), and fills the five support slots and four memory slots with exactly those. The game shows no names on its card tiles, so the agent taps a candidate, reads the name in the header, and only confirms when it is the wanted one. It also equips three Challenge P-items on step 2, picked from what the player owns (for 葛城リーリヤ【Agitato】: メイクアップミラー, ポータブルスピーカー, ボイスレコーダー).

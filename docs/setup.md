@@ -1657,7 +1657,17 @@ GK_DATA=/media/gakumas/data ./target/dev-release/produce_sim \
   --out data/produce/loadouts/lilja_hakusen.json
 ```
 
-Promoted CRN-verified production loadouts (kept in `/media/gakumas/data/produce/`):
+After each inventory scan, check the saved formations offline from the repository root. Use the installed Python environment and release extension. This mode creates disposable campaign logs, verifies slot 20 and `terminal.setup_for`, then runs one Rust `produce_terminal` rollout per file. It never contacts a service. An empty `blocked` object and exit code 0 mean each formation passed. Rental availability still needs verification during setup. The separate supervised Dance trial retains its original inventory checksums.
+
+```bash
+export GK_DATA=/media/gakumas/data GK_PY_SO="$PWD/target/release/libgk_py.so"
+uv run --project server --no-sync python tools/agent/produce_preflight.py --check-loadout \
+  "$GK_DATA"/produce/loadout_{hakusen,metamorphose,agitato,kotone_garakuta,kotone_sekaiichi}.json
+```
+
+For another team pass its report path instead. Keep `card.id`, `card.name` (including `+`), `card.after_midterm`, `idol_card_id` and `abilities` from the search. A saved `phase` must agree with the drop timing. Back up reports outside the automatic loadout directory before repairing them. Compare the original card, timing, signature and abilities against the current inventory. If a match is missing or ambiguous, regenerate the report or supply the verified missing identity fields and repeat the check. Never remove identity fields to force an index match. The [Wave 76A report](waves/wave-76a.md) lists the five verified formations and the corrections to old scans.
+
+Historical CRN results use the inventory numbers from the original trial.
 - `葛城リーリヤ【Agitato】` (`センス`): `/media/gakumas/data/produce/loadout_agitato.json` (Arm C: `#115 シュプレヒコール+`, `#9`, `#10`, `#21`; `19,261` mean, `70% >=SS+`, `44% >=SSS`).
 - `葛城リーリヤ【白線】` (`ロジック 好印象`): `/media/gakumas/data/produce/loadout_hakusen.json` (Wave 33A Arm H2: `#35`, `#38`, `#113 オトメゴコロ+`, `#121`; `+559.0 ± 236.9`, `t=+2.36`, `p=0.0223`, `33W–17L`, `98%` Final pass).
 

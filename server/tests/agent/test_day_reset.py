@@ -3032,3 +3032,84 @@ def test_wave70i_wednesday_gacha_ticket_login_bonus_recovery_and_fail_closed(tmp
     res = asyncio.run(produce.produce_play(stub))
     assert "stopped safely" not in res
     assert [t[0] for t in stub.taps] == ["毎週水曜日は学マスの日", "プロデュース中 12週目", "再開する"]
+
+
+@pytest.fixture
+def news_modal():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from gk.agent import actions
+    from gk.agent.scene import El, View
+
+    run = object.__new__(actions.Run)
+    run.tap = AsyncMock()
+    close = El("button", (.32, .82, .36, .08), "閉じる", "secondary")
+    view = View([El("dialog", (.05, .1, .9, .76), "お知らせ"),
+                 El("button", (.1, .2, .25, .05), "ガシャ", "primary"),
+                 El("text", (.1, .3, .7, .05), "【初星フェス】ことねガシャ開催！"), close], 1)
+    return SimpleNamespace(run=run, view=view, close=close)
+
+
+@pytest.mark.parametrize("label", ["閉じる", "× 閉じる"])
+def test_home_only_uses_announcement_footer(news_modal, label):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from gk.agent import produce_guard
+    from gk.agent.scene import El, View
+
+    news_modal.close.text = label
+    home = View([El("button", (.4, .7, .4, .1), "プロデュース"),
+                 El("icon", (.1, .4, .1, .1), "ミッション")], 2)
+    run = news_modal.run
+    run.scene = AsyncMock(side_effect=[news_modal.view, home])
+    assert produce_guard.classify_danger(news_modal.view).dangerous
+    assert asyncio.run(run.home()) is home
+    run.tap.assert_awaited_once()
+    assert run.tap.await_args.args[0] is news_modal.close
+
+
+def _assert_notice_blocked(news):
+    import asyncio
+    from gk.agent.actions import Failed
+
+    with pytest.raises(Failed):
+        asyncio.run(news.run.close_dialog(news.view))
+    news.run.tap.assert_not_awaited()
+
+
+@pytest.mark.parametrize("cue", ["決定", "購入", "10回引く", "OK", "はい", "ショップ", "￥1,200", "１２０円",
+                                  "ジュエルを消費", "無償石50個", "ガシャ詳細", "提供割合", "確認", "キャンセル"])
+def test_notice_never_dismisses_spend_or_confirm(news_modal, cue):
+    from gk.agent.scene import El
+
+    news_modal.view.elements.append(El("button", (.1, .4, .7, .05), cue))
+    _assert_notice_blocked(news_modal)
+
+
+@pytest.mark.parametrize("title,label,state,body", [
+    ("ガシャ", "閉じる", "secondary", False), ("ショップ", "閉じる", "secondary", False),
+    ("お知らせ詳細", "閉じる", "secondary", False), ("お知らせ", "OK", "secondary", False),
+    ("お知らせ", "閉じる", "dim", False), ("お知らせ", "閉じる", "secondary", True),
+    ("お知らせ", "閉じる詳細", "secondary", False),
+])
+def test_announcement_requires_exact_title_and_footer_button(news_modal, title, label, state, body):
+    news_modal.view.dialog.text = title
+    news_modal.close.text = label
+    news_modal.close.state = state
+    if body:
+        news_modal.close.box = (.32, .4, .36, .08)
+    _assert_notice_blocked(news_modal)
+
+
+@pytest.mark.parametrize("variant", ["missing", "stacked", "duplicate"])
+def test_announcement_rejects_uncertain_dialog_or_escape(news_modal, variant):
+    from gk.agent.scene import El
+
+    elements = news_modal.view.elements
+    if variant == "missing":
+        news_modal.view.dialog.kind = "text"
+    elif variant == "stacked":
+        elements.append(El("dialog", (.1, .2, .8, .5), "別画面"))
+    else:
+        elements.append(news_modal.close)
+    _assert_notice_blocked(news_modal)
