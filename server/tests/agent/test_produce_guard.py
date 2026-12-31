@@ -1986,4 +1986,304 @@ def test_wave74f_detached_memory_photo_save_dialog_fail_closed_negatives():
     # 10. Forbidden tap label on an otherwise valid photo-save dialog
     _expect_blocked(base, {"destructive_action"}, label="メモリー削除")
 
+def test_wave74e_zero_stamina_tile_badge_and_simplified_gen_ocr_unit():
+    """Wave 74E: `scene.OCR_FIXES` folds simplified `减`→`減` so `supply.effect_matches`
+    accepts `消費体力减少3夕ー` → `消費体力減少3ターン`, and `training.is_tile_zero_stamina_badge`
+    matches only an unstyled `"0"` inside a zero-stamina-only card tile's bottom-right corner."""
+    from gk.agent import scene, supply, training
+
+    assert scene.fix_ocr("消費体力减少3夕ー") == "消費体力減少3ター"
+    assert supply.effect_matches("消費体力减少3夕ー", "消費体力減少3ターン")
+    # Digit-strict fail-closed: wrong turn count must never match.
+    assert not supply.effect_matches("消費体力减少1夕ー", "消費体力減少3ターン")
+    assert not supply.effect_matches("消費体力减少3夕ー", "消費体力減少1ターン")
+
+    tile = El(kind="tile", box=(0.0778, 0.4031, 0.2, 0.1125), text="アイドル宣言+", tile_class="card")
+    ok_zero = El(kind="text", box=(0.2204, 0.4885, 0.037, 0.0167), text="0")
+    zero_stamina_entry = {
+        "stamina": 0,
+        "force_stamina": 0,
+        "cost": None,
+        "variants": [{"picks": [1, 0], "stamina": 0, "force_stamina": 0, "cost": None}],
+    }
+    assert training.is_tile_zero_stamina_badge(ok_zero, tile, zero_stamina_entry)
+
+    # Negative fail-closed cases for `is_tile_zero_stamina_badge`:
+    pos_stamina_entry = {
+        "stamina": 3,
+        "force_stamina": 0,
+        "cost": None,
+        "variants": [{"picks": [1, 0], "stamina": 2, "force_stamina": 0, "cost": None}],
+    }
+    pos_force_stamina_entry = {
+        "stamina": 0,
+        "force_stamina": 3,
+        "cost": None,
+        "variants": [{"picks": [1, 0], "stamina": 0, "force_stamina": 2, "cost": None}],
+    }
+    zero_resource_variant_entry = {
+        "stamina": 0,
+        "force_stamina": 0,
+        "cost": ["ExamParameterBuff", 1],
+        "variants": [{"picks": [1, 0], "stamina": 0, "force_stamina": 0, "cost": ["ExamParameterBuff", 0]}],
+    }
+    top_level_zero_resource_entry = {
+        "stamina": 0,
+        "force_stamina": 0,
+        "cost": ["ExamReview", 0],
+        "variants": [{"picks": [1, 0], "stamina": 0, "force_stamina": 0, "cost": None}],
+    }
+    bool_stamina_entry = {
+        "stamina": False,
+        "force_stamina": False,
+        "cost": None,
+        "variants": [],
+    }
+    for bad_entry in (
+        pos_stamina_entry,
+        pos_force_stamina_entry,
+        zero_resource_variant_entry,
+        top_level_zero_resource_entry,
+        bool_stamina_entry,
+        None,
+    ):
+        assert not training.is_tile_zero_stamina_badge(ok_zero, tile, bad_entry), bad_entry
+
+    bad_elements = [
+        El(kind="button", box=(0.2204, 0.4885, 0.037, 0.0167), text="0", state="secondary"),
+        El(kind="text", box=(0.2204, 0.4885, 0.037, 0.0167), text="0", state="primary"),
+        El(kind="text", box=(0.2204, 0.4885, 0.037, 0.0167), text="1"),
+        El(kind="text", box=(0.2204, 0.4885, 0.037, 0.0167), text="-0"),
+        El(kind="text", box=(0.2204, 0.4885, 0.037, 0.0167), text="0P"),
+        El(kind="text", box=(0.09, 0.42, 0.037, 0.0167), text="0"),  # top-left, not bottom-right
+        El(kind="text", box=(0.50, 0.60, 0.037, 0.0167), text="0"),  # outside tile
+        El(kind="text", box=(0.21, 0.4885, 0.065, 0.0167), text="0"),  # too wide (w/tw > 0.25)
+    ]
+    for bad in bad_elements:
+        assert not training.is_tile_zero_stamina_badge(bad, tile, zero_stamina_entry), bad
+
+
+def test_wave74e_tmp_path_isolated_training_confirm_replay_and_fail_closed(tmp_path, monkeypatch):
+    """Wave 74E: `tmp_path`-isolated replay of Speedrun Idol #9 W9 `特別指導`
+    (`カスタマイズ実行確認` for `アイドル宣言+` -> `消費体力減少+` at 70P, 320 -> 250)
+    with in-tile `"0"` stamina heart badge + `消費体力减少3夕ー` OCR passes `verify()` and
+    `ProduceGuard.check_training()`, while all negative fail-closed mutations still block."""
+    import json
+    import os
+    from dataclasses import replace
+    from pathlib import Path
+    import numpy as np
+    from gk.agent import campaign_state, produce, training, training_debit
+    from gk.exam import customs
+
+    data_dir = Path(os.environ.get("GK_DATA", "/media/gakumas/data"))
+    customs_src = data_dir / "master" / "customs.json"
+    if not customs_src.exists():
+        pytest.skip("master/customs.json unavailable")
+
+    master_dir = tmp_path / "master"
+    master_dir.mkdir(parents=True)
+    (master_dir / "customs.json").write_bytes(customs_src.read_bytes())
+
+    run_id = "20261231-044203-初-legend-紫雲清夏_Tame-Lie-One-Step_"
+    runs_dir = tmp_path / "produce" / "runs"
+    runs_dir.mkdir(parents=True)
+    step31 = {
+        "ts": 1798692240.26,
+        "step": 31,
+        "screen": "consult",
+        "week": 9,
+        "stamina": 14,
+        "max_stamina": 30,
+        "p_points": 320,
+        "stats": {"vo": 786, "da": 299, "vi": 715},
+        "dry_run": False,
+        "recommendation": {
+            "best": {
+                "kind": "select_custom_card",
+                "target": "アイドル宣言+",
+                "option": "元気追加",
+                "cost": 70,
+                "slot": [6, 6],
+            }
+        },
+        "planned_tap": {"label": "アイドル宣言+", "point": [0.6111, 0.55205]},
+    }
+    step37 = {
+        "ts": 1798692267.43,
+        "step": 37,
+        "screen": "consult",
+        "week": 9,
+        "stamina": 14,
+        "max_stamina": 30,
+        "p_points": 320,
+        "stats": {"vo": 786, "da": 299, "vi": 715},
+        "dry_run": False,
+        "recommendation": {
+            "best": {
+                "kind": "tap_customize_confirm",
+                "target": "アイドル宣言+",
+                "option": "消費体力減少+",
+                "cost": 70,
+                "variant": {
+                    "effects": [{"kind": "value", "line": "消費体力減少1ターン", "to": "消費体力減少3ターン"}],
+                    "source": "master",
+                    "picks": ["消費体力減少+"],
+                    "pick_counts": [1, 0],
+                },
+            }
+        },
+        "planned_tap": {"label": "実行する", "point": [0.68985, 0.8469]},
+    }
+    snap = {
+        "run_id": run_id,
+        "dry_run": False,
+        "status": "guard_blocked",
+        "idol": "紫雲清夏【Tame-Lie-One-Step】",
+        "plan": "センス",
+        "scenario": "初",
+        "difficulty": "legend",
+        "started_at": 1798692123.0,
+        "updated_at": 1798692273.69,
+        "week": 9,
+        "stamina": 14,
+        "max_stamina": 30,
+        "p_points": 320,
+        "stats": {"vo": 786, "da": 299, "vi": 715},
+        "deck": ["アイドル宣言+", "深呼吸+", "魅惑の視線+"],
+        "items": [],
+        "drinks": ["ブーストエキス"],
+        "campaign_origin": run_id,
+        "campaign_sources": [],
+        "history": [
+            {
+                "ts": 1798692220.0,
+                "step": 26,
+                "screen": "week_schedule",
+                "week": 9,
+                "dry_run": False,
+                "recommendation": {"kind": "special_guidance"},
+                "planned_tap": {"label": "特別指導", "point": [0.5, 0.8]},
+            },
+            step31,
+            step37,
+        ],
+    }
+    (runs_dir / f"{run_id}.json").write_text(json.dumps(snap, ensure_ascii=False))
+
+    st = produce.ProduceState("wave74e-replay", dry_run=True)
+    assert campaign_state.restore(tmp_path, st, expected_id=run_id) == run_id
+    st.tokubetsu_target_card = "アイドル宣言+"
+    st.tokubetsu_target_option = "消費体力減少+"
+    st.tokubetsu_pending_variant = step37["recommendation"]["best"]["variant"]
+    st.tokubetsu_pending_cost = 70
+    st.tokubetsu_selected_slot = (6, 6)
+
+    # Exact elements from `/tmp/speedrun_paused60_scene.json` (self-contained, zero `/tmp` dependency).
+    modal_view = View(
+        [
+            El("button", (0.0556, 0.025, 0.3963, 0.099), "-70 P", "secondary"),
+            El("button", (0.037, 0.1417, 0.7667, 0.049), "カスタマイズ実行確認", "secondary"),
+            El("text", (0.3796, 0.2781, 0.2407, 0.0281), "消費体力減少+"),
+            El("text", (0.413, 0.3208, 0.0259, 0.0156), "P"),
+            El("text", (0.4889, 0.3167, 0.0593, 0.025), "70"),
+            El("button", (0.0741, 0.6604, 0.4852, 0.075), "320", "secondary"),
+            El("button", (0.5593, 0.6604, 0.3667, 0.075), "250", "secondary"),
+            El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", "secondary"),
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "実行する", "primary"),
+            El("text", (0.4611, 0.0563, 0.1333, 0.0219), "14/30"),
+            El("text", (0.5056, 0.0844, 0.1019, 0.0302), "320"),
+            El("text", (0.0852, 0.2188, 0.8222, 0.0208), "Pポイントを消費して以下のカスタマイズを実行します"),
+            El("text", (0.0759, 0.3573, 0.1204, 0.0302), "実行後"),
+            El("text", (0.2926, 0.4, 0.2667, 0.0302), "アイドル宣言+"),
+            El("text", (0.3648, 0.4281, 0.4815, 0.0271), "スキルカード使用数追加+1"),
+            El("text", (0.3222, 0.4573, 0.3981, 0.024), "スキルカードを2枚引く"),
+            El("text", (0.2204, 0.4885, 0.037, 0.0167), "0"),
+            El("text", (0.363, 0.4792, 0.0685, 0.0354), "C"),
+            El("text", (0.4167, 0.4844, 0.3352, 0.0271), "消費体力减少3夕ー"),
+            El("text", (0.2963, 0.5156, 0.3648, 0.0208), "重複不可レッスン中1回"),
+            El("text", (0.3593, 0.7729, 0.3111, 0.0208), "次回以降表示しない"),
+            El("text", (0.1889, 0.8104, 0.6241, 0.0229), "「メニュー>設定」からいつでも変更できます。"),
+            El("badge", (0.237, 0.45, 0.0204, 0.0115), ""),
+            El("tile", (0.0778, 0.4031, 0.2, 0.1125), "アイドル宣言+", tile_class="card"),
+            El("tile", (0.0519, 0.9062, 0.0889, 0.0552), "ブーストエキス", tile_class="drink"),
+        ],
+        ts=1798692269.326801,
+        size=(540, 960),
+    )
+
+    monkeypatch.setattr(training, "tile_evidence", lambda _frame, _tile: (True, False))
+    dummy_frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    step = training_debit.quoted_step(st)
+    exec_el = training_debit.verify(modal_view, st, step, dummy_frame)
+    assert exec_el is not None and exec_el.text == "実行する"
+
+    reason = "confirm verified training at 70P アイドル宣言+ 消費体力減少+ 1,0"
+    st.training_execution = (modal_view.ts, exec_el.centre, reason)
+    guard = ProduceGuard()
+    audit = guard.check_training(modal_view, exec_el.text, reason, exec_el.centre, st, tmp_path)
+    assert audit["decision"] == "allow"
+    assert audit["in_consult_shop"] is True
+
+    # Negative fail-closed cases must ALL raise GuardBlocked:
+    negatives = [
+        (
+            "wrong_price",
+            replace(modal_view, elements=[replace(e, text="90") if e.text == "70" else e for e in modal_view.elements]),
+            "blind_confirm",
+        ),
+        (
+            "wrong_card",
+            replace(modal_view, elements=[replace(e, text="深呼吸+") if e.text == "アイドル宣言+" else e for e in modal_view.elements]),
+            "blind_confirm",
+        ),
+        (
+            "missing_header",
+            replace(modal_view, elements=[e for e in modal_view.elements if e.text != "カスタマイズ実行確認"]),
+            "training",
+        ),
+        (
+            "jewel_currency",
+            replace(modal_view, elements=[*modal_view.elements, El("text", (0.4, 0.25, 0.2, 0.03), "ジュエル100")]),
+            "jewel_spend",
+        ),
+        (
+            "stray_zero_outside_tile",
+            replace(modal_view, elements=[*modal_view.elements, El("text", (0.5, 0.6, 0.04, 0.02), "0")]),
+            "blind_confirm",
+        ),
+        (
+            "duplicate_zero_inside_tile_corner",
+            replace(modal_view, elements=[*modal_view.elements, El("text", (0.222, 0.489, 0.036, 0.016), "0")]),
+            "blind_confirm",
+        ),
+        (
+            "wrong_turn_count_ocr",
+            replace(
+                modal_view,
+                elements=[
+                    replace(e, text="消費体力减少1夕ー") if e.text == "消費体力减少3夕ー" else e
+                    for e in modal_view.elements
+                ],
+            ),
+            "blind_confirm",
+        ),
+    ]
+    for case_name, bad_view, expected_cat in negatives:
+        st.training_execution = (bad_view.ts, exec_el.centre, reason)
+        with pytest.raises(GuardBlocked) as exc_info:
+            guard.check_training(bad_view, exec_el.text, reason, exec_el.centre, st, tmp_path)
+        assert exc_info.value.category == expected_cat, (case_name, exc_info.value)
+
+    # Duplicate `"0"` badges inside the tile corner must NOT be dropped by `receipt_lines`.
+    dup_zero_view = replace(
+        modal_view, elements=[*modal_view.elements, El("text", (0.222, 0.489, 0.036, 0.016), "0")]
+    )
+    assert sum(1 for e in training_debit.receipt_lines(dup_zero_view).elements if e.text == "0") == 2
+
+    # Direct unverified `check_tap` on `実行する` must still block as `blind_confirm`.
+    with pytest.raises(GuardBlocked) as exc_info:
+        guard.check_tap(modal_view, "実行する", reason)
+    assert exc_info.value.category == "blind_confirm"
+
 

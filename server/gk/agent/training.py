@@ -388,6 +388,49 @@ def _entry_stamina_costs(entry: dict | None, variants=None) -> set[int]:
     return costs
 
 
+def _in_tile_cost_corner(el: El, tile: El, *, max_w_ratio: float = 0.32) -> bool:
+    """True when `el` lies strictly inside `tile`'s bottom-right cost-heart corner."""
+    tx, ty, tw, th = tile.box
+    x, y, w, h = el.box
+    if tw <= 0 or th <= 0 or w <= 0 or h <= 0:
+        return False
+    return (
+        x > tx + 0.65 * tw
+        and y > ty + 0.65 * th
+        and x + w <= tx + tw
+        and y + h <= ty + th
+        and 0.04 <= w / tw <= max_w_ratio
+        and 0.06 <= h / th <= 0.28
+    )
+
+
+def _entry_has_zero_stamina_only(entry: dict | None) -> bool:
+    """True when `entry` (or a variant) has `stamina == 0` and `force_stamina == 0` with `cost is None`
+    and no zero-resource-cost entry/variant."""
+    if not isinstance(entry, dict):
+        return False
+    sources = (entry, *(entry.get("variants") or ()))
+    if any(
+        isinstance(src, dict)
+        and isinstance(src.get("cost"), (list, tuple))
+        and len(src["cost"]) == 2
+        and src["cost"][1] == 0
+        for src in sources
+    ):
+        return False
+    return any(
+        isinstance(src, dict)
+        and isinstance(src.get("stamina"), int)
+        and not isinstance(src.get("stamina"), bool)
+        and src["stamina"] == 0
+        and isinstance(src.get("force_stamina"), int)
+        and not isinstance(src.get("force_stamina"), bool)
+        and src["force_stamina"] == 0
+        and src.get("cost") is None
+        for src in sources
+    )
+
+
 def is_tile_stamina_cost_badge(el: El, tile: El, allowed_costs: set[int]) -> bool:
     """True when `el` is an unstyled negative stamina cost digit (`-4`) inside `tile`'s
     bottom-right cost heart, matching a positive stamina cost in `allowed_costs`.
@@ -400,18 +443,21 @@ def is_tile_stamina_cost_badge(el: El, tile: El, allowed_costs: set[int]) -> boo
     m = re.fullmatch(r"[-−]([1-9]\d*)", norm(el.text))
     if not m or int(m[1]) not in allowed_costs:
         return False
-    tx, ty, tw, th = tile.box
-    x, y, w, h = el.box
-    if tw <= 0 or th <= 0 or w <= 0 or h <= 0:
+    return _in_tile_cost_corner(el, tile, max_w_ratio=0.32)
+
+
+def is_tile_zero_stamina_badge(el: El, tile: El, entry: dict | None) -> bool:
+    """True when `el` is an unstyled `"0"` stamina heart digit inside `tile`'s bottom-right
+    cost corner for a zero-stamina card with no zero-resource-cost variant.
+
+    Strictly fail-closed: never matches buttons, stateful elements, non-`"0"` text, elements
+    outside the bottom-right corner, cards with positive-only stamina, or `zero_tile` cards.
+    """
+    if el.kind != "text" or el.state or norm(el.text) != "0":
         return False
-    return (
-        x > tx + 0.65 * tw
-        and y > ty + 0.65 * th
-        and x + w <= tx + tw
-        and y + h <= ty + th
-        and 0.04 <= w / tw <= 0.32
-        and 0.06 <= h / th <= 0.28
-    )
+    if not _entry_has_zero_stamina_only(entry):
+        return False
+    return _in_tile_cost_corner(el, tile, max_w_ratio=0.25)
 
 
 def _debit_projection_elements(

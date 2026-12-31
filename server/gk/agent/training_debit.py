@@ -476,6 +476,12 @@ def receipt_lines(view):
         else:
             badge_box = badge.box
         edits[id(badge)] = [replace(badge, text=digits, box=badge_box)]
+    tile_zero_stamina = [
+        e for e in view.elements
+        if id(e) not in edits and training.is_tile_zero_stamina_badge(e, tile, entry)
+    ]
+    if len(tile_zero_stamina) == 1:
+        edits[id(tile_zero_stamina[0])] = []
     effects = {norm(line) for variant in entry["variants"] for line in variant["lines"]}
 
     def _match_effect(candidate: str) -> str | None:
