@@ -2988,6 +2988,17 @@ async def run_auto_memory(
                 return _result(f"finished produce-memory ({chosen_pick or 'current'})")
             continue
 
+        if cancel_btn := _actions._follow_confirm_cancel_button(v):
+            wait_streak = 0
+            await _tap(
+                v,
+                cancel_btn,
+                "decline rental follow (フォロー確認 -> キャンセル)",
+                allow_cancel=True,
+            )
+            left_memory_detail = True
+            continue
+
         modal_ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"))
         if v.dialog or (modal_ok_btn is not None and _has_unverified_modal_cues(v)):
             wait_streak = 0
@@ -3291,6 +3302,17 @@ async def _run_choose(r: Run, pick: str) -> str:
                 finish_btn,
                 "finish post-produce summary",
                 allow_unknown_dialog=bool(v.dialog),
+            )
+            left_memory_detail = True
+            continue
+
+        if cancel_btn := _actions._follow_confirm_cancel_button(v):
+            await _guarded_tap(
+                r,
+                v,
+                cancel_btn,
+                "decline rental follow (フォロー確認 -> キャンセル)",
+                allow_cancel=True,
             )
             left_memory_detail = True
             continue

@@ -111,18 +111,18 @@ class Procedure:
 
 def _is_waiting_screen(v: View) -> bool:
     """Whether the screen is loading or downloading data (not an interactive dialog)."""
+    has_action = any(
+        norm(b.text).lstrip("×✕Xx ") in ("閉じる", "OK", "キャンセル", "いいえ")
+        or "タイトルへ" in norm(b.text).replace("ヘ", "へ")
+        for b in v.all("button")
+    )
+    if has_action:
+        return False
     texts = [norm(e.text).upper() for e in v.elements]
     if any(w in t for t in texts for w in ("LOADING", "CONNECTING")):
         # a loading screen between screens (its comic panel can read as a dialog): wait for the next one
         return True
     if v.dialog:
-        return False
-    has_action = any(
-        norm(b.text) in ("閉じる", "OK", "キャンセル")
-        or "タイトルへ" in norm(b.text).replace("ヘ", "へ")
-        for b in v.all("button")
-    )
-    if has_action:
         return False
     return any(
         w in t for t in texts
@@ -706,6 +706,68 @@ def _reward_received_close_button(v: View) -> El | None:
         if norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + " ").upper() == "OK"
     ]
     return ok_btns[0] if len(ok_btns) == 1 else None
+
+
+_FOLLOW_CONFIRM_FORBIDDEN_CUES = (
+    "ジュエル",
+    "購入",
+    "消費",
+    "課金",
+    "ガシャ",
+    "AP回復",
+    "削除",
+    "売却",
+    "破棄",
+    "リタイア",
+    "あきらめる",
+    "諦める",
+    "リセット",
+    "初期化",
+)
+
+
+def _follow_confirm_cancel_button(v: View) -> El | None:
+    """Return the `キャンセル` button on a non-destructive `フォロー確認` rental-follow dialog, or None.
+
+    Strictly fail-closed:
+    - Never returns `フォローする` (never auto-follows).
+    - Rejects any scene flagged by `produce_guard.classify_danger(v)`, any currency/price text,
+      or any spend/shop/AP/discard/abandon/reset cue.
+    - Requires positive corroboration of the rental-follow prompt (`フォロー確認` or
+      `フォローしますか` + `フォローする`) and a unique non-dim `キャンセル` button.
+    """
+    raw_joined = " ".join(e.text for e in v.elements if e.text)
+    if _EVENT_PT_PRICE_RE.search(raw_joined):
+        return None
+    if produce_guard.classify_danger(v).dangerous:
+        return None
+    comp = "".join(norm(e.text) for e in v.elements if e.text)
+    comp_up = comp.upper()
+    if any(cue.upper() in comp_up for cue in _FOLLOW_CONFIRM_FORBIDDEN_CUES):
+        return None
+    if v.dialog is not None and "フォロー確認" not in norm(v.dialog.text):
+        return None
+    buttons = [
+        b
+        for b in (v.dialog_buttons() if v.dialog is not None else v.all("button"))
+        if b.state != "dim"
+    ]
+    cancel_btns = [
+        b
+        for b in buttons
+        if norm(b.text).lstrip("×✕Xx ") == "キャンセル" or like(b.text, "キャンセル")
+    ]
+    if len(cancel_btns) != 1:
+        return None
+    has_title = "フォロー確認" in comp
+    has_prompt = "フォローしますか" in comp
+    has_follow_btn = any(
+        norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + " ") == "フォローする"
+        for b in buttons
+    )
+    if not (has_title or (has_prompt and has_follow_btn)):
+        return None
+    return cancel_btns[0]
 
 
 _is_stage_ranking_result_screen = road.is_stage_ranking_result_screen
@@ -1297,6 +1359,8 @@ class Run:
             close = next((b for b in buttons if like(b.text, "キャンセル") or like(b.text, "いいえ")), None)
         if not close:
             raise Failed(f"dialog 「{d.text}」 has no 閉じる, OK or キャンセル")
+        if produce_guard.classify_danger(v).dangerous and _reward_received_close_button(v) is None:
+            raise Failed(f"refusing to dismiss dangerous dialog 「{d.text}」")
         await self.tap(close, f"close 「{d.text}」")
         return True
 
@@ -1380,6 +1444,11 @@ class Run:
                 transient_waits = 0
                 steps += 1
                 await self.tap(finish_btn, f"finish produce summary on {v.name}")
+                continue
+            if cancel_btn := _follow_confirm_cancel_button(v):
+                transient_waits = 0
+                steps += 1
+                await self.tap(cancel_btn, f"decline rental follow on {v.name}")
                 continue
             if await self.close_dialog(v):
                 steps += 1
@@ -1472,7 +1541,11 @@ class Run:
                 await self.tap(El("icon", (0.45, 0.12, 0.1, 0.06), "empty space"), "show the hidden UI")
                 continue
             # A notice sheet the dialog read misses (「使用期限確認」: an item about to expire): キャンセル leaves it
-            if (c := v.find("キャンセル", ("button",))) and any("確認" in norm(e.text) for e in v.elements):
+            if (
+                not produce_guard.classify_danger(v).dangerous
+                and (c := v.find("キャンセル", ("button",)))
+                and any("確認" in norm(e.text) for e in v.elements)
+            ):
                 steps += 1
                 await self.tap(c, f"close {v.name}")
                 continue

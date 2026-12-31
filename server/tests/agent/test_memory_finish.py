@@ -3026,3 +3026,48 @@ def test_wave73t_memory_generate_vivid_non_orange_dim_button_and_fail_closed(mon
     assert memory_finish.is_memory_generate_screen(dup_gen) is False
 
 
+def test_wave73y_memory_choose_declines_follow_confirm_to_home(monkeypatch):
+    """Wave 73Y: `produce-memory (mode=choose)` encountering post-produce `フォロー確認`
+    (even with `LOADING` in the rental profile preview) declines via `キャンセル` (never
+    `フォローする`) and completes cleanly to Home."""
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _fast_sleep)
+
+    follow_v = View(
+        [
+            _el("dialog", "フォロー確認", 0.037, 0.0948, 0.9259, 0.8115),
+            _el("text", "サポートカードをレンタルしたプロデューサーを", 0.0722, 0.1719, 0.737, 0.024),
+            _el("text", "フォローしますか?", 0.0741, 0.2, 0.3, 0.024),
+            _el("text", "LOADING", 0.3241, 0.3552, 0.3519, 0.0417),
+            _el("button", "キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "フォローする", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+        ],
+        ts=100.0,
+    )
+    assert memory_finish._is_loading_or_waiting(follow_v) is False
+
+    class _ChooseFollowRun:
+        def __init__(self):
+            self.args = {"mode": "choose", "pick": "current"}
+            self.tapped_at = 0.0
+            self.taps: list[tuple[str, str]] = []
+            self._views = [follow_v, _plain_home_view(ts=101.0)]
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._views.pop(0) if len(self._views) > 1 else self._views[0]
+
+        async def tap(self, el: El, reason: str = "", **_kw):
+            self.taps.append((el.text, reason))
+
+        async def step(self, *_a, **_kw):
+            pass
+
+        async def home(self) -> View:
+            return _plain_home_view(ts=102.0)
+
+    run = _ChooseFollowRun()
+    out = asyncio.run(memory_finish.produce_memory(run))
+    assert "Home verified" in out
+    assert [label for label, _ in run.taps] == ["キャンセル"]

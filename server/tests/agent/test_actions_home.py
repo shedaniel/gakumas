@@ -535,3 +535,171 @@ def test_stage_ranking_replays_paused_road24_scene_to_home():
         end = asyncio.run(run.home())
         assert end.is_home
         assert [label for label, _ in run.taps] == ["刁", "→一覧に戻る", "home"]
+
+
+def _wave73y_paused50_follow_confirm_payload() -> dict:
+    """Exact post-produce `フォロー確認` rental-follow dialog from Wave 73Y (`speedrun_paused50_scene.json`),
+    including the embedded `LOADING` text inside the rental producer profile preview."""
+    return {
+        "ms": 326,
+        "size": [540, 960],
+        "misses": 1,
+        "elements": [
+            {"kind": "dialog", "box": [0.037, 0.0948, 0.9259, 0.8115], "text": "フォロー確認", "score": 1.0},
+            {"kind": "button", "box": [0.037, 0.0948, 0.7667, 0.05], "text": "フォロー確認", "score": 1.0, "fill": [232, 215, 194], "state": "secondary", "badge": True},
+            {"kind": "button", "box": [0.7259, 0.5427, 0.1852, 0.1042], "text": "GRADE", "score": 0.996, "fill": [217, 196, 204], "state": "secondary"},
+            {"kind": "button", "box": [0.1259, 0.875, 0.3556, 0.0625], "text": "キャンセル", "score": 1.0, "fill": [247, 247, 247], "state": "secondary"},
+            {"kind": "button", "box": [0.5222, 0.8771, 0.35, 0.0583], "text": "フォローする", "score": 1.0, "fill": [255, 109, 66], "state": "primary"},
+            {"kind": "text", "box": [0.3704, 0.026, 0.1426, 0.0427], "text": "年末の", "score": 0.846},
+            {"kind": "text", "box": [0.3519, 0.0542, 0.1833, 0.0469], "text": "星学", "score": 0.667},
+            {"kind": "text", "box": [0.0722, 0.1719, 0.737, 0.024], "text": "サポートカードをレンタルしたプロデューサーを", "score": 0.999},
+            {"kind": "text", "box": [0.0741, 0.2, 0.3, 0.024], "text": "フォローしますか?", "score": 0.941},
+            {"kind": "text", "box": [0.1019, 0.2562, 0.1667, 0.0323], "text": "レグルス", "score": 1.0},
+            {"kind": "text", "box": [0.0981, 0.2906, 0.237, 0.0229], "text": "よろしくお願いします!", "score": 0.92},
+            {"kind": "text", "box": [0.3241, 0.3552, 0.3519, 0.0417], "text": "LOADING", "score": 0.998},
+            {"kind": "text", "box": [0.0815, 0.5281, 0.1352, 0.026], "text": "PLv 90", "score": 0.846},
+            {"kind": "text", "box": [0.0833, 0.5625, 0.1796, 0.025], "text": "合計ファン数", "score": 0.99},
+            {"kind": "text", "box": [0.5333, 0.5531, 0.1556, 0.024], "text": "TOP1000", "score": 0.971},
+            {"kind": "text", "box": [0.0778, 0.5833, 0.1926, 0.0312], "text": "5581万人", "score": 1.0},
+            {"kind": "text", "box": [0.0852, 0.6219, 0.1741, 0.0219], "text": "所属サークル", "score": 0.992},
+            {"kind": "text", "box": [0.0852, 0.6438, 0.3167, 0.0271], "text": "ゆるふわサークル", "score": 0.999},
+            {"kind": "text", "box": [0.2778, 0.7104, 0.2019, 0.024], "text": "サポートカード", "score": 0.961},
+            {"kind": "text", "box": [0.613, 0.7104, 0.1093, 0.0219], "text": "メモリー", "score": 0.986},
+            {"kind": "text", "box": [0.0833, 0.7698, 0.1444, 0.0281], "text": "レンタル", "score": 0.999},
+        ],
+        "ocr_ms": 149,
+        "by": "remote",
+        "ts": 1798684517.3385365,
+    }
+
+
+def test_wave73y_follow_confirm_replays_to_home_via_cancel(tmp_path):
+    """Wave 73Y saved-frame replay (`tmp_path`-isolated): `Run.home()` does not treat `フォロー確認`
+    with an embedded `LOADING` preview as a waiting screen, declines via `キャンセル` (never
+    `フォローする`), passes `ProduceGuard().check_tap == 'allow'`, and reaches Home."""
+    from gk.agent import actions
+
+    scene_file = tmp_path / "paused50_scene.json"
+    scene_file.write_text(json.dumps({"payload": _wave73y_paused50_follow_confirm_payload()}), encoding="utf-8")
+    raw = json.loads(scene_file.read_text(encoding="utf-8"))
+    v = View.parse(raw["payload"])
+
+    assert actions._is_waiting_screen(v) is False
+    cancel = actions._follow_confirm_cancel_button(v)
+    assert cancel is not None
+    assert cancel.text == "キャンセル"
+    assert cancel.box == pytest.approx((0.1259, 0.875, 0.3556, 0.0625), abs=1e-4)
+    assert produce_guard.ProduceGuard().check_tap(v, cancel.text, "decline rental follow")["decision"] == "allow"
+
+    run = FakeHomeRun(
+        {
+            "follow_confirm": v,
+            "home": View(_home_elements(), ts=v.ts + 1.0),
+        },
+        {("follow_confirm", "キャンセル"): "home"},
+    )
+    end = asyncio.run(run.home())
+    assert end.is_home
+    assert [label for label, _ in run.taps] == ["キャンセル"]
+
+    # Variant: dialog frame dropped by OCR + `×キャンセル` prefix still declines safely via cancel.
+    no_dialog_els = [
+        {**e, "text": "×キャンセル"} if e.get("text") == "キャンセル" else e
+        for e in raw["payload"]["elements"]
+        if e.get("kind") != "dialog" and e.get("text") != "フォロー確認"
+    ]
+    v_no_dialog = View.parse({**raw["payload"], "elements": no_dialog_els})
+    assert actions._is_waiting_screen(v_no_dialog) is False
+    cancel2 = actions._follow_confirm_cancel_button(v_no_dialog)
+    assert cancel2 is not None and cancel2.text == "×キャンセル"
+    run2 = FakeHomeRun(
+        {
+            "follow_confirm": v_no_dialog,
+            "home": View(_home_elements(), ts=v.ts + 2.0),
+        },
+        {("follow_confirm", "×キャンセル"): "home"},
+    )
+    assert asyncio.run(run2.home()).is_home
+    assert [label for label, _ in run2.taps] == ["×キャンセル"]
+
+
+def test_wave73y_waiting_screen_preserves_true_loading_comic():
+    """A genuine loading screen (comic panel `dialog` + `LOADING` text, no action buttons)
+    is still recognized as a waiting screen."""
+    from gk.agent import actions
+
+    loading_v = View(
+        [
+            El("dialog", (0.08, 0.20, 0.84, 0.45), "Tips"),
+            El("text", (0.35, 0.82, 0.30, 0.04), "LOADING"),
+        ],
+        ts=10.0,
+    )
+    assert actions._is_waiting_screen(loading_v) is True
+
+
+@pytest.mark.parametrize(
+    ("title", "body", "confirm_text"),
+    [
+        ("ジュエル購入確認", "ジュエルを100消費して購入しますか?", "購入する"),
+        ("AP回復確認", "AP回復しますか?", "回復する"),
+        ("リタイア確認", "プロデュースをあきらめる?", "あきらめる"),
+        ("メモリー削除確認", "メモリーを削除しますか?", "削除する"),
+        ("ショップ購入確認", "ショップで購入しますか? ¥480", "購入"),
+    ],
+)
+def test_wave73y_dangerous_confirm_dialogs_fail_closed(title: str, body: str, confirm_text: str):
+    """Danger/jewel/shop/AP/discard/abandon confirmation dialogs must fail closed in both
+    `_follow_confirm_cancel_button()` and `Run.home()` / `Run.close_dialog()` with zero taps."""
+    from gk.agent import actions
+
+    v = View(
+        [
+            El("dialog", (0.05, 0.25, 0.90, 0.55), title),
+            El("text", (0.10, 0.40, 0.80, 0.05), body),
+            El("button", (0.12, 0.80, 0.35, 0.06), "キャンセル", state="secondary"),
+            El("button", (0.52, 0.80, 0.35, 0.06), confirm_text, state="primary"),
+        ],
+        ts=20.0,
+    )
+    assert actions._follow_confirm_cancel_button(v) is None
+    run = FakeHomeRun({"danger": v}, {})
+    with pytest.raises(actions.Failed, match="refusing to dismiss dangerous dialog"):
+        asyncio.run(run.home())
+    assert run.taps == []
+
+    # Dialog-less dangerous confirmation must also never hit the `使用期限確認` fallback.
+    v_nodlg = View([e for e in v.elements if e.kind != "dialog"], ts=21.0)
+    assert actions._follow_confirm_cancel_button(v_nodlg) is None
+    run_nodlg = FakeHomeRun({"danger": v_nodlg}, {})
+    with pytest.raises(actions.Failed, match="no way home"):
+        asyncio.run(run_nodlg.home())
+    assert run_nodlg.taps == []
+
+
+def test_wave73y_follow_confirm_never_taps_follow_when_cancel_missing_or_dim():
+    """If `キャンセル` is missing or dimmed on `フォロー確認`, fail closed and never tap `フォローする`."""
+    from gk.agent import actions
+
+    payload = _wave73y_paused50_follow_confirm_payload()
+    no_cancel = View.parse({
+        **payload,
+        "elements": [
+            e for e in payload["elements"]
+            if e.get("text") not in ("キャンセル", "LOADING")
+        ],
+    })
+    assert actions._follow_confirm_cancel_button(no_cancel) is None
+    run = FakeHomeRun({"follow": no_cancel}, {})
+    with pytest.raises(actions.Failed, match="has no 閉じる"):
+        asyncio.run(run.home())
+    assert run.taps == []
+
+    dim_cancel = View.parse({
+        **payload,
+        "elements": [
+            {**e, "state": "dim"} if e.get("text") == "キャンセル" else e
+            for e in payload["elements"]
+        ],
+    })
+    assert actions._follow_confirm_cancel_button(dim_cancel) is None
