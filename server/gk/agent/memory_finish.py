@@ -2911,7 +2911,9 @@ async def run_auto_memory(
                 if not is_generated_memory_detail(v):
                     pending_view = v
                     continue
-                chosen_pick = "after" if reroll_confirmed else "before"
+                # A reroll creates B, but the final detail can show either comparison winner.
+                if chosen_pick is None:
+                    chosen_pick = "after" if reroll_confirmed else "before"
                 next_btn = await _next_button(r, v)
                 if next_btn is None:
                     raise Failed(f"could not find 次へ on generated memory detail ({v.name})")

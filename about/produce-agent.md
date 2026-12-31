@@ -31,6 +31,9 @@ alone had a smaller, less certain effect than the choice of Kotone card.
 In normal play, you can [give missing cards a bonus](../docs/setup.md#optional-memory-targets-and-kotone-replay)
 when comparing the two generated memories. A bonus for an upgraded card applies
 only to that version. Remove targets after a hit if the inventory scan is stale.
+In the run summary, `rerolled` tells you whether the agent generated a second
+memory. Check `picked` to see which one it kept. `before` means the original
+memory and `after` means the second one.
 
 The experimental farm mode lets you name cards you want to see on Memory A.
 A plain name accepts either version. Add `+` to seek the upgrade. A base copy

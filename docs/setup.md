@@ -257,6 +257,21 @@ For viewer playback, use Node 22.18+ and run `cd web && node --test tests/audioP
 | アイドルへの道 early retire in road-clear | on by default (`retire=1`; `retire=0` plays every try out). Needs a target: master data (`<data dir>/master/road.json`) or an earlier result of the stage. Before a stage the ranked sets' games are checked (needs a ranking from 2026-12-10 on, which keeps `finals`; an older `-chosen.json` is re-ranked once from its cached reads, a few minutes, no taps); during a battle each search's rollouts are (docs/architecture.md, Battle timing, third pass: Early retire) | steps `stage N: rank R needs T; #1: P(reach) …` before each stage, and either `stage N: no memory set reaches rank R …; not playing it` (the run ends) or, mid-battle, `retire: T… no rollout of N reaches …` then the retire taps and the next try. stage_time counts retires on its `checks` line |
 | アイドルへの道 reach estimate | after the scout and the master extract: `GK_DATA=<data dir> nice -n 19 server/.venv/bin/python tools/exam/road_estimate.py --seeds 8 --budget 0.5 --jobs 4 --out <f.json>` (`--idols A,B`, `--stages 1-24`, `--from-cleared 2`, `--stop-after 3`, `--configs DIR` keeps the built configs; `--report f.json [g.json …]` reprints and merges runs). The 2026-12-09 runs are kept as `<data dir>/road/estimate/2026-12-09-*.json`. Run it while the game sits at home: ≤ 4 processes at nice 19 | a line per stage as its seeds finish (`P(pass)`, mean, the bar), then the table per idol (highest stage with P(pass) ≥ 0.5 / 0.8, stage 24's mean, caveats) and the per-stage detail. The method, the calibration on 氷渡香名江 and the 2026-12-09 results: docs/research/road-idol-estimates.md |
 
+### Audit recorded AccountGuard denials
+
+For each segment under `$GK_DATA/produce`, read `runs/<id>.json` and filter
+`guard_audit[].account_guard` to `mode=shadow` and `allowed=false`. Keep the
+parent audit entry's timestamp and label. Find the first recorded `input` in
+`evidence/<id>/events.jsonl` with `sent_at` at or after that timestamp. Join its
+`step` to `runs/<id>.jsonl` within the segment. Check that both timestamps fall
+in the step interval, that no two entries reuse the same input and that any
+recorded target text matches the audit label. Report ambiguous joins separately.
+
+Group by the step's `screen`, `gk.agent.account_guard.action_for(step_row)`,
+and the nested guard's `deny` and `reason`. Count every check even when one
+step chains many inputs. The planned-tap replay only evaluates the outer plan
+and can miss internal memory checks. See [Wave 76G](waves/wave-76g.md).
+
 ### Reconstruct weekly Produce evaluations
 
 The earlier recording predates campaign links. For the five verified files only, run `server/.venv/bin/python tools/agent/weekly_forecasts.py 20261212-092213 --legacy-agitato --write-sidecars`. This uses the [recorded stat ledger](../about/agitato-week-ledger.md), checks the identity, chronology and guard receipts, and publishes only the last segment’s sidecar. W8, W11 and W14 remain gaps. It never creates links for live resumption.

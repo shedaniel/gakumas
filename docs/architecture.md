@@ -3394,3 +3394,9 @@ Direct callers supply only unowned targets. Rust applies the constant before
 paired statistics and includes `target_bonus` only for a hit in the candidate
 breakdown and corresponding `produce_detail_a` or `produce_detail_b`. A target
 does not request regeneration, change payment rules or override manual choices.
+
+When the automatic comparison completes, `history[].memory_outcome.picked`
+and the `auto_memory_finish` recommendation retain `comparison.pick` through
+the final detail screen. Both `before` (A) and `after` (B) are valid when
+`rerolled` is true. Without a comparison, the detail screen infers the only
+available side from the reroll state.

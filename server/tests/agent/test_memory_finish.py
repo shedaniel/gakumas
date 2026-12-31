@@ -1160,11 +1160,11 @@ def _reroll_ticket_modal_view(ts: float = 801.0) -> View:
     )
 
 
-def _comparison_view(ts: float = 810.0) -> View:
+def _comparison_view(ts: float = 810.0, *, selected: str = "after") -> View:
     return _view(
         _el("text", "獲得するメモリーを選択してください", 0.12, 0.10, 0.76, 0.04),
-        _el("button", "再生成前", 0.12, 0.22, 0.30, 0.05, state="secondary"),
-        _el("button", "再生成後", 0.52, 0.22, 0.30, 0.05, state="selected"),
+        _el("button", "再生成前", 0.12, 0.22, 0.30, 0.05, state="selected" if selected == "before" else "secondary"),
+        _el("button", "再生成後", 0.52, 0.22, 0.30, 0.05, state="selected" if selected == "after" else "secondary"),
         _el("button", "決定", 0.33, 0.87, 0.34, 0.06, state="primary"),
         ts=ts,
     )
@@ -1190,7 +1190,8 @@ def test_memory_generate_reveal_screen_detection_and_safety_guards():
     assert memory_finish.is_memory_generate_screen(with_dialog) is False
 
 
-def test_post_reroll_transient_detail_waits_for_memory_generate_reveal_and_taps_seisei(monkeypatch):
+@pytest.mark.parametrize(("pick", "side"), [("before", "前"), ("after", "後")], ids=["before", "after"])
+def test_post_reroll_transient_detail_waits_for_reveal_and_preserves_pick(monkeypatch, tmp_path, pick, side):
     """Regression test for Run #11: after confirming `再生成する` (`メモリー再生成チケット`),
     a transient Memory A detail frame before `MEMORY / 生成` must NOT fail with
     `could not find 次へ on generated memory detail (「?」)` — both `run_auto_memory` and
@@ -1198,17 +1199,18 @@ def test_post_reroll_transient_detail_waits_for_memory_generate_reveal_and_taps_
     async def _no_sleep(_):
         return None
 
+    monkeypatch.setattr(memory_finish, "ARTIFACT_DIR", tmp_path)
     monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
     monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
 
     async def _fake_ensure_bundles(r, v, bundle_a, bundle_b, guard=None):
-        return v, {"main": v}, {"main": v}, "after"
+        return v, {"main": v}, {"main": v}, pick
 
     monkeypatch.setattr(memory_finish, "_ensure_comparison_bundles", _fake_ensure_bundles)
     monkeypatch.setattr(
         memory_finish,
         "compare_memories",
-        lambda a, b, **kw: {"pick": "after", "reason": "test pick after"},
+        lambda a, b, **kw: {"pick": pick, "reason": f"test pick {pick}"},
     )
 
     class _ReplayRun:
@@ -1244,8 +1246,10 @@ def test_post_reroll_transient_detail_waits_for_memory_generate_reveal_and_taps_
     # Transient old Memory A detail visible right after tapping 再生成する before MEMORY/生成 appears.
     transient_mem_a = _memory_a_detail_view(ts=803.0)
     gen_reveal = _memory_generate_reveal_view(ts=804.0)
-    compare = _comparison_view(ts=805.0)
-    confirm_after = _live_memory_confirm_modal(body="再生成後の内容でメモリーを生成します。", ts=806.0)
+    compare = _comparison_view(ts=805.0, selected=pick)
+    confirm = _live_memory_confirm_modal(body=f"再生成{side}の内容でメモリーを生成します。", ts=806.0)
+    # Wave 76G: the selected memory can reappear as a detail page after confirmation.
+    detail = _memory_a_detail_view(ts=806.5)
     summary = _view(
         _el("text", "プロデュース", 0.5426, 0.0104, 0.3796, 0.0583),
         _el("text", "完了", 0.6815, 0.0469, 0.1278, 0.0458),
@@ -1257,12 +1261,16 @@ def test_post_reroll_transient_detail_waits_for_memory_generate_reveal_and_taps_
 
     # 1. `run_auto_memory(mode="reroll")`: waits past transient Memory A, taps `生成`, finishes to Home.
     auto_run = _ReplayRun(
-        [mem_a, stage_tab, mem_a_after_stage, ticket_modal, transient_mem_a, gen_reveal, compare, confirm_after, summary, home],
+        [mem_a, stage_tab, mem_a_after_stage, ticket_modal, transient_mem_a, gen_reveal,
+         compare, confirm, detail, summary, home],
         {"mode": "auto", "plan": "ロジック"},
     )
-    res_auto = asyncio.run(memory_finish.run_auto_memory(auto_run, mode="reroll"))
+    res_auto = asyncio.run(memory_finish.run_auto_memory(auto_run, mode="reroll", data_dir=tmp_path))
     assert res_auto["rerolled"] is True
-    assert "finished produce-memory (after); Home verified" in res_auto["summary"]
+    assert res_auto["picked"] == res_auto["comparison"]["pick"] == pick
+    assert f"finished produce-memory ({pick}); Home verified" in res_auto["summary"]
+    assert auto_run.taps[-3][2] == f"confirm {pick} memory selection modal"
+    assert auto_run.taps[-2][2] == f"keep {pick} memory and continue"
     assert [lbl for lbl, _, _ in auto_run.taps] == [
         "ステージ",
         "プロデュース",
@@ -1271,6 +1279,7 @@ def test_post_reroll_transient_detail_waits_for_memory_generate_reveal_and_taps_
         "生成",
         "決定",
         "生成する",
+        "次へ",
         "次へ",
     ]
 

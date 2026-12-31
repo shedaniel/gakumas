@@ -17,6 +17,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 
 | Wave | Date | Title | Status | Commit | Summary / CRN | Report |
 |---|---|---|---|---|---|---|
+| 76G | 2027-01-01 | Memory pick reporting and Kanae guard audit | Verified offline | Report commit | Preserve the comparison winner through the final detail screen. Of 94 shadow denials, 73 were capability and 21 target. | [76G](wave-76g.md) |
 | 76F | 2027-01-01 | W9 training confirmation slide-in | Offline verified | Report commit | Preserve the pending review through the opening animation. Two fresh receipts and the typed guard verified 70P, 170 → 100. | [76F](wave-76f.md) |
 | 76E | 2027-01-01 | Joint 好印象 battle weights | Rejected | Report commit | Held-out paired Δ +30.81 ± 155.95 across 64 seeds. 白線 +246.97, 世界一可愛い私 −185.34, ガラクタロード 64 ties. | [76E](wave-76e.md) |
 | 76D | 2027-01-01 | Rental plan filter and refresh | Verified offline | Report commit | Duplicate rows preserve search progress. A gray checkbox permits one enable tap. | [76D](wave-76d.md) |
