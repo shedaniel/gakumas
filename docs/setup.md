@@ -1018,6 +1018,8 @@ GK_PY_SO="$PWD/target/release/libgk_py.so" PYTHONPATH="$PWD/server" \
   server/tests/agent/test_handlers.py server/tests/agent/test_ocr_noise_fuzz.py
 ```
 
+If the controller logs that `gk-py` lacks `offer_key_compare`, recovery parks without input. Rebuild the extension from the same checkout and verify `GK_PY_SO` as above. For the [Wave 75G](waves/wave-75g.md) battle and receipt checks, use the same pytest command with `server/tests/agent/test_road.py server/tests/agent/test_reward_transitions.py`. Supply the December 12 and 17 Agitato archives and current memory inventory. The two archived schedule tests use eligible memory slots from the current inventory because the saved indices change after a rescan. They check the transition and guard. The forecast score can differ from the archive.
+
 Live Produce enables recovery by default. Set `GK_RECOVERY_LADDER=0` in the controller environment before startup to disable it. Dry runs always skip recovery. Look in `$GK_DATA/produce/diagnostics/<run_id>/<seq>-<screen>-r7/` for a parked decision. Read `bundle.json` and use `View.parse(payload["views"][i])` from `gk.agent.scene` to reconstruct observation `i`. An optional `frame-i.png` comes from the matching perception receipt. Missing or overwritten source images leave a scene-only replay. Treat these bundles as local diagnostic data.
 
 #### Capture Produce evidence offline for later review

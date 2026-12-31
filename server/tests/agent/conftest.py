@@ -18,3 +18,19 @@ def no_masterdata_snapping():
     resolve.use_resolver(False)
     yield
     resolve.use_resolver(None)
+
+
+@pytest.fixture
+def rebind_archived_memories(monkeypatch):
+    """Keep the verified campaign setup but resolve memory slots against today's inventory."""
+    from gk.agent import terminal
+    from test_terminal import _live_plan_memories
+
+    setup_for = terminal.setup_for
+
+    def replay_setup(state):
+        setup = setup_for(state)
+        setup["memories"] = _live_plan_memories(setup["plan"], len(setup["memories"]))
+        return setup
+
+    monkeypatch.setattr(terminal, "setup_for", replay_setup)

@@ -20385,6 +20385,18 @@ async def produce_play(r: Run) -> str:
             except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
                 return f"stopped safely: campaign verification failed ({exc})"
             if not restored and opening == "popup_reward":
+                # A standalone reveal can classify directly as a popup. The legacy
+                # receive step logged confirm_card with no pick even for a drink.
+                last = _last_reward_input(state) or {}
+                rec = last.get("recommendation") or {}
+                if (
+                    (rec.get("action") == "confirm_drink"
+                     or (rec.get("action") == "confirm_card" and not rec.get("pick")))
+                    and _standalone_drink_reveal(first_view)
+                    and not _accepted_drink_receipt(first_view, state)
+                    and not _selected_drink_receive_receipt(first_view, state)
+                ):
+                    return "stopped safely: unverified receipt (missing matching reward transition)"
                 _replay_consult_bookkeeping(state)
             if not _campaign_week_matches(first_view, opening, state):
                 return "stopped safely: observed week disagrees with campaign checkpoint"

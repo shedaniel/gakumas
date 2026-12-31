@@ -63,8 +63,14 @@ class PopupRewardHandler:
                 return matches[0]
             return None
 
+        # A passive acquisition trigger may be reported as a gift target even when
+        # the card reveal supplies the only cue. It is evidence, never the card title.
+        has_card_announcement = p._has_card_action_announcement(view)
+        trigger_target = info.supply_gift_target is not None and "獲得時" in p._clean(info.supply_gift_target.text)
+        acquisition_trigger = trigger_target or any("獲得時" in p._clean(c) for c in info.cues)
+
         def _class_card_receipt_match() -> tuple[str | None, list[p.El], bool] | None:
-            if p._has_card_action_announcement(view):
+            if has_card_announcement:
                 return None
             if "class_card_receipt" in info.cues:
                 name = info.acquired_card
@@ -85,13 +91,13 @@ class PopupRewardHandler:
                     titles = [max(titles, key=lambda e: e.centre[1])]
                 return (name, titles, True)
             if (
-                ("pitem_popup" in info.cues or any("獲得時" in p._clean(c) for c in info.cues))
+                ("pitem_popup" in info.cues or acquisition_trigger)
                 and info.acquired_item is None
                 and not view.dialog
                 and not any(e.state == "primary" for e in view.all("button"))
                 and (
                     any(e.kind == "button" and p._clean(e.text) == "授業" for e in view.elements)
-                    or any("獲得時" in p._clean(c) for c in info.cues)
+                    or acquisition_trigger
                 )
                 and (
                     any("授業終" in p._clean(e.text) for e in view.elements)
@@ -119,7 +125,7 @@ class PopupRewardHandler:
                 if len(tiles) != 1:
                     return None
                 if (pair := _centered_class_card_pair(tiles[0], require_tile_text=True)) is not None:
-                    return (pair[0], [pair[1]], False)
+                    return (pair[0], [pair[1]], trigger_target)
             return None
 
         if (class_match := _class_card_receipt_match()) is not None:
@@ -136,6 +142,9 @@ class PopupRewardHandler:
                 return result
             if explicit_cue:
                 return result
+        if trigger_target and "card_popup" in info.cues and not has_card_announcement:
+            # Never fall through to the gift banner when title evidence is incomplete.
+            return result
         has_change_announcement = any(
             p._CARD_CHANGE_TO_RE.search(p._clean(c)) for c in info.cues
         ) or any(p._is_card_change_announcement(t) for t in p._announcement_texts(view)) or (
@@ -550,14 +559,10 @@ class PopupRewardHandler:
 
         non_toast_tiles = [t for t in p._popup_tiles(view) if not _is_passive_toast_thumbnail(t)]
         is_passive_trigger_gift = (
-            info.supply_gift_target is not None
-            and pitem_name is None
-            and card_popup_name is None
-            and not non_toast_tiles
-            and "獲得時" in p._clean(info.supply_gift_target.text)
+            trigger_target and pitem_name is None and card_popup_name is None and not non_toast_tiles
         )
         is_passive_trigger_toast = (
-            ("pitem_popup" in info.cues or any("獲得時" in p._clean(c) for c in info.cues) or is_passive_trigger_gift)
+            ("pitem_popup" in info.cues or acquisition_trigger)
             and pitem_name is None
             and card_popup_name is None
             and tap_next_el is None

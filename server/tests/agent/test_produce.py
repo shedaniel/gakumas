@@ -8669,10 +8669,6 @@ def test_run_battle_handoff_preserves_full_deck_and_signature_item(monkeypatch):
 
     monkeypatch.setattr(produce.road, "play_battle", fake_play_battle)
 
-    class _DummyRun:
-        async def step(self, msg, level="info"):
-            pass
-
     full_deck = [
         "ステップの基本", "ステップの基本", "視線の基本", "思考の基本",
         "タイミングの基本", "ステージングの基本", "眠気", "無自覚チャーム",
@@ -8696,7 +8692,7 @@ def test_run_battle_handoff_preserves_full_deck_and_signature_item(monkeypatch):
         "deck": full_deck[:5],
         "items": ["思い出のペンライト"],
     }
-    asyncio.run(produce._run_battle_handoff(_DummyRun(), st, is_lesson=True))
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([]), st, is_lesson=True))
     assert captured_specs[0] is not None
     assert "天性の才能" in captured_specs[0]["items"]
     assert len(st.deck) == 12
@@ -8713,7 +8709,7 @@ def test_run_battle_handoff_preserves_full_deck_and_signature_item(monkeypatch):
         "deck": updated_deck,
         "items": ["天性の才能+", "思い出のペンライト"],
     }
-    asyncio.run(produce._run_battle_handoff(_DummyRun(), st, is_lesson=True))
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([]), st, is_lesson=True))
     assert st.deck == updated_deck
     assert "天性の才能+" in st.items
     assert "天性の才能" not in st.items
@@ -8726,7 +8722,7 @@ def test_run_battle_handoff_preserves_full_deck_and_signature_item(monkeypatch):
         "deck": updated_deck[:4],
         "items": ["天性の才能", "初星ブレス"],
     }
-    asyncio.run(produce._run_battle_handoff(_DummyRun(), st, is_lesson=True))
+    asyncio.run(produce._run_battle_handoff(FakeProduceRun([]), st, is_lesson=True))
     assert st.deck == updated_deck
     assert "天性の才能+" in st.items
     assert "天性の才能" not in st.items
@@ -9264,6 +9260,10 @@ def test_tokubetsu_shido_waits_on_stale_and_partial_rows():
         _el("button", "×終了", 0.76, 0.82, 0.20, 0.06, state="secondary"),
         ts=8102.0,
     )
+    # A low HUD reading alone could be truncated. Every eligible tile must corroborate it.
+    assert produce.scout_scene(hub_low_p, st, deals=8)["planned_tap"] is None
+    for tile in hub_low_p.all("tile"):
+        hub_low_p.elements.append(El("text", tile.box, "Pポイント不足"))
     rep_exit = produce.scout_scene(hub_low_p, st, deals=8)
     assert rep_exit["recommendation"]["best"]["kind"] == "exit"
     assert rep_exit["planned_tap"]["label"] == "×終了"
@@ -11608,10 +11608,10 @@ def test_pdrink_overflow_disconnected_buttons_and_kana_fold_without_tiles():
     assert row.drink_name == "フレッシュビネガー"
 
 
-def test_post_final_exam_mv_uses_240_retry_budget_without_setting_persisted_post_produce(tmp_path: Path, monkeypatch):
-    """Passing W18 `exam_ranking` grants the 240-retry MV budget in memory (surviving 95 blank MV frames
+def test_post_final_exam_mv_uses_extended_retry_budget_without_setting_persisted_post_produce(tmp_path: Path, monkeypatch):
+    """Passing W18 `exam_ranking` grants the extended MV budget in memory (surviving more blank frames than usual
     into `event_choice`) while keeping persisted `state.post_produce` False until `result`;
-    W10 and failed W18 `exam_ranking` stay bounded at `UNKNOWN_LOADING_MAX_RETRIES` (85)."""
+    W10 and failed W18 `exam_ranking` stay bounded at `UNKNOWN_LOADING_MAX_RETRIES`."""
     sleeps: list[float] = []
 
     async def fake_sleep(seconds: float) -> None:
@@ -11676,7 +11676,11 @@ def test_post_final_exam_mv_uses_240_retry_budget_without_setting_persisted_post
             ts=ts,
         )
 
-    # 1. Passing W18 `exam_ranking` -> 95 empty MV frames -> `event_choice` (`post_produce` stays False) -> `result`.
+    over_loading_budget = produce.UNKNOWN_LOADING_MAX_RETRIES + 10
+    assert over_loading_budget < produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES
+    mv_max_steps = str(over_loading_budget + 30)
+
+    # 1. Passing W18 `exam_ranking` -> extended MV -> `event_choice` (`post_produce` stays False) -> `result`.
     d1 = tmp_path / "w18_pass"
     prior1 = produce.ProduceState(
         run_id="prior-w18-pass",
@@ -11695,27 +11699,27 @@ def test_post_final_exam_mv_uses_240_retry_budget_without_setting_persisted_post
 
     ts = 3000.0
     views1: list[View] = [_exam_pass(ts)]
-    for _ in range(95):
+    for _ in range(over_loading_budget):
         ts += 1.0
         views1.append(_view(ts=ts))
     views1.extend([_story(ts + 1.0), _result_eval(ts + 2.0), _result_done(ts + 3.0)])
 
     run1 = FakeProduceRun(
         views1,
-        args={"dry_run": "0", "idol": idol, "resume_campaign": prior1.run_id, "max_steps": "120"},
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior1.run_id, "max_steps": mv_max_steps},
         data_dir=d1,
     )
     summary1 = asyncio.run(produce.produce_play(run1))
     assert "produce complete: rank S, score 12,500" in summary1
     assert [lbl for lbl, _, _ in run1.taps] == ["次へ", "SKIP", "TAPで次へ", "完了"]
-    assert any(f"(95/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run1.steps)
+    assert any(f"({over_loading_budget}/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run1.steps)
     pre_result_saves = [(pp, scr) for rid, pp, scr in saved_snapshots if rid != prior1.run_id and scr != "result"]
     assert pre_result_saves
     assert all(pp is False for pp, _ in pre_result_saves)
     assert any(pp is True and scr == "result" for rid, pp, scr in saved_snapshots if rid != prior1.run_id)
 
     # 2. Resumed checkpoint whose `prior_history` already contains a passing W18 `exam_ranking`
-    #    also initializes `post_final_mv_budget=True` cleanly and survives 95 MV frames.
+    #    also initializes `post_final_mv_budget=True` cleanly and survives the same extended MV.
     d2 = tmp_path / "w18_resumed_mv"
     prior2 = produce.ProduceState(
         run_id="prior-w18-mv",
@@ -11733,20 +11737,20 @@ def test_post_final_exam_mv_uses_240_retry_budget_without_setting_persisted_post
     produce.save_run(d2, prior2)
     ts = 4000.0
     views2: list[View] = [_story(ts)]
-    for _ in range(95):
+    for _ in range(over_loading_budget):
         ts += 1.0
         views2.append(_view(ts=ts))
     views2.extend([_result_eval(ts + 1.0), _result_done(ts + 2.0)])
     run2 = FakeProduceRun(
         views2,
-        args={"dry_run": "0", "idol": idol, "resume_campaign": prior2.run_id, "max_steps": "120"},
+        args={"dry_run": "0", "idol": idol, "resume_campaign": prior2.run_id, "max_steps": mv_max_steps},
         data_dir=d2,
     )
     summary2 = asyncio.run(produce.produce_play(run2))
     assert "produce complete: rank S, score 12,500" in summary2
-    assert any(f"(95/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run2.steps)
+    assert any(f"({over_loading_budget}/{produce.UNKNOWN_POST_PRODUCE_LOADING_MAX_RETRIES})" in msg for _, msg in run2.steps)
 
-    # 3. Negative checks: W10 passing `exam_ranking` AND failed W18 `exam_ranking` still stop at 85.
+    # 3. Negative checks: W10 passing `exam_ranking` AND failed W18 `exam_ranking` still stop at the normal limit.
     for tag, week, first in (("w10_pass", 10, _exam_pass(5000.0)), ("w18_fail", 18, _exam_fail(6000.0))):
         d_neg = tmp_path / tag
         p_neg = produce.ProduceState(
@@ -11764,13 +11768,13 @@ def test_post_final_exam_mv_uses_240_retry_budget_without_setting_persisted_post
         produce.save_run(d_neg, p_neg)
         t_cur = first.ts
         v_neg: list[View] = [first]
-        for _ in range(95):
+        for _ in range(over_loading_budget):
             t_cur += 1.0
             v_neg.append(_view(ts=t_cur))
         v_neg.append(_story(t_cur + 1.0))
         r_neg = FakeProduceRun(
             v_neg,
-            args={"dry_run": "0", "idol": idol, "resume_campaign": p_neg.run_id, "max_steps": "120"},
+            args={"dry_run": "0", "idol": idol, "resume_campaign": p_neg.run_id, "max_steps": mv_max_steps},
             data_dir=d_neg,
         )
         out_neg = asyncio.run(produce.produce_play(r_neg))
@@ -19357,9 +19361,9 @@ def test_post_battle_handoff_arms_post_action_transition_for_buttonless_fade_in(
     assert saved["stamina"] == 19
     assert saved["stats"] == {"vo": 848, "da": 941, "vi": 807}
 
-    # Prolonged post-battle unknown fade-in (>= 8.0s) still stops safely.
+    # Prolonged post-battle unknown fade-in (16s) still stops safely.
     prolonged = [
-        _view(_el("text", "CP3", 0.0, 0.46, 0.04, 0.02), ts=1798044600.0 + i * 3.0)
+        _view(_el("text", "CP3", 0.0, 0.46, 0.04, 0.02), ts=1798044600.0 + i * 4.0)
         for i in range(5)
     ]
     r_stop = FakeProduceRun(
@@ -21071,9 +21075,9 @@ def test_consult_confirm_exit_arms_post_action_transition_for_support_trigger_an
     assert [e.get("wait_kind") for e in saved["history"][1:6]] == ["post-action transition"] * 5
     assert saved["history"][6]["screen"] == "week_schedule"
 
-    # Prolonged post-confirm_exit unknown animation (>= 8.0s) still stops safely.
+    # Prolonged post-confirm_exit unknown animation (16s) still stops safely.
     prolonged = [
-        _view(_el("text", "盛り上げ上手", 0.28, 0.48, 0.44, 0.04), ts=1798092500.0 + i * 3.0)
+        _view(_el("text", "盛り上げ上手", 0.28, 0.48, 0.44, 0.04), ts=1798092500.0 + i * 4.0)
         for i in range(5)
     ]
     r_stop = FakeProduceRun(
@@ -22968,7 +22972,7 @@ def test_wave67f_sole_option_incomplete_hud_run26_paused3_replay(tmp_path: Path)
     assert "stopped safely" not in summary
     assert len(r.taps) == 1
     assert r.taps[0][0] == "授業"
-    assert guard.check_tap("授業", list(r.taps[0][1]), paused_v)["decision"] == "allow"
+    assert guard.check_tap("授業", list(r.taps[0][2]), paused_v)["decision"] == "allow"
 
 
 def test_wave67f_multi_option_missing_stat_recovers_after_retries(monkeypatch):
@@ -23170,6 +23174,7 @@ def _wave67h_run26_paused4_view(ts: float = 1798531050.6772754) -> View:
     )
 
 
+@pytest.mark.usefixtures("rebind_archived_memories")
 def test_wave67h_run26_paused4_w3_missing_week_replay(tmp_path: Path):
     """Wave 67H: Run #26 W3 `week_schedule` (`中間まで 週`, `おでかけ` + `活動支給` after W2 `授業`)
     advances `st.week` `2 -> 3`, plans cleanly with no `unavailable school venue` error, and does not
@@ -23296,7 +23301,7 @@ def test_wave67h_run26_paused4_w3_missing_week_replay(tmp_path: Path):
     assert "stopped safely" not in summary
     assert len(r.taps) == 1
     assert r.taps[0][0] in ("おでかけ", "活動支給")
-    assert guard.check_tap(r.taps[0][0], list(r.taps[0][1]), paused_v)["decision"] == "allow"
+    assert guard.check_tap(r.taps[0][0], list(r.taps[0][2]), paused_v)["decision"] == "allow"
 
 
 def test_wave67h_consecutive_identical_schedule_weeks_and_hud_fallback(monkeypatch):
@@ -23658,7 +23663,7 @@ def test_wave67j_clipped_stamina_hud_run26_paused7_replay(tmp_path: Path, monkey
     assert "stopped safely" not in summary
     assert len(r.taps) == 1
     assert "レッスン" in r.taps[0][0]
-    assert guard.check_tap(r.taps[0][0], list(r.taps[0][1]), paused_v)["decision"] == "allow"
+    assert guard.check_tap(r.taps[0][0], list(r.taps[0][2]), paused_v)["decision"] == "allow"
 
 
 def test_wave67j_clipped_stamina_hud_negative_fail_closed():

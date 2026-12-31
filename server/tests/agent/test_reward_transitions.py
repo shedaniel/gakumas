@@ -181,6 +181,19 @@ def test_other_lesson_points_then_w16_drink_control(tmp_path, monkeypatch, reade
     assert not result["history"][-1]["planned_tap"]
 
 
+def test_w6_blank_tile_receipt_requires_both_titles_and_confirmation():
+    source = segment("135100")
+    state = p.ProduceState.from_dict(source)
+    state.history = source["history"][:17]
+    view, _ = saved(CLASS + "23582")
+    assert not view.all("tile")[0].text
+    result = asyncio.run(p._scout_live_scene(SimpleNamespace(), view, state, 4, p.ProduceGuard()))
+    assert result["screen"] == "popup_reward"
+    assert result["recommendation"] == {"action": "dismiss_popup", "receipt_only": True, "acquired_card": "楽観的+"}
+    assert result["planned_tap"]["label"] == "楽観的+"
+    assert state.deck == source["deck"]
+
+
 @pytest.mark.parametrize("fault", ["missing tile name", "different tile", "stale receipt", "no confirmation"])
 def test_w6_unverified_receipt_never_becomes_an_event_choice(fault):
     source = segment("135100")
@@ -189,6 +202,9 @@ def test_w6_unverified_receipt_never_becomes_an_event_choice(fault):
     view, _ = saved(CLASS + "21280")
     if fault == "missing tile name":
         view, _ = saved(CLASS + "23582")
+        # A blank tile is verified by two matching titles (Wave 47E). Lose one to remove corroboration.
+        assert not view.all("tile")[0].text
+        view.elements.remove(view.find("楽観的+", ("text",)))
     elif fault == "different tile":
         view.all("tile")[0].text = saved(CLASS + "17166")[0].find("アドリブ", ("tile",)).text
     elif fault == "stale receipt":
@@ -516,6 +532,7 @@ def test_replay_20261217_144033_toasts_wait_preserve_receipt_and_upgrade_talk_ti
     assert "トークタイム+" in result["deck"]
 
 
+@pytest.mark.usefixtures("rebind_archived_memories")
 def test_resume_campaign_20261217_144033_parked_upgrade_then_w7_schedule(tmp_path, monkeypatch):
     run_data, scenes, run_id = _archive_144033()
     if run_data is None:
@@ -1297,6 +1314,12 @@ def test_bare_mogumogu_teishoku_without_class_end_toast_and_confirm_receipt():
         assert out_cls["screen"] == "popup_reward"
         assert out_cls["recommendation"] == {"action": "dismiss_popup", "receipt_only": True, "acquired_card": "深呼吸"}
         assert out_cls["planned_tap"] is not None and out_cls["planned_tap"]["label"] == "深呼吸"
+        assert st_cls.deck == ["アドリブ", "深呼吸"]
+        incomplete = deepcopy(cls_bare)
+        incomplete.elements.remove(incomplete.find("深呼吸", ("text",)))
+        assert p.scout_scene(incomplete, st_cls)["planned_tap"] is None
+        st_cls.prior_history.clear()
+        assert p.scout_scene(cls_bare, st_cls)["planned_tap"] is None
 
 
 def test_supply_passive_trigger_toasts_and_genuine_gifts_and_muga_split():

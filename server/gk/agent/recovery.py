@@ -236,6 +236,9 @@ async def recover(r, view, report, state, ladder, why: Uncertainty, ctx) -> Step
         ladder.frames.append(produce_evidence.scene_image(raw, current, state.run_id))
 
     observe(view)
+    if not callable(getattr(terminal._rust.load(), "offer_key_compare", None)):
+        p.log.warning("Parking Produce recovery because loaded gk-py lacks offer_key_compare")
+        ladder.rung = Rung.PARK
     try:
         while ladder.rung < Rung.PARK and not _excluded(view, report, state, why, ctx.guard):
             rung = ladder.rung

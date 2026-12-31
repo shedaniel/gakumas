@@ -17,6 +17,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 
 | Wave | Date | Title | Status | Commit | Summary / CRN | Report |
 |---|---|---|---|---|---|---|
+| 75G | 2026-12-31 | Repair battle mocks and reward replays | Verified offline | See report | Road and reward transitions passed 255 tests. Preserved receipt and recovery stops. Separate Produce failures tracked in the report. | [75G](wave-75g.md) |
 | 75F | 2026-12-31 | Fast memory farm mode | Local, offline | Report commit | Stronger W17 fixture gained both offered targets and cleared 58/64 vs 61/64 normal. Both arms failed the weaker fixture. | [75F](wave-75f.md) |
 | 75D | 2026-12-31 | Semantic offers and bounded recovery | Verified offline | See report | 22 archived scenes. Six fresh votes, one consult exit, 15 parks and zero mismatched targets. | [75D](wave-75d.md) |
 | 75C | 2026-12-31 | Capability-based AccountGuard | Implemented offline | See report | Rust authorization and Python action mapping behind the mandatory legacy guard. Shadow rollout logs mismatches and blocks account danger. | [wave-75c.md](wave-75c.md) |

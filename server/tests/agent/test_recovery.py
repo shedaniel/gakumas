@@ -79,6 +79,15 @@ def test_guard_boundaries(category, monkeypatch):
     assert attempts == ([Rung.FRESH_VOTE, Rung.REREAD] if category in rc._READ_ONLY else [])
 
 
+def test_missing_offer_comparator_parks_before_rereading(monkeypatch, caplog):
+    run = Replay(pause(14))
+    monkeypatch.delattr(terminal._rust.load(), "offer_key_compare", raising=False)
+    step = recover(run.view, "week_schedule", run=run)
+    assert step.rung == Rung.PARK and step.report is None
+    assert not run.reads
+    assert "offer_key_compare" in caplog.text
+
+
 def test_disabled_and_stop(monkeypatch, tmp_path):
     run = Replay(pause(14))
     assert recover(run.view, "week_schedule", run=run, action="stop_unsafe").rung == Rung.PARK

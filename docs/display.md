@@ -2,6 +2,10 @@
 
 The game needs an X server with DRI3 and Present, and a real GPU behind it. This page records what works and every dead end found so far, so nobody has to bisect it again.
 
+## Overlapping card receipts
+
+In the December 12 Agitato W6 archive, frame `1797083523582` has a blank tile and two matching centered titles. Losing the tile text alone does not make that receipt ambiguous. The second title and the confirmed pick still identify the card. A passive `獲得時` item description can also overlap the card and appear as the gift target even when the classifier reports only `card_popup`. Following that target selected the description in the offline replay. Use the lower corroborated card title for the verified receipt. See [Wave 75G](waves/wave-75g.md).
+
 ## P-item reward and console evidence
 
 The archived 20261212-110428 Agitato run, week 5 step 19, records the 仲良しアルバム reward popup at 469 Vocal and 23/36 HP. The 20261212-164107 snapshot lists it in inventory. This proves acquisition only. The leading ？ in the reported description is also how RuleView marks unknown text. Matching it as part of the event name fails, and the displayed unknown fragment omits the master limit. The pinned row `pitem_01-3-362-0` specifies two uses per produce. Support `s_card-3-0122` (こんなお写真もありますわ) grants it via the level 1 event. Level 20 grants +20 Vocal separately, and level 40 upgrades a random skill card. Neither changes the item's own reward.

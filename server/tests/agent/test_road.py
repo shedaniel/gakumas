@@ -1,13 +1,20 @@
 """アイドルへの道 readers: the pure parsing parts, on OCR elements shaped like the live screens'."""
 import random
+from itertools import chain, repeat
+from unittest.mock import create_autospec
 
 import pytest
 
 from gk.agent import road
+from gk.agent.road import wait_ready as real_wait_ready
 from gk.exam import sim
 
 DECK = ["本番前夜", "鮮やかに咲く花+", "幸せのおまじない+", "手拍子", "手拍子+", "POW!+", "輝くキミへ"]
 
+
+def scripted_wait_ready(huds):
+    """Validate calls against the real signature and report battle end once the HUDs run out."""
+    return create_autospec(real_wait_ready, side_effect=chain(huds, repeat(None)))
 
 
 # The state-machine tests stub the click transport. Image-target tests exercise the real resolvers.
@@ -872,8 +879,7 @@ def test_play_battle_runs_with_target_and_other_objectives(tmp_path, monkeypatch
             None,
         ])
 
-        async def fake_wait_ready(r, names, timeout=60, allow_empty=False, _it=huds):
-            return next(_it, None)
+        fake_wait_ready = scripted_wait_ready(huds)
 
         monkeypatch.setattr(road, "wait_ready", fake_wait_ready)
 
@@ -1230,10 +1236,7 @@ def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_na
         return View([El("text", (0.2, 0.2, 0.6, 0.08), "1位 1000Pt"),
                      El("text", (0.2, 0.7, 0.6, 0.08), "CLEAR")], 1)
 
-    it = iter(huds)
-
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(it, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     monkeypatch.setattr(road, "read_piles", fake_read_piles)
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
@@ -1451,8 +1454,7 @@ def test_play_battle_executes_p_drink_without_ending_turn(tmp_path, monkeypatch)
     # 2 setup reads + T1 (drink) + T1 again (same turns_left=2, after drink) + end
     huds = iter([hud_t1, hud_t1, hud_t1, hud_t1, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     async def fake_read_hud(r, names):
         return dict(hud_t1, skip=True, frame=road.np.zeros((road.H, road.W, 3), dtype=road.np.uint8))
@@ -1599,8 +1601,7 @@ def test_play_battle_lesson_mode_exits_cleanly_on_perfect(tmp_path, monkeypatch,
     # Early exit after T1 play (turns_left was 3, battle ends on PERFECT before turns_left == 0)
     huds = iter([hud_t1, hud_t1, hud_t1, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     monkeypatch.setattr(search, "evaluate", capture_eval)
     monkeypatch.setattr(road, "read_piles", fake_read_piles)
@@ -1832,8 +1833,7 @@ def test_play_battle_wrong_lifts_never_confirms_wrong_card_and_returns_deck_item
     # 2 setup reads + 3 wrong-lift retries (wrong_lifts 0, 1, 2 -> refused) + 1 verified play (表情の基本) + end
     huds = iter([hud_t1, hud_t1, hud_t1, hud_t1, hud_t1, hud_t1, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     monkeypatch.setattr(search, "evaluate", fake_evaluate)
     monkeypatch.setattr(road, "read_piles", fake_read_piles)
@@ -1956,8 +1956,7 @@ def test_play_battle_lesson_advances_turns_with_unreadable_hud(tmp_path, monkeyp
     # 2 setup reads + T1 + T2(first+second) + T3(first+second) + T4(first+second) + end
     huds = iter([h1, h1, h1, h2, h2, h3, h3, h4, h4, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     monkeypatch.setattr(road, "read_piles", fake_read_piles)
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
@@ -2082,8 +2081,7 @@ def test_play_battle_lesson_extra_play_and_swallowed_play_stay_on_same_turn(tmp_
     # 2 setup + T1(大胆不敵) + T1(表情の基本 -> swallowed) + T1(SKIP) + T2(first+second, 表現の基本) + end
     huds = iter([h1, h1, h1, h1_after_extra, h1_swallowed, h2, h2, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     monkeypatch.setattr(road, "read_piles", fake_read_piles)
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
@@ -2206,8 +2204,7 @@ def test_play_battle_lesson_real_search_advances_and_scores_instead_of_skip_loop
     # 3-turn lesson: 2 setup + T1 + T2(first+second) + T3(first+second) + end
     huds = iter([h1, h1, h1, h2, h2, h3, h3, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     monkeypatch.setattr(road, "read_piles", fake_read_piles)
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
@@ -2413,8 +2410,7 @@ def test_play_battle_populates_drinks_from_live_screen_when_caller_passes_empty(
               "rivals": [], "hand_count": 3, "hand_partial": False, "frame": None}
     huds = iter([hud_t1, hud_t1, hud_t1, hud_t1, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     async def fake_read_hud(r, names):
         return dict(hud_t1, skip=True, frame=road.np.zeros((road.H, road.W, 3), dtype=road.np.uint8))
@@ -2966,8 +2962,7 @@ def test_play_battle_falls_back_to_drag_and_remembers_for_battle(tmp_path, monke
     # 2 setup + T1 (表現の基本) + T2 (first+second, アピールの基本) + end
     huds = iter([h1, h1, h1, h2, h2, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     monkeypatch.setattr(road, "read_piles", fake_read_piles)
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
@@ -3185,8 +3180,7 @@ def test_drag_card_includes_press_and_release_holds_and_skips_select_card(tmp_pa
 
     huds = iter([h1, h1, h1, h2, h2, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     async def fake_read_piles(r, cat, items):
         return {"手札": deck[:3], "山札": deck[3:], "捨札": [], "除外": [], "counts": {}, "items": {}}
@@ -3536,8 +3530,7 @@ def test_play_battle_wrong_lift_updates_verified_slot_and_researches(tmp_path, m
     # 2 setup reads + 1 wrong lift + 1 corrected play (視線の基本) + end
     huds = iter([hud_t1, hud_t1, hud_t1, hud_t1, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     monkeypatch.setattr(search, "evaluate", fake_evaluate)
     monkeypatch.setattr(road, "read_piles", fake_read_piles)
@@ -4007,8 +4000,7 @@ def test_play_battle_produce_exam_injects_gimmicks_target_and_signature_item(tmp
     }
     huds = iter([hud_t3, hud_t3, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     monkeypatch.setattr(road, "read_piles", fake_read_piles)
     monkeypatch.setattr(road, "read_customs", fake_read_customs)
@@ -4337,8 +4329,7 @@ def test_play_battle_isolates_current_json_across_lesson_and_midterm(tmp_path, m
     }
     huds = iter([hud_t2, hud_t2, None])
 
-    async def seq_wait_ready(r, names, timeout=60, allow_empty=False):
-        return next(huds, None)
+    seq_wait_ready = scripted_wait_ready(huds)
 
     monkeypatch.setattr(road, "wait_ready", seq_wait_ready)
     done_view = View([
@@ -4905,15 +4896,11 @@ def test_needs_selection_scene_and_lesson_opening_reuse(tmp_path, monkeypatch):
         "exact_slots": True, "slot_source": "labels", "double_checked": True,
         "select": False, "skip": True, "rivals": [], "frame": None,
     }
-    wait_calls = 0
     selection_calls = 0
     scene_descs = []
     huds = iter([h1, h1, None])
 
-    async def fake_wait_ready(r, names, timeout=60, allow_empty=False):
-        nonlocal wait_calls
-        wait_calls += 1
-        return next(huds, None)
+    fake_wait_ready = scripted_wait_ready(huds)
 
     async def fake__scene(pred, desc="", timeout=12.0):
         scene_descs.append(desc)
@@ -4955,7 +4942,7 @@ def test_needs_selection_scene_and_lesson_opening_reuse(tmp_path, monkeypatch):
     ))
     assert res.startswith("CLEAR:")
     # 1 opening + 1 post-read_piles + 1 after T1 play (battle over -> None); NO redundant T1 wait_ready!
-    assert wait_calls == 3
+    assert fake_wait_ready.await_count == 3
     assert selection_calls == 0
     assert scene_descs == []
 
@@ -5369,7 +5356,7 @@ def test_reconcile_drink_boost_extract_skips_lesson_event_icon_and_reads_half_co
     async def fake_poke(x, y):
         poked.append((x, y))
 
-    async def fake_read_popup_texts(r, max_scrolls, at, to_end=False):
+    async def fake_read_popup_texts(r, scrolls, at, notches=6, to_end=False):
         # Poking the circular event icon opens the event popup (no statuses);
         # only poking the real status diamond opens the status list popup.
         assert poked and poked[-1][1] >= 200
@@ -6261,11 +6248,9 @@ def test_play_battle_lesson_swallowed_skip_recovers_and_bounds_retries(tmp_path,
         }
 
     def run_scenario(wait_seq):
-        seq = list(wait_seq)
         skip_taps = []
 
-        async def fake_wait_ready(r, names, timeout=30, allow_empty=False, *, prior=None):
-            return seq.pop(0) if seq else None
+        fake_wait_ready = scripted_wait_ready(wait_seq)
 
         async def fake_read_piles(r, names, item_names=()):
             return {"手札": deck[:3], "山札": deck[3:], "捨札": [], "除外": [],
