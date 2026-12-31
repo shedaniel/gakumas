@@ -666,3 +666,39 @@ class PopupRewardHandler:
             }
             result["planned_tap"] = None
         return result
+
+    async def reread(self, r, view, state, why):
+        from gk.agent import produce as p
+
+        # Only replace a partial passive prompt with a verified full reading.
+        reader = getattr(getattr(r, "service", None), "reader", None)
+        hints = [e for e in view.elements if e.kind in ("button", "text")
+                 and ("タップ" in e.text or "TAP" in e.text.upper())]
+        if reader and len(hints) == 1 and not p._find_tap_to_next_el(view):
+            text = await p._reread_crop_text(await r.frame(), hints[0].box, reader, scale=2)
+            if text and p._is_tap_to_next_text(text):
+                return p.replace(view, elements=[p.replace(e, text=text) if e is hints[0] else e
+                                                 for e in view.elements])
+        return view
+
+    def fallback(self, rung, view, info, state, why):
+        from gk.agent import produce as p
+        from gk.agent.recovery import Rung
+        from .base import empty_report
+
+        if (rung != Rung.SAFE_DEFAULT or view.dialog or p._is_blocked_reward_view(view)
+                or state.pending_change or state.pending_delete or p._has_card_action_announcement(view)
+                or info.acquired_card or info.acquired_item):
+            return None
+        controls = [e for e in view.elements if e.kind in ("button", "tile", "icon")
+                    or p._is_tap_to_next_text(e.text)]
+        if len(controls) != 1:
+            return None
+        el = controls[0]
+        if not (p._is_tap_to_next_text(el.text)
+                or (el.kind == "button" and p._clean(el.text) == "次へ")):
+            return None
+        result = empty_report(info)
+        result.update(recommendation=dict(action="dismiss_popup", cues=list(info.cues)),
+                      planned_tap=dict(label=el.text, point=list(el.centre), reason="advance sole reward prompt"))
+        return result

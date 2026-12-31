@@ -56,3 +56,9 @@ def fuzz_scene(scene: View, rng: Random, noise: Noise = Noise()) -> View:
             text += rng.choice(SUFFIXES)
         elements.append(replace(el, kind=kind, text=text, box=box))
     return replace(scene, elements=elements)
+
+
+def bundle_views(folder: Path) -> list[View]:
+    """Read a local parked decision using the same detector format as pause()."""
+    raw = json.loads((folder / "bundle.json").read_text(encoding="utf-8"))
+    return [View.parse(scene) for scene in raw["views"]]

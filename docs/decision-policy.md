@@ -16,6 +16,10 @@ User instructions such as a chosen idol or a scripted experiment constrain the t
 
 The checks below are proposed comparisons, not results. Source names within each section are relative to its linked directory.
 
+## Bounded recovery decisions
+
+`POLICY[RECOVERY-01]` applies after ordinary planning stalls. One default per screen visit and six per campaign limit the effect of repeated uncertain reads. Use visible legal schedule controls with corroborated tracked HUD values, prefer resolved enabled event answers costing zero P and then use their calculated ranking, and leave an ordinary consult without buying. A reward can advance only on its sole verified prompt. For a free deck picker reuse the local ranking and require the selected slot to agree before confirmation. A default can miss a better paid answer, a valuable purchase or an unresolved card. Compare identical saved screens with recovery disabled and enabled, check selected slots, receipts and budget across resumes, and measure paired final scores before changing the limits. The archived pauses test safety and coverage only.
+
 ## Replacement checklist
 
 Search for the exact marker in the linked files. Multiple sites can implement one decision. The [desktop audit](#desktop-choices-before-and-after-ranking) and [simulator assumptions](#simulator-assumptions-that-can-change-the-winner) give additional scope and failure cases. The priorities below are a proposed order for investigation, based on exposure and how directly a choice can change the result. They do not predict gains.

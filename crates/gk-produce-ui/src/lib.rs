@@ -6,6 +6,7 @@ pub mod account_guard;
 pub mod event;
 pub mod guard;
 pub mod ocr_norm;
+pub mod offer_key;
 pub mod screen;
 pub mod training_receipt;
 

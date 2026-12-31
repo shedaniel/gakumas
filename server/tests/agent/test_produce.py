@@ -26357,7 +26357,6 @@ def test_wave70r_week_schedule_tap_label_matching_and_fail_closed():
     from types import SimpleNamespace as NS
     from unittest.mock import patch
     from gk.agent import terminal
-    from gk.agent.actions import Failed
 
     # Positive: benign `week_schedule` OCR dot/punctuation/kana jitter on the same tile.
     for a, b in (
@@ -26478,8 +26477,9 @@ def test_wave70r_week_schedule_tap_label_matching_and_fail_closed():
         patch.object(terminal._rust.load(), "produce_terminal", return_value=fake_eval),
         patch.object(produce, "_scout_live_scene", make_scout_stub("Voレッスン", [0.7240, 0.8438])),
     ):
-        with pytest.raises(Failed, match="campaign offer changed during calculation"):
-            asyncio.run(terminal.scout(NS(scene=read_fresh, step=step), old, make_state(), 16, guard))
+        _, held = asyncio.run(terminal.scout(NS(scene=read_fresh, step=step), old, make_state(), 16, guard))
+        assert held["planned_tap"] is None
+        assert held["recommendation"]["action"] == "wait_offer_changed"
 
 
 def test_wave70r_run29_w14_saved_frame_replay(tmp_path):
@@ -27504,7 +27504,6 @@ def test_wave72t_transient_cached_key_flicker_debounced_and_sustained_fails_clos
     from types import SimpleNamespace as NS
     from unittest.mock import patch
     from gk.agent import terminal
-    from gk.agent.actions import Failed
 
     def make_state():
         return produce.ProduceState(
@@ -27608,10 +27607,11 @@ def test_wave72t_transient_cached_key_flicker_debounced_and_sustained_fails_clos
          patch.object(terminal._rust, "resolve_policy_model", return_value=None), \
          patch.object(terminal._rust, "load", return_value=fake_rust), \
          patch.object(produce, "_scout_live_scene", scout_pair):
-        with pytest.raises(Failed, match="campaign offer changed during calculation"):
-            asyncio.run(terminal.scout(run_fail, NS(ts=base_ts, kind="a"), st_fail, 8, guard))
+        _, held = asyncio.run(terminal.scout(run_fail, NS(ts=base_ts, kind="a"), st_fail, 8, guard))
+        assert held["planned_tap"] is None
+        assert held["recommendation"]["action"] == "wait_offer_changed"
 
-    # 3. Fail-closed: sustained planned-tap mismatch with matching keys STILL aborts.
+    # 3. Fail-closed: sustained planned-tap mismatch with matching keys holds input.
     counter_t = [0]
 
     async def read_fresh_tap(want, what):
@@ -27631,8 +27631,9 @@ def test_wave72t_transient_cached_key_flicker_debounced_and_sustained_fails_clos
          patch.object(terminal._rust, "resolve_policy_model", return_value=None), \
          patch.object(terminal._rust, "load", return_value=fake_rust), \
          patch.object(produce, "_scout_live_scene", scout_bad_tap):
-        with pytest.raises(Failed, match="campaign offer changed during calculation"):
-            asyncio.run(terminal.scout(run_tap, NS(ts=base_ts, kind="pre"), st_tap, 8, guard))
+        _, held = asyncio.run(terminal.scout(run_tap, NS(ts=base_ts, kind="pre"), st_tap, 8, guard))
+        assert held["planned_tap"] is None
+        assert held["recommendation"]["action"] == "wait_offer_changed"
 
 
 def test_wave72t_schedule_sp_view_ocr_label_variants_and_paused19_replay(tmp_path):

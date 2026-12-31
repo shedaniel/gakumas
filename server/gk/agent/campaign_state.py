@@ -20,7 +20,7 @@ DURABLE = (
     "known_plan", "deck", "items", "custom_cards", "custom_card_slots", "custom_receipts", "consult_upgrade_count",
     "consult_delete_count", "tokubetsu_customize_count", "offer_rerolls_page", "rest_weeks",
     "challenge_triggers", "school_weeks", "week_completed",
-    "setup_challenge_equipped", "growth_reading", "midterm_result", "offer_rerolls_used",
+    "setup_challenge_equipped", "growth_reading", "midterm_result", "offer_rerolls_used", "degraded_choices",
     "final_visit_confirmed", "slot20_done", "setup_rental_picked", "setup_challenge_items_done",
 )
 
@@ -235,7 +235,7 @@ def attach_shop(data, state, sources):
     state.campaign_sources = list(sources)
     state.prior_history = [h for r in records for h in r.get("history", [])]
     state.resume_evidence = {"segment": sources[-1], "deck": {"source": "shop_receipt"}}
-    for key in ("terminal_version", "offer_rerolls_used", "offer_rerolls_page", "final_visit_confirmed", "slot20_done",
+    for key in ("terminal_version", "degraded_choices", "offer_rerolls_used", "offer_rerolls_page", "final_visit_confirmed", "slot20_done",
                 "custom_card_slots", "custom_receipts", "setup_rental_picked", "setup_challenge_items_done"):
         if key in records[-1]:
             setattr(state, key, deepcopy(records[-1][key]))

@@ -118,7 +118,6 @@ def test_slow_decision_rebinds_fresh_target_and_never_recalculates_changed_balan
     import asyncio
     import time
     from gk.agent import produce
-    from gk.agent.actions import Failed
     calls = []
     def calculate(master, rules, request, setup, model):
         calls.append(request)
@@ -153,19 +152,13 @@ def test_slow_decision_rebinds_fresh_target_and_never_recalculates_changed_balan
         asyncio.run(terminal.scout(run, fresh, state, 32, guard))
         assert len(calls) == 1
         # A large shift (>0.03) rejects the fresh target as a moved/changed offer.
-        try:
-            asyncio.run(terminal.scout(NS(scene=make_reader(.7, "削除 100"), step=step, change=False), old, state, 32, guard))
-        except Failed:
-            pass
-        else:
-            raise AssertionError("shifted offer accepted")
+        _, held = asyncio.run(terminal.scout(NS(scene=make_reader(.7, "削除 100"), step=step, change=False), old, state, 32, guard))
+        assert held["planned_tap"] is None
+        assert held["recommendation"]["action"] == "wait_offer_changed"
         # Persistent balance drift fails closed after bounded replanning without mutating state.
-        try:
-            asyncio.run(terminal.scout(NS(scene=make_reader(.22, "削除 100"), step=step, change=True), old, state, 32, guard))
-        except Failed as exc:
-            assert str(exc) == "campaign inputs changed during calculation"
-        else:
-            raise AssertionError("changed balance accepted")
+        _, held = asyncio.run(terminal.scout(NS(scene=make_reader(.22, "削除 100"), step=step, change=True), old, state, 32, guard))
+        assert held["planned_tap"] is None
+        assert held["recommendation"]["action"] == "wait_offer_changed"
         assert state.p_points == 150 and len(calls) == 2 + terminal._INPUT_CHANGE_REPLAN_LIMIT + 1
 
 
@@ -1346,14 +1339,12 @@ def test_scout_replans_on_transient_input_settle_and_fails_on_persistent_drift()
     1. Transient input settle (`p_points` 0 -> 80 after dismissing 獲得Pポイント) retries cleanly,
        re-simulates on the fresh settled inputs, and executes on the verified fresh state.
     2. Persistent input drift past `_INPUT_CHANGE_REPLAN_LIMIT` still fails closed with
-       `Failed("campaign inputs changed during calculation")` without mutating `state`.
+       `wait_offer_changed` without mutating `state`.
     3. Slash-misread `"39145"` stamina + `"80"` P-points on W4 card_pick parses cleanly.
     """
     import asyncio
     import time
-    import pytest
     from gk.agent import produce
-    from gk.agent.actions import Failed
     from gk.agent.scene import El, View
 
     # 3. Verify W4 post-lesson card_pick HUD (`39145` stamina + `80` P-points) parses cleanly.
@@ -1441,8 +1432,9 @@ def test_scout_replans_on_transient_input_settle_and_fails_on_persistent_drift()
             return v
 
         run_drift = NS(scene=read_drifting, step=step)
-        with pytest.raises(Failed, match="campaign inputs changed during calculation"):
-            asyncio.run(terminal.scout(run_drift, NS(ts=1.0, p_points=0), st_drift, 32, guard))
+        _, held = asyncio.run(terminal.scout(run_drift, NS(ts=1.0, p_points=0), st_drift, 32, guard))
+        assert held["planned_tap"] is None
+        assert held["recommendation"]["action"] == "wait_offer_changed"
         assert st_drift.p_points == 0
         assert len(rust_p_points) == terminal._INPUT_CHANGE_REPLAN_LIMIT + 1
 
@@ -1916,9 +1908,7 @@ def test_event_choice_campaign_offer_icon_prefix_jitter_and_fail_closed():
     still fail closed."""
     import asyncio
     import time
-    import pytest
     from gk.agent import produce
-    from gk.agent.actions import Failed
 
     assert terminal._event_choice_labels_equivalent("日 楽しい戦国時代を", "楽しい戦国時代を")
     assert terminal._event_choice_labels_equivalent("□ 楽しい戦国時代を", "楽しい戦国時代を")
@@ -2001,7 +1991,7 @@ def test_event_choice_campaign_offer_icon_prefix_jitter_and_fail_closed():
             assert rep["planned_tap"]["label"] == ("楽しい戦国時代を" if planned_is_choice0 else "幕末の動乱を")
             assert len(rust_calls) == 1
 
-    # 2. Pre-cached clean key + jittered pre-sim key STILL passes `_keys_equivalent`.
+    # 2. Pre-cached clean key + jittered pre-sim key shares one evaluation.
     st_cached = make_state()
     with (
         patch.object(terminal, "setup_for", return_value={}),
@@ -2010,10 +2000,9 @@ def test_event_choice_campaign_offer_icon_prefix_jitter_and_fail_closed():
     ):
         _, _, clean_key = terminal.comparison_inputs(st_cached, make_specs("楽しい戦国時代を"), 8)
         _, _, jitter_key = terminal.comparison_inputs(st_cached, make_specs("日 楽しい戦国時代を"), 8)
-        assert clean_key != jitter_key
-        assert terminal._keys_equivalent([jitter_key], [clean_key])
+        assert clean_key == jitter_key
 
-    # 3. Genuine changes (different choice text, different choice count, or different preview effects) FAIL CLOSED.
+    # 3. Only choice count and effects affect the evaluation key.
     with (
         patch.object(terminal, "setup_for", return_value={}),
         patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
@@ -2023,13 +2012,12 @@ def test_event_choice_campaign_offer_icon_prefix_jitter_and_fail_closed():
         _, _, diff_text_key = terminal.comparison_inputs(st_cached, make_specs("別の選択肢です"), 8)
         _, _, diff_count_key = terminal.comparison_inputs(st_cached, make_specs("楽しい戦国時代を", drop_last=True), 8)
         _, _, diff_eff_key = terminal.comparison_inputs(st_cached, make_specs("楽しい戦国時代を", stats0=[0, 40, 0]), 8)
-        assert not terminal._keys_equivalent([base_key], [diff_text_key])
-        assert not terminal._keys_equivalent([base_key], [diff_count_key])
-        assert not terminal._keys_equivalent([base_key], [diff_eff_key])
+        assert base_key == diff_text_key
+        assert base_key != diff_count_key
+        assert base_key != diff_eff_key
 
         # End-to-end `terminal.scout` fails closed on genuine offer or planned-tap changes.
         for mutated_specs, mutated_tap, seed_cache in (
-            (make_specs("別の選択肢です"), "幕末の動乱を", True),
             (make_specs("楽しい戦国時代を", drop_last=True), "幕末の動乱を", True),
             (make_specs("楽しい戦国時代を", stats0=[0, 40, 0]), "幕末の動乱を", True),
             (make_specs("楽しい戦国時代を"), "別の選択肢です", False),
@@ -2053,8 +2041,9 @@ def test_event_choice_campaign_offer_icon_prefix_jitter_and_fail_closed():
 
             run_fail = NS(scene=read_fresh_changed, step=step, campaign_estimates=pre_cache)
             with patch.object(produce, "_scout_live_scene", scout_changed):
-                with pytest.raises(Failed, match="campaign offer changed during calculation"):
-                    asyncio.run(terminal.scout(run_fail, NS(ts=1.0, kind="pre"), st_fail, 8, guard))
+                _, held = asyncio.run(terminal.scout(run_fail, NS(ts=1.0, kind="pre"), st_fail, 8, guard))
+                assert held["planned_tap"] is None
+                assert held["recommendation"]["action"] == "wait_offer_changed"
 
 
 def test_event_choice_short_label_icon_jitter_and_prior_history_resume():
@@ -3384,9 +3373,8 @@ def test_event_choice_trailing_truncation_equivalence_and_fail_closed():
     import asyncio
     import time
     from pathlib import Path
-    import pytest
     from gk.agent import produce
-    from gk.agent.actions import El, Failed, View
+    from gk.agent.actions import El, View
     from gk.agent.produce_guard import ProduceGuard
 
     # 1. Symmetric positive cases: 1-char trailing truncation on >=4-char labels (with optional icon prefix).
@@ -3529,7 +3517,7 @@ def test_event_choice_trailing_truncation_equivalence_and_fail_closed():
 
     # 4. Warm-cache Step 11 -> Step 12: pre-cached `つくねハンバーグ` key hits immediately on `つくねハンバー`.
     async def fail_if_scene_called(want, what):
-        raise AssertionError("Expected cache hit via _find_equivalent_event_key")
+        raise AssertionError("Expected semantic cache hit")
 
     run_warm = NS(scene=fail_if_scene_called, step=step, campaign_estimates=dict(run_cold.campaign_estimates))
     with (
@@ -3543,7 +3531,8 @@ def test_event_choice_trailing_truncation_equivalence_and_fail_closed():
     assert rep2["planned_tap"]["label"] == "つくねハンバー"
     assert len(rust_calls) == 1  # zero extra Rust calls!
 
-    # 5. Negative fail-closed: genuinely different offer label or changed P-point balance STILL raises.
+    # A label-only change needs a cold evaluation to exercise the independent
+    # fresh tap check. Different prices and balances use distinct cache keys.
     for mutated_specs, mutated_points, mutated_tap in (
         (make_specs("別のメニューです"), 160, "別のメニューです"),
         (make_specs("つくねハンバーグ", points1=-50), 160, "つくねハンバーグ"),
@@ -3558,7 +3547,8 @@ def test_event_choice_trailing_truncation_equivalence_and_fail_closed():
             patch.object(terminal._rust, "load", return_value=_wrap_rust(fake_terminal)),
         ):
             _, _, mut_key = terminal.comparison_inputs(st_mut, mutated_specs, 16)
-            pre_cache[mut_key] = fake_terminal("", "", json.dumps({"choices": mutated_specs}), {}, None)
+            if mutated_tap == "つくねハンバーグ":
+                pre_cache[mut_key] = fake_terminal("", "", json.dumps({"choices": mutated_specs}), {}, None)
 
             async def scout_mutated(run, view, trial, deals, gd):
                 if view.kind == "pre":
@@ -3570,8 +3560,9 @@ def test_event_choice_trailing_truncation_equivalence_and_fail_closed():
 
             run_fail = NS(scene=read_fresh, step=step, campaign_estimates=pre_cache)
             with patch.object(produce, "_scout_live_scene", scout_mutated):
-                with pytest.raises(Failed, match="campaign offer changed during calculation"):
-                    asyncio.run(terminal.scout(run_fail, NS(ts=1.0, kind="pre"), st_fail, 16, guard))
+                _, held = asyncio.run(terminal.scout(run_fail, NS(ts=1.0, kind="pre"), st_fail, 16, guard))
+                assert held["planned_tap"] is None
+                assert held["recommendation"]["action"] == "wait_offer_changed"
 
     # 6. Inline + saved `/tmp/run26_meta_paused6_scene.json` fixture: highlighted `つくねハンバーグ`
     #    with `国トラプル追加` on `ドリンクバー` parses cleanly and passes `ProduceGuard.check_tap == "allow"`.
@@ -4372,9 +4363,7 @@ def test_wave73i_event_choice_trailing_chevron_scout_replay_and_fail_closed(monk
     passes `terminal.scout` with a cache hit and `ProduceGuard == allow`, while genuine offer/label changes fail closed."""
     import asyncio
     import time
-    import pytest
     from gk.agent import produce
-    from gk.agent.actions import Failed
     from gk.agent.produce_guard import ProduceGuard
     from gk.agent.scene import El, View
 
@@ -4575,9 +4564,10 @@ def test_wave73i_event_choice_trailing_chevron_scout_replay_and_fail_closed(monk
         monkeypatch.setattr(produce, "_scout_live_scene", fake_scout_live)
         t_neg = time.time()
         neg_run = _ReplayRun([make_w13_outing_view(t_neg + 10.0), make_w13_outing_view(t_neg + 20.0)])
-        neg_run.campaign_estimates = pre_cache
-        with pytest.raises(Failed, match="campaign offer changed during calculation"):
-            asyncio.run(terminal.scout(neg_run, make_w13_outing_view(t_neg), st_neg, 8, guard))
+        neg_run.campaign_estimates = pre_cache if bad_points != -80 else {}
+        _, held = asyncio.run(terminal.scout(neg_run, make_w13_outing_view(t_neg), st_neg, 8, guard))
+        assert held["planned_tap"] is None
+        assert held["recommendation"]["action"] == "wait_offer_changed"
 
 
 def test_wave73m_strip_trailing_choice_ellipsis_and_equivalence():
@@ -4889,9 +4879,6 @@ def test_wave73v_terminal_scout_replay_week_schedule_icon_text_jitter(monkeypatc
     while genuine offer/position changes still fail closed."""
     import asyncio
     import time
-    import pytest
-    from gk.agent import produce
-    from gk.agent.actions import Failed
     from gk.agent.produce_guard import ProduceGuard
     from gk.agent.scene import View
 
@@ -5026,8 +5013,9 @@ def test_wave73v_terminal_scout_replay_week_schedule_icon_text_jitter(monkeypatc
     shifted_v1 = _make_scene(now + 10.0, vi_as_icon=False, shift_vi_x=0.06)
     shifted_v2 = _make_scene(now + 20.0, vi_as_icon=False, shift_vi_x=0.06)
     run_shift = _ReplayRun([shifted_v1, shifted_v2])
-    with pytest.raises(Failed, match="campaign offer changed during calculation"):
-        asyncio.run(terminal.scout(run_shift, init_v, _make_state(), 8, guard))
+    _, held = asyncio.run(terminal.scout(run_shift, init_v, _make_state(), 8, guard))
+    assert held["planned_tap"] is None
+    assert held["recommendation"]["action"] == "wait_offer_changed"
 
     # 3. Negative fail-closed: genuine schedule offer change (`Vi.レッスン` <-> `おでかけ`) must still fail closed.
     now = time.time()
@@ -5039,8 +5027,9 @@ def test_wave73v_terminal_scout_replay_week_schedule_icon_text_jitter(monkeypatc
         _make_scene(now + 40.0, vi_as_icon=False, swap_vi_to_outing=False),
     ]
     run_chg = _ReplayRun(changed_views)
-    with pytest.raises(Failed, match="campaign offer changed during calculation"):
-        asyncio.run(terminal.scout(run_chg, init_v, _make_state(), 8, guard))
+    _, held = asyncio.run(terminal.scout(run_chg, init_v, _make_state(), 8, guard))
+    assert held["planned_tap"] is None
+    assert held["recommendation"]["action"] == "wait_offer_changed"
 
 
 def test_wave74d_card_buy_legal_mirrors_future_deck_rules():

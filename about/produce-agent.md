@@ -12,6 +12,10 @@ Read the [Agitato Legend run review](produce-retrospective.md) for the 15,893 re
 
 The agent aims to compare the moves available now and find stronger plays, including ones people miss. High-scoring human runs give us ideas to test. Some choices still follow fixed rules, such as which challenge items to equip. The [decision policy](../docs/decision-policy.md) explains where those rules matter and how to test alternatives on the same starting conditions.
 
+## When a decision stalls
+
+The controller can reread an uncertain screen and check it against what it already knows. For some decisions it can take a conservative option, such as leaving a shop without buying. It records each such choice and allows up to six across a campaign, including resumes. If it still cannot verify a target, it stops and saves a local replay when possible. A guard refusal still stops input. See the [recovery guide](../docs/setup.md#verify-produce-recovery-offline) for offline checks.
+
 ## Recent steps
 
 The desktop controller now reads the deck in overlapping six-notch steps. It can finish as soon as the card total and each pile agree. If evidence is incomplete, it can still rewind and retry. The [offline timing report](../docs/setup.md#measure-produce-controller-latency-offline) breaks down loading, dialogue skips, reward screens and other decisions across completed runs.

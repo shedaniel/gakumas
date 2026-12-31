@@ -121,6 +121,17 @@ pub fn decide(
     prior: Option<Review>,
     supported_scenario: bool,
 ) -> Decision {
+    decide_with_recovery(items, state, master, prior, supported_scenario, false)
+}
+
+pub fn decide_with_recovery(
+    items: &[SceneItem],
+    state: &EventEvalState,
+    master: Option<&ProduceMaster>,
+    prior: Option<Review>,
+    supported_scenario: bool,
+    safe_default: bool,
+) -> Decision {
     let event = parse_event_choices(items);
     let kind = items
         .iter()
@@ -270,7 +281,25 @@ pub fn decide(
         .iter()
         .filter(available)
         .find(|r| r.score.is_none());
-    if let Some(row) = unknown {
+    // Preserve all layout, continuity and duplicate checks above. Within each
+    // cost class the ranked list already has the highest expected score first.
+    let best = if safe_default {
+        let resolved = result.ranked.iter().filter(available).filter_map(|row| {
+            let id = row.matched_effect_id.as_ref()?;
+            let entry = master?.events.suggestions.iter().find(|s| &s.id == id)?;
+            (row.score.is_some()
+                && entry.p_point_cost <= state.p_points
+                && entry.stamina_cost <= state.stamina)
+                .then_some((entry.p_point_cost != 0, row))
+        });
+        let Some((_, winner)) = resolved.min_by_key(|(paid, _)| *paid) else {
+            return result;
+        };
+        winner
+    } else {
+        best
+    };
+    if let Some(row) = unknown.filter(|_| !safe_default) {
         // Only a two-tap dialogue with a recognized fast-forward control
         // may be probed. Never touch an already selected unknown answer.
         if !event.has_fast_forward
@@ -288,13 +317,21 @@ pub fn decide(
     } else if selected == Some(best.choice_index) {
         result.review = None;
         result.action = "confirm_choice";
-        result.reason = "Selected answer verified against all enabled alternatives";
+        result.reason = if safe_default {
+            "Selected resolved event effect verified"
+        } else {
+            "Selected answer verified against all enabled alternatives"
+        };
         result.choice_index = Some(best.choice_index);
         result.score = best.score;
         return result;
     } else {
         review.expected = best.choice_index;
         result.reason = "Select highest scoring answer for verification";
+    }
+    if safe_default {
+        result.reason = "Choose a resolved enabled event effect";
+        result.score = best.score;
     }
     result.action = "preview_choice";
     result.choice_index = Some(review.expected);

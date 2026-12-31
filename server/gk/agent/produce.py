@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 from gk.agent import account_guard, activity_schedule, campaign_state, final_retry, growth, handlers, ocr_norm, road, slot20
 from gk.gateway import produceweb
-from gk.agent.handlers.base import HandlerContext
+from gk.agent.handlers.base import HandlerContext, empty_report
 from gk.agent.produce_guard import (
     DangerReport,
     GuardBlocked,
@@ -5378,6 +5378,7 @@ class ProduceState:
     # Skill-card offer rerolls: spent on the current page / over the run (see `_card_offer_decision`).
     offer_rerolls_page: int = 0
     offer_rerolls_used: int = 0
+    degraded_choices: int = 0
     # One-use evidence for the very next frame. Never restored across sessions.
     pending_reroll: tuple[float, int | None] | None = None
     last_week_pick: dict[str, Any] | None = None
@@ -5532,6 +5533,22 @@ class ProduceState:
                 self.add_item(info.signature_item_name)
             self._applied_sig_item = info.signature_item_name
         return True
+
+    def clear_pending(self) -> None:
+        """Discard uncommitted UI intents before re-entering a decision."""
+        self.tokubetsu_pending_confirm = None
+        self.training_authorization = None
+        self.training_execution = None
+        self.tokubetsu_selected_slot = None
+        self.tokubetsu_target_card = None
+        self.tokubetsu_target_option = None
+        self.tokubetsu_pending_variant = None
+        self.tokubetsu_pending_cost = None
+        self.consult_pending_confirm = None
+        self.consult_selected_target = None
+        self.clear_week_confirm_pending()
+        self.pending_drink_replace = None
+        self.pending_reroll = None
 
     def clear_week_confirm_pending(self, *, reset_recoveries: bool = True) -> None:
         self.week_confirm_pending = None
@@ -5934,6 +5951,7 @@ class ProduceState:
                else {"campaign_parent": self.campaign_parent, "campaign_sources": list(self.campaign_sources)}),
             "resume_evidence": self.resume_evidence,
             "offer_rerolls_used": self.offer_rerolls_used,
+            "degraded_choices": self.degraded_choices,
             "offer_rerolls_page": self.offer_rerolls_page,
             "final_visit_confirmed": self.final_visit_confirmed,
             "slot20_done": dict(self.slot20_done),
@@ -6040,6 +6058,7 @@ class ProduceState:
             _legacy_lineage="campaign_sources" not in raw and "campaign_parent" not in raw,
             resume_evidence=dict(raw["resume_evidence"]) if raw.get("resume_evidence") else None,
             offer_rerolls_used=int(raw.get("offer_rerolls_used") or 0),
+            degraded_choices=max(0, int(raw.get("degraded_choices") or 0)),
             offer_rerolls_page=int(raw.get("offer_rerolls_page") or 0),
             final_visit_confirmed=bool(raw.get("final_visit_confirmed")),
             slot20_done=dict(raw.get("slot20_done") or {}),
@@ -7136,6 +7155,7 @@ def _review_event(
     result: dict[str, Any],
     *,
     deals: int = 32,
+    safe_default: bool = False,
 ) -> None:
     """Only the immediately preceding event step can supply preview evidence."""
     previous = st.history[-1] if st.history else (st.prior_history[-1] if st.prior_history else {})
@@ -7172,6 +7192,7 @@ def _review_event(
     rec = decide(
         decide_v, json.dumps(_event_state(st)), st.scenario == DEFAULT_SCENARIO and st.difficulty == DEFAULT_DIFFICULTY,
         json.dumps(decide_prior) if decide_prior else None, produce_master._rust_master(),
+        **({"safe_default": True} if safe_default else {}),
     )
     if (disambig_tags or short_tags) and isinstance(rec.get("review"), Mapping):
         review_labels = rec["review"].get("labels")
@@ -7192,7 +7213,7 @@ def _review_event(
         and any(r.get("available") for r in rec["ranked"])
         and not any(r.get("score") is None for r in rec["ranked"] if r.get("available"))
     )
-    if st.terminal_version and all_enabled_scored:
+    if st.terminal_version and all_enabled_scored and not safe_default:
         from gk.agent import terminal
 
         event_kind = None
@@ -12340,13 +12361,7 @@ def scout_scene(
                 if ws_hud.weeks_to_exam is not None:
                     st.weeks_to_exam = ws_hud.weeks_to_exam
 
-    result: dict[str, Any] = {
-        "screen": info.kind,
-        "screen_info": info.to_dict(),
-        "parsed": {},
-        "recommendation": None,
-        "planned_tap": None,
-    }
+    result = empty_report(info)
 
     if info.kind == "danger":
         result["recommendation"] = {
@@ -19674,7 +19689,7 @@ async def produce_play(r: Run) -> str:
     )
     state.run_data_dir = data_dir
     state.run_id = campaign_state.fresh_id(data_dir, state.run_id)
-    from gk.agent import supervised
+    from gk.agent import recovery, supervised
     supervised_live = supervised.enabled() and not dry_run
     if supervised_live:
         try:
@@ -20420,6 +20435,31 @@ async def produce_play(r: Run) -> str:
     seen_result = False
     steps_taken = 0
 
+    recovery_ctx = HandlerContext(deals, guard, True)
+
+    async def try_recovery(reason: str) -> bool:
+        nonlocal v, report
+        if (not recovery.enabled(state) or (step_idx == 1 and (campaign_id or resume_id))
+                or event.get("recovery_key")):
+            return False
+        rec = report.get("recommendation") or {}
+        if not report.get("planned_tap"):
+            reason = rec.get("reason") or rec.get("kind") or rec.get("action") or reason
+        ladder = recovery.LadderState(recovery.decision_key(state, screen))
+        outcome = await recovery.recover(r, v, report, state, ladder,
+                                         recovery.Uncertainty(screen, reason), recovery_ctx)
+        event.update(recovery_key=ladder.decision_key, recovery_rung=int(outcome.rung))
+        if not outcome.report:
+            return False
+        v, report = outcome.view, outcome.report
+        event.pop("terminal", None)
+        event.update(ts=time.time(), week=state.week, stamina=state.stamina, max_stamina=state.max_stamina,
+                     p_points=state.p_points, stats=dict(state.stats),
+                     recommendation=report["recommendation"], planned_tap=report["planned_tap"])
+        if recorder and recorder.full:
+            recorder.decision(step_idx, v, report)
+        return True
+
     try:
         for step_idx in range(1, max_steps + 1):
             if pending_view is not None:
@@ -20475,6 +20515,7 @@ async def produce_play(r: Run) -> str:
                 _reconcile_unreceipted_training_after_reopen(data_dir, state, v)
                 _reconcile_unreceipted_consult_delete_after_reopen(data_dir, state, v)
 
+            picker_tap = state.picker_last_tap
             if state.retry_entry and (any(_clean(e.text)=="再挑戦確認" for e in v.elements)
                     or inspect_produce_screen(v,guard=guard).kind=="exam_ranking") and not (
                     (state.retry_context or {}).get("pending_ticket")
@@ -20491,6 +20532,14 @@ async def produce_play(r: Run) -> str:
             else:
                 report = await _scout_live_scene(r, v, state, deals, guard)
             screen = report["screen"]
+            if screen in ("change_pick", "upgrade_pick", "delete_pick") and str(
+                    (report.get("recommendation") or {}).get("action")).startswith("confirm_"):
+                prior = next((row for row in reversed(state.prior_history + state.history)
+                              if row.get("planned_tap") and not row.get("reason")), {})
+                if (prior.get("screen") == screen and (prior.get("recommendation") or {}).get("degraded")
+                        and not recovery.selected_slot(picker_tap, report)):
+                    report.update(planned_tap=None, recommendation={
+                        "action": "stop_unverified_picker", "reason": "degraded picker slot not verified"})
             if screen not in ("week_schedule", "unknown"):
                 state.note_week_screen(screen)
             if screen not in ("setup_wizard", "unknown"):
@@ -20718,7 +20767,8 @@ async def produce_play(r: Run) -> str:
                         state.weekly_forecasts = produceweb.merge_weekly_forecasts(state.weekly_forecasts, [pt])
                 await r.step(_retry_review_step_message(review))
             if (report.get("recommendation") or {}).get("action") in (
-                    "stop_final_retry", "stop_unverified_delete", "stop_memory_overwrite", "hold_supervised_start"):
+                    "stop_final_retry", "stop_unverified_delete", "stop_memory_overwrite", "hold_supervised_start",
+                    "stop_unverified_picker", "stop_unverified_event"):
                 state.status = "stopped"
                 event["reason"] = report["recommendation"]["reason"]
                 state.history.append(event)
@@ -20814,21 +20864,7 @@ async def produce_play(r: Run) -> str:
                             state.history.append(event)
                             save_run(data_dir, state, event)
                             return f"stopped safely: return-to-title recovery ({exc})"
-                        # Clear any stale in-flight training/consult/schedule pending state so
-                        # resuming back into Produce never treats an uncommitted tap as settled.
-                        state.tokubetsu_pending_confirm = None
-                        state.training_authorization = None
-                        state.training_execution = None
-                        state.tokubetsu_selected_slot = None
-                        state.tokubetsu_target_card = None
-                        state.tokubetsu_target_option = None
-                        state.tokubetsu_pending_variant = None
-                        state.tokubetsu_pending_cost = None
-                        state.consult_pending_confirm = None
-                        state.consult_selected_target = None
-                        state.clear_week_confirm_pending()
-                        state.pending_drink_replace = None
-                        state.pending_reroll = None
+                        state.clear_pending()
                         if state.campaign_origin or state.campaign_parent or state.week >= 1:
                             state._reopened_from_title = True
                         event["recommendation"] = {
@@ -21502,13 +21538,57 @@ async def produce_play(r: Run) -> str:
 
             # Execute the planned guarded tap (or log it in dry_run mode).
             planned = report["planned_tap"]
+            loading = (
+                planned is None and not dry_run
+                and screen not in ("unknown", "lesson_or_exam")
+                and hasattr(r, "tapped_at")
+                and not danger.dangerous
+                and not v.dialog
+                and not _has_system_interrupt_text(v)
+                and _has_loading_text(v)
+            )
+            if planned is None and not loading:
+                rec = report["recommendation"] or {}
+                rec_action = str(rec.get("action") or "")
+                if rec_action not in _NO_TAP_INTENTIONAL_ACTIONS:
+                    activity_wait = screen == "week_schedule" and rec.get("kind") == "wait_activity"
+                    # A submitted action that is still settling is not a new
+                    # decision. Re-read without reissuing its input.
+                    settling = rec_action in _SETTLING_WAIT_ACTIONS
+                    supply_entry_wait = (
+                        screen == "popup_reward"
+                        and any(c in _SUPPLY_GIFT_CUES for c in ((report.get("screen_info") or {}).get("cues") or ()))
+                    )
+                    passive_toast_wait = (
+                        rec_action == "wait_reward_transition"
+                        and rec.get("reason") in (
+                            "passive P-item trigger toast",
+                            "end-of-lesson support stat-up banner",
+                            "support passive trigger toast",
+                        )
+                    )
+                    is_wait_no_tap = activity_wait or settling or supply_entry_wait
+                    if is_wait_no_tap:
+                        settling_streak += 1
+                        streak = settling_streak
+                        limit = (
+                            IN_PRODUCE_TRANSITION_MAX_RETRIES
+                            if passive_toast_wait
+                            else UNKNOWN_HUD_MAX_RETRIES
+                        )
+                    else:
+                        no_tap_streak += 1
+                        streak = no_tap_streak
+                        limit = NO_PLANNED_TAP_MAX_STREAK
+                    if streak >= limit and await try_recovery("no planned tap"):
+                        planned = report["planned_tap"]
             if planned is not None:
                 loading_streak = 0
                 no_tap_streak = 0
                 settling_streak = 0
                 benign_settle_grace = False
                 if not dry_run:
-                    pt = planned.get("point") or [0.5, 0.5]
+                    pt = planned["point"]
                     label_raw = str(planned.get("label") or "")
                     label_clean = _clean(label_raw)
                     coarse_pt = (round(float(pt[0]) * 20), round(float(pt[1]) * 20))
@@ -21585,6 +21665,15 @@ async def produce_play(r: Run) -> str:
                     )
                     if loop_kind is None and supply_gift_streak > SUPPLY_GIFT_MAX_STREAK:
                         loop_kind = "supply-cap"
+                    if loop_kind and loop_kind != "supply-cap" and await try_recovery("repeated action loop"):
+                        planned = report["planned_tap"]
+                        # Replace only the unsent plan. Keep prior loop evidence.
+                        label = _clean(planned["label"])
+                        point = tuple(round(float(x) * 20) for x in planned["point"])
+                        recent_strict_actions[-1] = (screen, cues, label, point)
+                        recent_coarse_actions[-1] = (screen, label, point)
+                        recent_action_ts[-1] = v.ts
+                        loop_kind = _detect_action_loop(recent_strict_actions, recent_coarse_actions)
                     if loop_kind is not None:
                         state.status = "stopped"
                         if loop_kind == "supply-cap":
@@ -21637,6 +21726,8 @@ async def produce_play(r: Run) -> str:
                 )
                 # Update running deck/drink/consult state after live picks.
                 if not dry_run:
+                    if event.get("recovery_rung") == recovery.Rung.SAFE_DEFAULT:
+                        state.degraded_choices += 1
                     tap_ts = float(getattr(r, "tapped_at", 0.0) or 0.0) if hasattr(r, "tapped_at") else 0.0
                     action_ts = _post_tap_ts(v.ts, tap_ts)
                     settle_s = _post_tap_settle_s(screen, report["recommendation"], planned, post_produce=state.post_produce)
@@ -21947,15 +22038,7 @@ async def produce_play(r: Run) -> str:
                         from gk.agent import card_change
                         card_change.remember(state, v, rec, ts=action_ts)
             else:
-                if (
-                    not dry_run
-                    and screen not in ("unknown", "lesson_or_exam")
-                    and hasattr(r, "tapped_at")
-                    and not danger.dangerous
-                    and not v.dialog
-                    and not _has_system_interrupt_text(v)
-                    and _has_loading_text(v)
-                ):
+                if loading:
                     no_tap_streak = 0
                     settling_streak = 0
                     loading_streak += 1
@@ -21992,8 +22075,6 @@ async def produce_play(r: Run) -> str:
                         await nap(r, UNKNOWN_LOADING_RETRY_SLEEP_S)
                     continue
                 loading_streak = 0
-                rec = report["recommendation"] or {}
-                rec_action = str(rec.get("action") or "")
                 if rec_action == "stop_idol_not_found":
                     req_idol = str(rec.get("requested_idol") or state.idol or "unknown")
                     req_plan = str(rec.get("requested_plan") or "")
@@ -22060,35 +22141,6 @@ async def produce_play(r: Run) -> str:
                     settling_streak = 0
                     await r.step(f"step {step_idx}: screen={screen} has no planned tap ({rec_action})")
                 else:
-                    activity_wait = screen == "week_schedule" and rec.get("kind") == "wait_activity"
-                    # A submitted action that is still settling is not a new
-                    # decision. Re-read without reissuing its input.
-                    settling = rec_action in _SETTLING_WAIT_ACTIONS
-                    supply_entry_wait = (
-                        screen == "popup_reward"
-                        and any(c in _SUPPLY_GIFT_CUES for c in ((report.get("screen_info") or {}).get("cues") or ()))
-                    )
-                    passive_toast_wait = (
-                        rec_action == "wait_reward_transition"
-                        and rec.get("reason") in (
-                            "passive P-item trigger toast",
-                            "end-of-lesson support stat-up banner",
-                            "support passive trigger toast",
-                        )
-                    )
-                    is_wait_no_tap = activity_wait or settling or supply_entry_wait
-                    if is_wait_no_tap:
-                        settling_streak += 1
-                        streak = settling_streak
-                        limit = (
-                            IN_PRODUCE_TRANSITION_MAX_RETRIES
-                            if passive_toast_wait
-                            else UNKNOWN_HUD_MAX_RETRIES
-                        )
-                    else:
-                        no_tap_streak += 1
-                        streak = no_tap_streak
-                        limit = NO_PLANNED_TAP_MAX_STREAK
                     await r.step(
                         f"step {step_idx}: screen={screen} has no planned tap "
                         f"({streak}/{limit})"
@@ -22155,7 +22207,11 @@ async def produce_play(r: Run) -> str:
             state.guard_audit = list(guard.audit_log)
             save_run(data_dir, state, {"ts": time.time(), "event": "stopped", "reason": "cancelled"})
         raise
-    except GuardBlocked:
+    except GuardBlocked as exc:
+        if recovery.enabled(state):
+            blocked = {"screen": "danger", "recommendation": state.guard_block}
+            await recovery.recover(r, v, blocked, state, recovery.LadderState("guard"),
+                                   recovery.Uncertainty("danger", exc.reason, category=exc.category), recovery_ctx)
         if state.status == "running":
             state.status = "guard_blocked"
             state.guard_audit = list(guard.audit_log)

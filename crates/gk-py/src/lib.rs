@@ -4005,8 +4005,19 @@ fn parse_p_item(text: &str) -> PyResult<Option<String>> {
     Ok(Some(serde_json::json!({"description": desc, "map": map}).to_string()))
 }
 
+#[pyfunction]
+fn offer_key_compare(a_json: &str, b_json: &str) -> PyResult<String> {
+    use gk_produce_ui::offer_key::{OfferKey, compare};
+    let parse = |s: &str| {
+        serde_json::from_str::<OfferKey>(s).map_err(|e| PyValueError::new_err(e.to_string()))
+    };
+    let matched = compare(&parse(a_json)?, &parse(b_json)?);
+    Ok(serde_json::json!(matched).as_str().unwrap().to_owned())
+}
+
 #[pymodule]
 fn gk_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(offer_key_compare, m)?)?;
     m.add_function(wrap_pyfunction!(parse_p_item, m)?)?;
     m.add_function(wrap_pyfunction!(p_item_challenge_path, m)?)?;
     m.add("CUSTOM_INSTANCES", true)?;

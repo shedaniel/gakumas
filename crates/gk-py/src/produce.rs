@@ -1505,7 +1505,7 @@ pub fn produce_score_event_choice<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (items, state_json, supported_scenario, prior_json=None, master=None))]
+#[pyo3(signature = (items, state_json, supported_scenario, prior_json=None, master=None, safe_default=false))]
 pub fn produce_event_decision<'py>(
     py: Python<'py>,
     items: &Bound<'py, PyAny>,
@@ -1513,14 +1513,15 @@ pub fn produce_event_decision<'py>(
     supported_scenario: bool,
     prior_json: Option<&str>,
     master: Option<&PyProduceMaster>,
+    safe_default: bool,
 ) -> PyResult<Py<PyAny>> {
     let scene = py_any_to_scene(items)?;
     let state = serde_json::from_str(state_json)
         .map_err(|e| PyValueError::new_err(format!("invalid state_json: {e}")))?;
     let prior = prior_json.map(serde_json::from_str).transpose()
         .map_err(|e| PyValueError::new_err(format!("invalid prior_json: {e}")))?;
-    let decision = gk_produce_ui::event::decide(
-        &scene, &state, master.map(|m| m.inner.as_ref()), prior, supported_scenario,
+    let decision = gk_produce_ui::event::decide_with_recovery(
+        &scene, &state, master.map(|m| m.inner.as_ref()), prior, supported_scenario, safe_default,
     );
     to_py_json(py, &decision)
 }

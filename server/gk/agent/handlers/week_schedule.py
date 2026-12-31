@@ -247,19 +247,7 @@ class WeekScheduleHandler:
             rec = None
             if state.terminal_version and kinds <= p._TERMINAL_WEEK_KINDS:
                 from gk.agent import terminal
-                options = [o.to_pick_dict() for o in ws.options if o.el.state not in ("dim", "disabled")
-                           and (o.kind != "rest" or state.rests_left() > 0)]
-                if (
-                    any(o["kind"] == "rest" for o in options)
-                    and any(o["kind"] in ("consult", "special_guidance") for o in options)
-                    and p.final_visit.is_noop_pre_exam_rest(
-                        state,
-                        week=ws.week if ws.week is not None else state.week,
-                        stamina=ws.stamina if ws.stamina is not None else state.stamina,
-                        max_stamina=ws.max_stamina if ws.max_stamina is not None else state.max_stamina,
-                    )
-                ):
-                    options = [o for o in options if o["kind"] != "rest"]
+                options = self._legal_options(ws, state)
                 if p.growth.incomplete_schedule_hud(view, state, ws):
                     state._week_hud_incomplete_streak += 1
                     fallback = p._week_hud_fallback_info(state, ws, options, v=view)
@@ -324,34 +312,102 @@ class WeekScheduleHandler:
                     ws.to_status_dict(state),
                     pick_opts,
                 )
-            result["recommendation"] = {
-                "kind": rec.kind,
-                "stat": rec.stat,
-                "score": rec.score,
-                "reason": rec.reason,
-                "action": rec.action,
-                "ranked": [
-                    {"kind": s.kind, "stat": s.stat, "sp": s.sp, "score": s.score, "reason": s.reason}
-                    for s in rec.ranked
-                ],
-            }
-            if isinstance(rec.action, p.Mapping) and rec.action.get("point"):
-                lbl = str(rec.action.get("label") or rec.kind)
-                pt = list(rec.action["point"])
-                if ctx.persist:
-                    box = rec.action.get("box")
-                    state.last_week_pick = {
-                        "week": state.week,
-                        "kind": rec.kind,
-                        "stat": rec.stat,
-                        "label": lbl,
-                        "point": pt,
-                        **({"box": list(box)} if isinstance(box, (list, tuple)) and len(box) == 4 else {}),
-                        "waits": 0,
-                    }
-                result["planned_tap"] = {
+            self._selection(state, rec, result, ctx.persist)
+        return result
+
+    @staticmethod
+    def _legal_options(ws, state):
+        from gk.agent import produce as p
+
+        options = [o.to_pick_dict() for o in ws.options if o.el.state not in ("dim", "disabled")
+                   and (o.kind != "rest" or state.rests_left() > 0)]
+        if (
+            any(o["kind"] == "rest" for o in options)
+            and any(o["kind"] in ("consult", "special_guidance") for o in options)
+            and p.final_visit.is_noop_pre_exam_rest(
+                state,
+                week=ws.week if ws.week is not None else state.week,
+                stamina=ws.stamina if ws.stamina is not None else state.stamina,
+                max_stamina=ws.max_stamina if ws.max_stamina is not None else state.max_stamina,
+            )
+        ):
+            options = [o for o in options if o["kind"] != "rest"]
+        return options
+
+    @staticmethod
+    def _selection(state, rec, result, persist):
+        from gk.agent import produce as p
+
+        result["recommendation"] = {
+            "kind": rec.kind,
+            "stat": rec.stat,
+            "score": rec.score,
+            "reason": rec.reason,
+            "action": rec.action,
+            "ranked": [
+                {"kind": s.kind, "stat": s.stat, "sp": s.sp, "score": s.score, "reason": s.reason}
+                for s in rec.ranked
+            ],
+        }
+        if isinstance(rec.action, p.Mapping) and rec.action.get("point"):
+            lbl = str(rec.action.get("label") or rec.kind)
+            pt = list(rec.action["point"])
+            if persist:
+                box = rec.action.get("box")
+                state.last_week_pick = {
+                    "week": state.week,
+                    "kind": rec.kind,
+                    "stat": rec.stat,
                     "label": lbl,
                     "point": pt,
-                    "reason": rec.reason,
+                    **({"box": list(box)} if isinstance(box, (list, tuple)) and len(box) == 4 else {}),
+                    "waits": 0,
                 }
+            result["planned_tap"] = {
+                "label": lbl,
+                "point": pt,
+                "reason": rec.reason,
+            }
+
+    async def reread(self, r, view, state, why):
+        from gk.agent import produce as p
+
+        updated = await p._reread_week_banner(r, view, state)
+        updated = await p._reread_week_stamina(r, updated)
+        return await p._reread_week_p_points(r, updated, state=state)
+
+    def fallback(self, rung, view, info, state, why):
+        from gk.agent import produce as p
+        from gk.agent.recovery import Rung
+        from .base import empty_report
+
+        ws = p.parse_week_status(view, total_weeks=state.total_weeks, midterm_week=state.midterm_week)
+        if (ws.has_merged_option or ws.week not in (None, state.week) or ws.exam_option()
+                or state.week_confirm_pending or state.final_visit_pick or state.stats_suspect
+                or state.week >= state.total_weeks - 1 or not ws.options):
+            return None
+        options = self._legal_options(ws, state)
+        if rung == Rung.TRACKED:
+            return bool(p._week_hud_fallback_info(state, ws, options, v=view))
+        if rung == Rung.REENTER:
+            if state.last_week_pick and not p._schedule_badge(view) and not p._schedule_tooltip(view):
+                state.last_week_pick = None
+                return True
+            return None
+        if (rung != Rung.SAFE_DEFAULT or state.last_week_pick or state.activity_selection
+                or p._schedule_badge(view) or p._schedule_tooltip(view)
+                or any(o.el.state == "selected" for o in ws.options)):
+            return None
+        spec = p._week_schedule_spec(state.week)
+        if not spec or not p._week_options_match_spec(options, spec):
+            return None
+        missing = [k for k in ("week", "stamina", "max_stamina", "p_points") if getattr(ws, k) is None]
+        missing.extend(k for k, value in ws.stats.items() if value is None)
+        if missing and not p._week_hud_fallback_info(state, ws, options, v=view):
+            return None
+        result = empty_report(info)
+        result["parsed"] = ws.to_dict()
+        choice = p.produce_pick.recommend_week_action(ws.to_status_dict(state), options)
+        self._selection(state, choice, result, True)
+        result["recommendation"]["estimated"] = missing
         return result

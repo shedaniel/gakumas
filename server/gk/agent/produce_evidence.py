@@ -178,6 +178,16 @@ def perception_image(data, request, scene, frame):
     return None
 
 
+def scene_image(raw, view, run_id):
+    """Return only the receipt for this run's exact perception frame."""
+    image = raw.get("produce_frame") if isinstance(raw, dict) else None
+    if (isinstance(image, dict) and image.get("ts") == view.ts == raw.get("ts") and image.get("run_id") == run_id
+            and isinstance(image.get("file"), str) and re.fullmatch(r"scene-\d{3,4}\.(?:png|jpg)", image["file"])
+            and isinstance(image.get("sha256"), str) and re.fullmatch("[a-f0-9]{64}", image["sha256"])):
+        return image
+    return None
+
+
 class Recorder:
     """One immutable directory per run. Metadata and PNGs have independent ceilings."""
 
@@ -387,11 +397,8 @@ class Recorder:
                         if isinstance(ref, dict):
                             el["ref"] = _safe({k:ref[k] for k in ("kind","id") if k in ref})
             self.controls = elements
-            image = raw.get("produce_frame") or {}
-            if (image.get("ts") != view.ts or raw.get("ts") != view.ts or image.get("run_id") != self.run_id
-                    or not re.fullmatch(r"scene-\d{3,4}\.(?:png|jpg)", image.get("file", ""))
-                    or not re.fullmatch("[a-f0-9]{64}", image.get("sha256", ""))):
-                image = None
+            image = scene_image(raw, view, self.run_id)
+            if image is None:
                 self.omitted["scene_image"] += 1
             self._emit("scene", scene={"ts": view.ts, "elements": elements}, image=(
                 {"file":image["file"], "sha256":image["sha256"]} if image else None),

@@ -16,3 +16,13 @@ class ScreenHandler(Protocol):
     screen: str
 
     def plan(self, view, info, state, result: dict, ctx: HandlerContext) -> dict: ...
+
+    async def reread(self, r, view, state, why):
+        return view
+
+    def fallback(self, rung, view, info, state, why):
+        return None
+
+
+def empty_report(info):
+    return dict(screen=info.kind, screen_info=info.to_dict(), parsed={}, recommendation=None, planned_tap=None)

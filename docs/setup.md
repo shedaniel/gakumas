@@ -1003,6 +1003,23 @@ Check six active tiles, five distinct names, 12 priced effects and a 20P minimum
 
 **Campaign continuity.** Deploy `server/gk/agent/campaign_state.py` together with `produce.py`. Keep all original `$GK_DATA/produce/runs/*.json` segments and retry receipts. The controller automatically links an in-progress Home prompt, map or reward to a matching live segment updated within 15 minutes. If the automatic check expires, use the latest real JSON stem and exact card, first with `server/.venv/bin/python tools/agent/run.py produce-play "idol=$IDOL" "resume_campaign=$RUN_ID" dry_run=1 max_steps=1`. That check leaves the archive untouched. Only on authorized live continuation use `dry_run=0` and the normal step budget. Use the dedicated lesson, exam or verified shop procedure for interrupted battles and spending. Never combine resume parameters. An ambiguous, completed or mismatching checkpoint must be investigated before continuing. Offline checks from `server/` use `GK_DATA="$PWD/../data" uv run --with pytest -- python -m pytest -q tests/agent/test_campaign_state.py tests/agent/test_resume_lesson.py tests/agent/test_shop_resume.py tests/agent/test_challenge_battle.py tests/agent/test_final_retry.py`. The archive test skips without the original December 12 W7 opening.
 
+#### Verify Produce recovery offline
+
+Build the native extension in the checkout that supplies the Python controller. From the repository root, use a configured server virtual environment with the dependencies above. The Python tests use temporary run directories. Point `GK_DATA` at the full extract before running the Rust tests. The small fallback catalog lacks several training receipt cards.
+
+```sh
+export GK_DATA="${GK_DATA:-/media/gakumas/data}"
+export CARGO_TARGET_DIR="$PWD/target"
+cargo test -p gk-produce-ui
+cargo build --release -p gk-py
+GK_PY_SO="$PWD/target/release/libgk_py.so" PYTHONPATH="$PWD/server" \
+  uv run --project server --no-sync --with pytest python -m pytest -q \
+  server/tests/agent/test_recovery.py server/tests/agent/test_diagnostics.py \
+  server/tests/agent/test_handlers.py server/tests/agent/test_ocr_noise_fuzz.py
+```
+
+Live Produce enables recovery by default. Set `GK_RECOVERY_LADDER=0` in the controller environment before startup to disable it. Dry runs always skip recovery. Look in `$GK_DATA/produce/diagnostics/<run_id>/<seq>-<screen>-r7/` for a parked decision. Read `bundle.json` and use `View.parse(payload["views"][i])` from `gk.agent.scene` to reconstruct observation `i`. An optional `frame-i.png` comes from the matching perception receipt. Missing or overwritten source images leave a scene-only replay. Treat these bundles as local diagnostic data.
+
 #### Capture Produce evidence offline for later review
 
 Deploy `server/gk/agent/{actions,perception,produce_evidence,produce,campaign_state,road}.py` together and load the new code in both Actions and Perception between runs. Both use the same writable `$GK_DATA`. Live guarded Produce recording defaults on. `GK_PRODUCE_EVIDENCE=0` in Actions disables it. Dry runs never record. Use the run ID to find `$GK_DATA/produce/evidence/<run_id>/events.jsonl` and linked PNGs. Keep these private with the corresponding original `produce/runs` and `road/traces` files. Allow up to 232 MiB plus filesystem overhead per segment in sampled mode. No automatic pruning. A pre-log attempt can leave a directory without a matching saved run. A stale `.active` after a crash does not establish completion.

@@ -12,8 +12,13 @@ import time
 from pathlib import Path
 
 from gk.agent import ocr_norm
+from gk.agent.actions import Failed
 from gk.config import runs_dir
 from gk.exam import _rust, instances, master, produce_master, produce_pick, resolve, rulelang
+
+
+class _InputsChanged(Failed):
+    """Fresh verification requires a new evaluation."""
 
 
 _session = ContextVar("campaign_evaluation", default=None)
@@ -237,6 +242,12 @@ def custom_slots(state):
     return slots
 
 
+def _semantic_choice(choice: dict) -> dict:
+    if choice.get("kind") == "event":
+        return {key: value for key, value in choice.items() if key != "label"}
+    return choice
+
+
 def comparison_inputs(
     state,
     choices,
@@ -286,7 +297,9 @@ def comparison_inputs(
             request["adaptive_z"] = float(adaptive_z)
         if adaptive_evpi_eval is not None:
             request["adaptive_evpi_eval"] = float(adaptive_evpi_eval)
-    key = json.dumps([state.campaign_origin, request, setup], sort_keys=True, allow_nan=False)
+    # Only effects enter the simulator. Tap labels still need independent verification.
+    keyed = dict(request, choices=[_semantic_choice(choice) for choice in choices])
+    key = json.dumps([state.campaign_origin, keyed, setup], sort_keys=True, allow_nan=False)
     return setup, request, key
 
 
@@ -367,76 +380,6 @@ def _event_choice_labels_equivalent(a: str, b: str) -> bool:
     if produce._converge_truncated_choice_label(sa, sb) is not None:
         return True
     return False
-
-
-def _event_choices_equivalent(choices_a: list, choices_b: list) -> bool:
-    """Return True when two Choice::Event lists have identical effects and icon-jitter-equivalent labels."""
-    if not choices_a or len(choices_a) != len(choices_b):
-        return False
-    for ca, cb in zip(choices_a, choices_b):
-        if not (isinstance(ca, dict) and isinstance(cb, dict)):
-            return False
-        if ca.get("kind") != "event" or cb.get("kind") != "event":
-            return False
-        if {k: v for k, v in ca.items() if k != "label"} != {k: v for k, v in cb.items() if k != "label"}:
-            return False
-        la, lb = ca.get("label"), cb.get("label")
-        if la != lb:
-            if not (isinstance(la, str) and isinstance(lb, str)):
-                return False
-            if not _event_choice_labels_equivalent(la, lb):
-                return False
-    return True
-
-
-def _find_equivalent_event_key(cache, origin, request: dict, setup, choices: list[dict]) -> str | None:
-    """Find a cached Choice::Event key with identical state/effects and icon-jitter-equivalent labels."""
-    if not choices or not all(isinstance(c, dict) and c.get("kind") == "event" for c in choices):
-        return None
-    base_key = _base_request_key(origin, request, setup)
-    for cached_key in reversed(list(cache.keys())):
-        if not isinstance(cached_key, str):
-            continue
-        try:
-            parsed = json.loads(cached_key)
-        except (ValueError, TypeError):
-            continue
-        if not (isinstance(parsed, list) and len(parsed) == 3 and isinstance(parsed[1], dict)):
-            continue
-        c_origin, c_req, c_setup = parsed
-        if _base_request_key(c_origin, c_req, c_setup) != base_key:
-            continue
-        c_choices = c_req.get("choices")
-        if isinstance(c_choices, list) and _event_choices_equivalent(c_choices, choices):
-            return cached_key
-    return None
-
-
-def _event_keys_equivalent(key_a: str, key_b: str) -> bool:
-    """Return True when two serialized evaluation keys differ only by event_choice icon-glyph OCR jitter."""
-    if key_a == key_b:
-        return True
-    try:
-        pa, pb = json.loads(key_a), json.loads(key_b)
-    except (ValueError, TypeError):
-        return False
-    if not (
-        isinstance(pa, list) and len(pa) == 3 and isinstance(pa[1], dict)
-        and isinstance(pb, list) and len(pb) == 3 and isinstance(pb[1], dict)
-    ):
-        return False
-    if _base_request_key(pa[0], pa[1], pa[2]) != _base_request_key(pb[0], pb[1], pb[2]):
-        return False
-    ca, cb = pa[1].get("choices"), pb[1].get("choices")
-    return isinstance(ca, list) and isinstance(cb, list) and _event_choices_equivalent(ca, cb)
-
-
-def _keys_equivalent(before: list[str], after: list[str]) -> bool:
-    if before == after:
-        return True
-    if len(before) != len(after):
-        return False
-    return all(_event_keys_equivalent(kb, ka) for kb, ka in zip(before, after))
 
 
 _DRINK_GET_CATALOG_CACHE: dict[str, tuple[frozenset[str], frozenset[str], frozenset[str], frozenset[str], frozenset[str]] | None] = {}
@@ -812,14 +755,11 @@ def evaluate(state, choices, deals):
     if session is not None:
         session["keys"].append(key)
         if key in session["cache"]:
-            return deepcopy(session["cache"][key])
-        matched_key = _find_equivalent_event_key(session["cache"], state.campaign_origin, request, setup, choices)
-        if matched_key is not None:
-            session["keys"][-1] = matched_key
-            return deepcopy(session["cache"][matched_key])
+            cached = deepcopy(session["cache"][key])
+            cached["choices"] = deepcopy(choices)
+            return cached
         if session["fresh"]:
-            from gk.agent.actions import Failed
-            raise Failed("campaign inputs changed during calculation")
+            raise _InputsChanged("campaign inputs changed during calculation")
         base_key = _base_request_key(state.campaign_origin, request, setup)
         projected = _find_projected_report(session["cache"], base_key, choices)
         if projected is not None:
@@ -865,7 +805,7 @@ def evaluate(state, choices, deals):
 
 
 def _choice_key(choice: dict) -> str:
-    return json.dumps(choice, sort_keys=True, allow_nan=False)
+    return json.dumps(_semantic_choice(choice), sort_keys=True, allow_nan=False)
 
 
 def _shop_visit_key(state, cs, cards, drinks, deals: int) -> str:
@@ -1815,6 +1755,10 @@ def _trial_state(state):
     return trial
 
 
+def commit_trial(state, trial):
+    state.__dict__.update({k: v for k, v in vars(trial).items() if k != "weekly_forecasts"})
+
+
 def _norm_tap_label(label: str) -> str:
     """Fold P-coin icon glyph jitter (`削除 ©100` vs `削除 100`), Latin diacritics (`Š`->`S`), and dash variants."""
     return ocr_norm.fold_latin_diacritics(ocr_norm.fold_jp_ocr(ocr_norm.strip_icon_glyphs(label))).upper()
@@ -1868,10 +1812,12 @@ def _same_planned_tap(report: Mapping[str, Any] | None, checked: Mapping[str, An
 
 
 def _tap_labels_match(before_label: str, after_label: str, *, screen: str | None = None) -> bool:
+    if screen == "event_choice":
+        # Remove a detached chevron before folding whitespace. An attached
+        # upgrade suffix must remain distinguishable from a detached mark.
+        return _event_choice_labels_equivalent(before_label, after_label)
     if _norm_tap_label(before_label) == _norm_tap_label(after_label):
         return True
-    if screen == "event_choice":
-        return _event_choice_labels_equivalent(before_label, after_label)
     if screen == "week_schedule":
         cb = _week_schedule_label_canonical(before_label)
         return cb is not None and cb == _week_schedule_label_canonical(after_label)
@@ -1930,7 +1876,6 @@ async def _grab_thumb(run):
 async def scout(run, view, state, deals, guard):
     """No coordinates or debit authorizations enter the cache. Reparse after slow work."""
     from gk.agent import produce
-    from gk.agent.actions import Failed
 
     cache = getattr(run, "campaign_estimates", {})
     run.campaign_estimates = cache
@@ -1978,15 +1923,15 @@ async def scout(run, view, state, deals, guard):
                         trial = _trial_state(state)
                         try:
                             checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
-                        except Failed as exc:
-                            if str(exc) == "campaign inputs changed during calculation":
-                                input_changed_streak += 1
-                                offer_mismatch_streak = 0
-                                if input_changed_streak < 2 and attempt < 5:
-                                    continue
-                                input_changed = True
-                                break
-                            raise
+                        except _InputsChanged:
+                            input_changed_streak += 1
+                            offer_mismatch_streak = 0
+                            if input_changed_streak < 2 and attempt < 5:
+                                continue
+                            input_changed = True
+                            break
+                        if not checked or checked.get("screen") == "danger":
+                            raise Failed("campaign offer changed during calculation")
                         input_changed_streak = 0
                         rec_kind = (checked.get("recommendation") or {}).get("kind") or ""
                         if (checked["screen"] == report["screen"] and not checked.get("planned_tap")
@@ -1998,7 +1943,7 @@ async def scout(run, view, state, deals, guard):
                             checked
                             and checked["screen"] == report["screen"]
                             and checked.get("planned_tap")
-                            and (not _keys_equivalent(before, session["keys"]) or not same_tap)
+                            and (before != session["keys"] or not same_tap)
                         ):
                             offer_mismatch_streak += 1
                             if offer_mismatch_streak < 2 and attempt < 5:
@@ -2012,31 +1957,27 @@ async def scout(run, view, state, deals, guard):
                             )
                             view = fresh
                             continue
-                        raise Failed("campaign inputs changed during calculation")
-                    same_tap = _same_planned_tap(report, checked)
-                    if not checked or not _keys_equivalent(before, session["keys"]) or checked["screen"] != report["screen"] or not same_tap:
-                        if (
-                            checked is not None
-                            and not guard.classify(fresh).dangerous
-                            and checked.get("screen") != "danger"
-                            and (checked["screen"] != report["screen"] or not checked.get("planned_tap"))
-                        ):
-                            screen_info = dict(checked.get("screen_info") or {})
-                            screen_info.setdefault("kind", checked["screen"])
-                            screen_info.setdefault("summary", "")
-                            return fresh, {
-                                "screen": checked["screen"],
-                                "screen_info": screen_info,
-                                "parsed": checked.get("parsed", {}),
-                                "recommendation": {
-                                    "action": "wait_offer_changed",
-                                    "reason": "campaign offer changed during calculation",
-                                },
-                                "planned_tap": None,
-                            }
-                        raise Failed("campaign offer changed during calculation")
+                        checked = {"screen": produce.inspect_produce_screen(fresh, guard=guard).kind
+                                   if hasattr(fresh, "elements") else report["screen"]}
+                    if (input_changed or before != session["keys"] or checked["screen"] != report["screen"]
+                            or not _same_planned_tap(report, checked)):
+                        if guard.classify(fresh).dangerous or checked["screen"] == "danger":
+                            raise Failed("campaign offer changed during calculation")
+                        screen_info = dict(checked.get("screen_info") or {})
+                        screen_info.setdefault("kind", checked["screen"])
+                        screen_info.setdefault("summary", "")
+                        return fresh, {
+                            "screen": checked["screen"],
+                            "screen_info": screen_info,
+                            "parsed": checked.get("parsed", {}),
+                            "recommendation": {
+                                "action": "wait_offer_changed",
+                                "reason": "campaign offer changed during calculation",
+                            },
+                            "planned_tap": None,
+                        }
                     view, report = fresh, checked
-            state.__dict__.update({k: v for k, v in vars(trial).items() if k != "weekly_forecasts"})
+            commit_trial(state, trial)
             return view, report
     finally:
         _session.reset(token)
