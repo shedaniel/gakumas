@@ -5209,9 +5209,12 @@ async def _recover_visible_drinks(r: Run, state: ProduceState, view: View, *, ba
         return
     if not battle:
         texts = [norm(e.text) for e in view.elements]
-        if (not any("審査基準" in t or "審查基準" in t for t in texts)
-                or not any(re.fullmatch(r"\d{1,2}/\d{1,2}", t) for t in texts)):
+        if not any("審査基準" in ocr_norm.fold_jp_ocr(t) for t in texts):
             return
+        if not any(re.fullmatch(r"\d{1,2}/\d{1,2}", t) for t in texts):
+            ws = parse_week_status(view, total_weeks=state.total_weeks, midterm_week=state.midterm_week)
+            if ws.stamina is None or ws.max_stamina is None:
+                return
     try:
         frame = await r.frame()
     except (OSError, TimeoutError):

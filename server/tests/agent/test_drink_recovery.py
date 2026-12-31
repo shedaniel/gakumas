@@ -733,3 +733,140 @@ def test_complete_drink_bar_masked_edge_handles_seam_and_stays_fail_closed(monke
         hud1_icons = road.read_battle_drinks(hud1, zukan_root=zukan_root, held_row=True)
         assert [n for _, n, _ in hud1_icons] == ["フレッシュビネガー", "厳選初星マキアート"]
         assert road.complete_drink_bar(hud1, hud1_icons)
+
+
+@pytest.mark.parametrize("criteria_text,stamina_text", [
+    ("審査基準", "27/33"),
+    ("審查基準", "27/33"),
+    ("審查基准", "27/33"),
+    ("審査基准", "27/33"),
+    ("審查基準", "27133"),
+    ("審查基准", "27133"),
+])
+def test_wave73x_recover_visible_drinks_hud_ocr_jitter(
+    tmp_path, monkeypatch, criteria_text, stamina_text
+):
+    """Wave 73X: _recover_visible_drinks must fold Simplified 基准 and parse slash-dropped stamina."""
+    from gk.agent.scene import El, View
+
+    frame = np.zeros((960, 540, 3), dtype=np.uint8)
+    called = {"frame": 0}
+
+    async def fake_frame():
+        called["frame"] += 1
+        return frame
+
+    r = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+        frame=fake_frame,
+    )
+    v = View(
+        [
+            El("text", (0.781, 0.025, 0.124, 0.024), criteria_text),
+            El("text", (0.443, 0.036, 0.159, 0.034), stamina_text),
+        ],
+        ts=1.0,
+    )
+    st = produce.ProduceState(
+        run_id="wave73x-unit",
+        drinks=["フレッシュビネガー", "ミックススムージー"],
+    )
+    monkeypatch.setattr(
+        road,
+        "read_battle_drinks",
+        lambda *_a, **_kw: [
+            (0, "フレッシュビネガー", (40, 900)),
+            (1, "フレッシュビネガー", (110, 900)),
+        ],
+    )
+    asyncio.run(produce._recover_visible_drinks(r, st, v))
+    assert called["frame"] == 1
+    assert st.drinks == ["フレッシュビネガー", "フレッシュビネガー"]
+
+
+@pytest.mark.parametrize("case,elements", [
+    ("missing_criteria", [("text", (0.443, 0.036, 0.159, 0.034), "27/33")]),
+    ("missing_stamina", [("text", (0.781, 0.025, 0.124, 0.024), "審査基準")]),
+    (
+        "non_hud_digits",
+        [
+            ("text", (0.781, 0.025, 0.124, 0.024), "審查基准"),
+            ("text", (0.443, 0.500, 0.159, 0.034), "27133"),
+        ],
+    ),
+    (
+        "dialog_active",
+        [
+            ("dialog", (0.10, 0.25, 0.80, 0.50), ""),
+            ("text", (0.781, 0.025, 0.124, 0.024), "審査基準"),
+            ("text", (0.443, 0.036, 0.159, 0.034), "27/33"),
+        ],
+    ),
+])
+def test_wave73x_recover_visible_drinks_fail_closed(tmp_path, monkeypatch, case, elements):
+    """Wave 73X negative guards: missing criteria, missing/off-HUD stamina, or dialog must stay fail-closed."""
+    from gk.agent.scene import El, View
+
+    called = {"frame": 0}
+
+    async def fake_frame():
+        called["frame"] += 1
+        return np.zeros((960, 540, 3), dtype=np.uint8)
+
+    r = SimpleNamespace(
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+        frame=fake_frame,
+    )
+    v = View([El(kind, box, text) for kind, box, text in elements], ts=1.0)
+    st = produce.ProduceState(
+        run_id=f"wave73x-neg-{case}",
+        drinks=["フレッシュビネガー", "ミックススムージー"],
+    )
+    monkeypatch.setattr(
+        road,
+        "read_battle_drinks",
+        lambda *_a, **_kw: [(0, "初星水", (40, 900)), (1, "初星水", (110, 900))],
+    )
+    asyncio.run(produce._recover_visible_drinks(r, st, v))
+    assert called["frame"] == 0
+    assert st.drinks == ["フレッシュビネガー", "ミックススムージー"]
+
+
+def test_wave73x_archived_w16_jitter_sequence_recovers_consistently(tmp_path):
+    """Wave 73X saved-frame replay: all 5 W16 incident frames recover identical drinks and allow guard."""
+    ev_dir = DATA / "produce/evidence/20261231-012544-初-legend-姫崎莉波_L_U_V_"
+    events_path = ev_dir / "events.jsonl"
+    if not (events_path.is_file() and (DATA / "zukan/zukan.json").is_file()):
+        pytest.skip("requires archived Wave 73X evidence and zukan catalogue")
+    from gk.agent.produce_guard import ProduceGuard
+
+    target_seqs = (5453, 5455, 5457, 5459, 5461)
+    captured = {}
+    with events_path.open() as fh:
+        for line in fh:
+            ev = json.loads(line)
+            if ev.get("seq") in target_seqs:
+                captured[ev["seq"]] = ev
+    assert set(captured) == set(target_seqs)
+
+    # Isolate zukan lookup via tmp_path symlink so tests never mutate live DATA.
+    (tmp_path / "zukan").symlink_to(DATA / "zukan")
+    guard = ProduceGuard()
+    for seq in target_seqs:
+        ev = captured[seq]
+        frame = cv2.imread(str(ev_dir / ev["image"]["file"]))
+        assert frame is not None
+        v = produce._as_view(ev["scene"])
+        st = produce.ProduceState(
+            run_id=f"wave73x-replay-{seq}",
+            drinks=["フレッシュビネガー", "ミックススムージー"],
+        )
+        r = SimpleNamespace(
+            service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+            frame=lambda f=frame: asyncio.sleep(0, result=f),
+        )
+        asyncio.run(produce._recover_visible_drinks(r, st, v))
+        assert st.drinks == ["フレッシュビネガー", "フレッシュビネガー"], f"seq {seq} drifted"
+        ws = produce.parse_week_status(v)
+        vi_opt = next(o for o in ws.options if o.kind == "lesson" and o.stat == "vi")
+        assert guard.check_tap(v, vi_opt.label, "mean final evaluation")["decision"] == "allow"
