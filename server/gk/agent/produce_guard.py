@@ -198,6 +198,38 @@ def _report_from_rust(raw: Mapping[str, Any]) -> DangerReport:
 
 _PASSIVE_GACHA_RE = re.compile(r"ガ[チシ][ャヤ]")
 _YARUKI_ISHI_OCR_RE = re.compile(r"や石(\+\d+)")
+_JP_OR_ALPHA_WORD_RE = re.compile(r"[\u3040-\u30FF\u4E00-\u9FFF]|[A-Za-z]{2,}")
+MEMORY_PHOTO_SAVE_PROMPT_TOKENS: tuple[str, ...] = (
+    "フォトをメモリーとして保存",
+    "選択したフォトをメモリー",
+)
+_MEMORY_PHOTO_SAVE_EXTRA_DISQUALIFIERS: tuple[str, ...] = (
+    "プロデュースデータの破棄",
+    "メモリー削除",
+    "メモリーを削除",
+    "メモリー変換",
+    "メモリーを変換",
+    "メモリー売却",
+    "サポート変換",
+    "一括変換",
+    "一括削除",
+    "アカウント削除",
+    "データ削除",
+    "データ初期化",
+    "破棄",
+    "変換",
+    "売却",
+    "初期化",
+    "フォロー",
+    "エラー",
+    "通信",
+    "リタイア",
+    "あきらめる",
+    "諦める",
+    "消費",
+    "チケット",
+    "再生成",
+)
 _STAT_TOAST_YEN_PLUS_OCR_RE = re.compile(
     r"(上昇|回復|増加|減少|獲得|アップ|ダウン)\s*[¥￥]\s*([1-9]\d?)(?!\d|,|\.|円)"
 )
@@ -648,9 +680,135 @@ def sanitize_passive_stat_toast_yen_view(v: View) -> View:
     return View(new_els, v.ts, v.size) if changed else v
 
 
+def has_memory_photo_save_prompt(text: str) -> bool:
+    """True when normalized `text` contains the end-of-produce memory photo save prompt."""
+    nt = norm(text)
+    return any(tok in nt for tok in MEMORY_PHOTO_SAVE_PROMPT_TOKENS)
+
+
+def _is_valid_box(box: tuple[float, float, float, float] | None) -> bool:
+    return box is not None and box[2] > 0.0 and box[3] > 0.0
+
+
+def _horiz_overlap(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+) -> float:
+    return min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+
+
+def sanitize_memory_photo_save_dialog_items(
+    items: list[_SceneTuple],
+) -> list[_SceneTuple]:
+    """Attach a detached `確認` header title to an untitled `dialog` box on a verified
+    end-of-produce memory photo save confirmation modal before Rust guard checks.
+
+    When the photo preview splits the modal visually, the `dialog` detector can box only
+    the lower text/button region below the photo (`text == ""`), leaving the `確認` title
+    bar detached above the photo so Rust's top-bar `resolve_dialog_header` misses it.
+
+    Strictly fail-closed: returns `items` unchanged unless there is exactly one untitled
+    `dialog` box, a horizontally aligned `確認` header bar strictly above it (with no
+    other intervening aligned header button), the memory-photo-save prompt `text` inside
+    the dialog, both `キャンセル` and `決定`/`決定する` buttons aligned with the dialog,
+    and zero jewel/money/AP/gacha/error/follow/destructive/spend disqualifiers anywhere
+    on screen. Never bypasses Rust `guard_check_tap`.
+    """
+    dlg_indices = [i for i, (_t, kind, _s, _b) in enumerate(items) if kind == "dialog"]
+    if len(dlg_indices) != 1:
+        return items
+    dlg_idx = dlg_indices[0]
+    dlg_text, dlg_kind, dlg_state, dlg_box = items[dlg_idx]
+    if _JP_OR_ALPHA_WORD_RE.search(norm(dlg_text)) or not _is_valid_box(dlg_box):
+        return items
+    assert dlg_box is not None
+    dx, dy, dw, dh = dlg_box
+
+    normed = [(norm(text), kind, state, box) for text, kind, state, box in items]
+    joined = " ".join(nt for nt, _k, _s, _b in normed if nt)
+    if not has_memory_photo_save_prompt(joined):
+        return items
+    if (
+        any(bad in joined for bad in _PASSIVE_OCR_SCREEN_DISQUALIFIERS)
+        or any(bad in joined for bad in _MEMORY_PHOTO_SAVE_EXTRA_DISQUALIFIERS)
+        or _RENTAL_PRICE_RE.search(joined)
+    ):
+        return items
+    for nt, kind, _state, _box in normed:
+        if "削除" in nt and not (
+            kind == "text" and ("保存していない" in nt or "フォト" in nt)
+        ):
+            return items
+
+    # Locate the detached `確認` header bar strictly above and aligned with the dialog box.
+    header_y: float | None = None
+    for nt, kind, _state, box in normed:
+        if nt != "確認" or kind not in ("button", "text") or not _is_valid_box(box):
+            continue
+        assert box is not None
+        hx, hy, hw, hh = box
+        if hy + hh > dy:
+            continue
+        if _horiz_overlap(box, dlg_box) < 0.5 * min(hw, dw):
+            continue
+        if abs(hx - dx) > max(0.1 * dw, hh):
+            continue
+        if header_y is None or hy > header_y:
+            header_y = hy
+    if header_y is None:
+        return items
+
+    # Reject if another aligned non-`確認` header button sits between `確認` and the dialog.
+    for nt, kind, _state, box in normed:
+        if kind != "button" or nt == "確認" or not nt or not _is_valid_box(box):
+            continue
+        assert box is not None
+        bx, by, bw, bh = box
+        if by >= header_y and by + bh <= dy and _horiz_overlap(box, dlg_box) >= 0.5 * min(bw, dw):
+            return items
+
+    y_tol = 0.25 * dh
+    has_prompt_in_dialog = any(
+        kind == "text"
+        and has_memory_photo_save_prompt(nt)
+        and _is_valid_box(box)
+        and box[1] >= dy - y_tol
+        and (box[1] + box[3]) <= dy + dh + y_tol
+        and _horiz_overlap(box, dlg_box) > 0.0
+        for nt, kind, _state, box in normed
+    )
+    if not has_prompt_in_dialog:
+        return items
+
+    has_cancel = any(
+        kind in ("button", "text")
+        and "キャンセル" in nt
+        and _is_valid_box(box)
+        and box[1] >= dy
+        and _horiz_overlap(box, dlg_box) > 0.0
+        for nt, kind, _state, box in normed
+    )
+    has_confirm = any(
+        kind in ("button", "text")
+        and nt in ("決定", "決定する")
+        and _is_valid_box(box)
+        and box[1] >= dy
+        and _horiz_overlap(box, dlg_box) > 0.0
+        for nt, kind, _state, box in normed
+    )
+    if not (has_cancel and has_confirm):
+        return items
+
+    out = list(items)
+    out[dlg_idx] = ("確認", dlg_kind, dlg_state, dlg_box)
+    return out
+
+
 def _guard_items(scene: Any) -> list[_SceneTuple]:
     """Prepare scene items for Rust guard checks, applying fail-closed passive-label normalizations."""
     items = _scene_to_items(scene)
+    if any(kind == "dialog" for _t, kind, _s, _b in items):
+        items = sanitize_memory_photo_save_dialog_items(items)
     if any(kind in ("text", "icon") and "チケット" in text for text, kind, _state, _box in items):
         from gk.agent.day_reset import sanitize_wednesday_ticket_items
         items = sanitize_wednesday_ticket_items(items)

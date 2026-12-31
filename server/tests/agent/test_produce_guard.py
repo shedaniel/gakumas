@@ -1813,3 +1813,177 @@ def test_wave73r_tmp_path_isolated_campaign_resume_after_guard_block(tmp_path):
     assert info.danger.dangerous is False
 
 
+def _wave74f_paused61_payload() -> dict:
+    return {
+        "ms": 673,
+        "size": [540, 960],
+        "misses": 0,
+        "elements": [
+            {"kind": "dialog", "box": [0.037, 0.7125, 0.9259, 0.1938], "score": 1.0},
+            {
+                "kind": "button",
+                "box": [0.037, 0.3635, 0.7667, 0.049],
+                "text": "確認",
+                "score": 1.0,
+                "fill": [227, 210, 188],
+                "state": "secondary",
+            },
+            {
+                "kind": "button",
+                "box": [0.1259, 0.875, 0.3556, 0.0625],
+                "text": "×キャンセル",
+                "score": 0.943,
+                "fill": [247, 247, 247],
+                "state": "secondary",
+            },
+            {
+                "kind": "button",
+                "box": [0.5222, 0.8771, 0.35, 0.0583],
+                "text": "決定",
+                "score": 0.958,
+                "fill": [255, 109, 66],
+                "state": "primary",
+            },
+            {
+                "kind": "text",
+                "box": [0.1278, 0.7719, 0.737, 0.0229],
+                "text": "選択したフォトをメモリーとして保存しますか？",
+                "score": 0.988,
+            },
+            {
+                "kind": "text",
+                "box": [0.2019, 0.8135, 0.5981, 0.0208],
+                "text": "保存していないフォトは削除されます",
+                "score": 0.996,
+            },
+        ],
+        "ocr_ms": 113,
+        "by": "remote",
+        "ts": 1798695082.8814664,
+    }
+
+
+def test_wave74f_tmp_path_isolated_detached_memory_photo_save_dialog_allowed(tmp_path):
+    """Wave 74F: `tmp_path`-isolated replay of `/tmp/speedrun_paused61_scene.json` resolves
+    the detached `確認` header bar above the photo preview onto the untitled `dialog` box
+    so `memory_finish` plans `決定` and `ProduceGuard` allows it cleanly."""
+    import json
+    from gk.agent import memory_finish
+
+    scene_file = tmp_path / "speedrun_paused61_scene.json"
+    scene_file.write_text(json.dumps({"topic": "scene", "payload": _wave74f_paused61_payload()}, ensure_ascii=False))
+    payload = json.loads(scene_file.read_text())["payload"]
+    v = View.parse(payload)
+
+    assert memory_finish.is_photo_save_confirm(v) is True
+    btn = memory_finish._find_button(v, ("決定", "決定する"))
+    assert btn is not None and btn.text == "決定"
+
+    guard = ProduceGuard()
+    report = guard.classify(v)
+    assert report.dangerous is False
+    audit = guard.check_tap(v, btn.text, "confirm end-of-produce memory photo save")
+    assert audit["decision"] == "allow"
+    assert audit["screen_summary"] == "dialog 「確認」"
+
+
+def test_wave74f_detached_memory_photo_save_dialog_scale_invariant():
+    """Wave 74F: anchor-relative detached header check is invariant to pixel vs normalized coords."""
+    payload = _wave74f_paused61_payload()
+    scaled = {
+        **payload,
+        "elements": [
+            {
+                **el,
+                "box": [
+                    el["box"][0] * 540.0,
+                    el["box"][1] * 960.0,
+                    el["box"][2] * 540.0,
+                    el["box"][3] * 960.0,
+                ],
+            }
+            for el in payload["elements"]
+        ],
+    }
+    audit = ProduceGuard().check_tap(View.parse(scaled), "決定", "confirm end-of-produce memory photo save")
+    assert audit["decision"] == "allow"
+    assert audit["screen_summary"] == "dialog 「確認」"
+
+
+def test_wave74f_detached_memory_photo_save_dialog_fail_closed_negatives():
+    """Wave 74F: untitled non-memory dialogs, jewel/money dialogs, rental `フォロー確認`,
+    wrong screens without memory-save body, missing/intervening headers, and error/destructive
+    cues MUST remain strictly blocked."""
+    import copy
+
+    base = _wave74f_paused61_payload()
+
+    def _expect_blocked(scene_dict: dict, expected_categories: set[str], label: str = "決定") -> None:
+        with pytest.raises(GuardBlocked) as exc_info:
+            ProduceGuard().check_tap(View.parse(scene_dict), label, "confirm test")
+        assert exc_info.value.category in expected_categories
+
+    # 1. Untitled non-memory dialog with detached `確認` header
+    s_non_mem = copy.deepcopy(base)
+    for e in s_non_mem["elements"]:
+        if "フォトをメモリー" in e.get("text", ""):
+            e["text"] = "設定を適用しますか？"
+        elif "削除" in e.get("text", ""):
+            e["text"] = "いつでも変更できます"
+    _expect_blocked(s_non_mem, {"unexpected_popup"})
+
+    # 2. Jewel spend cue on photo-save dialog
+    s_jewel = copy.deepcopy(base)
+    s_jewel["elements"].append({"kind": "text", "box": [0.2, 0.84, 0.6, 0.02], "text": "無償ジュエル100消費"})
+    _expect_blocked(s_jewel, {"jewel_spend"})
+
+    # 3. Real-money price cue on photo-save dialog
+    s_money = copy.deepcopy(base)
+    s_money["elements"].append({"kind": "text", "box": [0.2, 0.84, 0.6, 0.02], "text": "¥160"})
+    _expect_blocked(s_money, {"real_money"})
+
+    # 4. Rental `フォロー確認` dialog
+    s_follow = copy.deepcopy(base)
+    for e in s_follow["elements"]:
+        if e.get("text") == "確認":
+            e["text"] = "フォロー確認"
+        elif "フォトをメモリー" in e.get("text", ""):
+            e["text"] = "このプロデューサーをフォローしますか？"
+        elif "削除" in e.get("text", ""):
+            e["text"] = ""
+    _expect_blocked(s_follow, {"unexpected_popup"})
+
+    # 5. Wrong screen without memory-save body (generic `確認` dialog)
+    s_generic = copy.deepcopy(base)
+    s_generic["elements"] = [e for e in s_generic["elements"] if "フォト" not in e.get("text", "")]
+    s_generic["elements"].append({"kind": "text", "box": [0.2, 0.78, 0.6, 0.02], "text": "設定を変更しますか？"})
+    _expect_blocked(s_generic, {"unexpected_popup"})
+
+    # 6. Missing `確認` header above untitled dialog
+    s_no_hdr = copy.deepcopy(base)
+    s_no_hdr["elements"] = [e for e in s_no_hdr["elements"] if e.get("text") != "確認"]
+    _expect_blocked(s_no_hdr, {"unexpected_popup"})
+
+    # 7. Intervening aligned non-`確認` header button between `確認` and dialog
+    s_intervening = copy.deepcopy(base)
+    s_intervening["elements"].append(
+        {"kind": "button", "box": [0.037, 0.50, 0.7667, 0.049], "text": "設定確認", "state": "secondary"}
+    )
+    _expect_blocked(s_intervening, {"unexpected_popup"})
+
+    # 8. Memory-save prompt outside the dialog box (e.g. background text above dialog)
+    s_outside = copy.deepcopy(base)
+    for e in s_outside["elements"]:
+        if "フォトをメモリー" in e.get("text", ""):
+            e["box"] = [0.1278, 0.20, 0.737, 0.0229]
+    _expect_blocked(s_outside, {"unexpected_popup"})
+
+    # 9. Error cue on dialog
+    s_error = copy.deepcopy(base)
+    s_error["elements"].append({"kind": "text", "box": [0.2, 0.84, 0.6, 0.02], "text": "通信エラーが発生しました"})
+    _expect_blocked(s_error, {"unexpected_popup"})
+
+    # 10. Forbidden tap label on an otherwise valid photo-save dialog
+    _expect_blocked(base, {"destructive_action"}, label="メモリー削除")
+
+

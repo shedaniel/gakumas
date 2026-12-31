@@ -3071,3 +3071,58 @@ def test_wave73y_memory_choose_declines_follow_confirm_to_home(monkeypatch):
     out = asyncio.run(memory_finish.produce_memory(run))
     assert "Home verified" in out
     assert [label for label, _ in run.taps] == ["キャンセル"]
+
+
+def test_wave74f_memory_finish_confirms_detached_photo_save_dialog(monkeypatch):
+    """Wave 74F: `produce-memory (mode=finish)` passes through real `ProduceGuard` and taps
+    `決定` on the end-of-produce memory photo save dialog when the photo preview splits the
+    `確認` header bar above the untitled `dialog` box."""
+    async def _fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _fast_sleep)
+
+    save_dialog_v = View(
+        [
+            _el("dialog", "", 0.037, 0.7125, 0.9259, 0.1938),
+            _el("button", "確認", 0.037, 0.3635, 0.7667, 0.049, state="secondary"),
+            _el("button", "×キャンセル", 0.1259, 0.875, 0.3556, 0.0625, state="secondary"),
+            _el("button", "決定", 0.5222, 0.8771, 0.35, 0.0583, state="primary"),
+            _el("text", "選択したフォトをメモリーとして保存しますか？", 0.1278, 0.7719, 0.737, 0.0229),
+            _el("text", "保存していないフォトは削除されます", 0.2019, 0.8135, 0.5981, 0.0208),
+        ],
+        ts=200.0,
+    )
+    assert memory_finish.is_photo_save_confirm(save_dialog_v) is True
+
+    completion_v = View(
+        [
+            _el("text", "プロデュース完了", 0.30, 0.12, 0.40, 0.04),
+            _el("button", "次へ", 0.35, 0.88, 0.30, 0.06, state="primary"),
+        ],
+        ts=201.0,
+    )
+
+    class _FinishSaveRun:
+        def __init__(self):
+            self.args = {"mode": "finish", "photo_index": 6}
+            self.tapped_at = 0.0
+            self.taps: list[tuple[str, str]] = []
+            self._views = [save_dialog_v, completion_v, _plain_home_view(ts=202.0)]
+
+        async def scene(self, *_a, **_kw) -> View:
+            return self._views.pop(0) if len(self._views) > 1 else self._views[0]
+
+        async def tap(self, el: El, reason: str = "", **_kw):
+            self.taps.append((el.text, reason))
+
+        async def step(self, *_a, **_kw):
+            pass
+
+        async def home(self) -> View:
+            return _plain_home_view(ts=203.0)
+
+    run = _FinishSaveRun()
+    out = asyncio.run(memory_finish.produce_memory(run))
+    assert "Home verified" in out
+    assert run.taps[0] == ("決定", "confirm end-of-produce memory photo save")

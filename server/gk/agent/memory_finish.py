@@ -277,7 +277,7 @@ def find_photo_cells(v: View) -> list[tuple[El, tuple[float, float]]]:
 def is_photo_save_confirm(v: View) -> bool:
     comp = _compact(v)
     return (
-        ("フォトをメモリーとして保存" in comp or "選択したフォトをメモリー" in comp)
+        produce_guard.has_memory_photo_save_prompt(comp)
         and _find_button(v, ("決定", "決定する")) is not None
     )
 
