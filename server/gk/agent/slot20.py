@@ -348,8 +348,8 @@ def first(found: list[El]) -> El | None:
     return min(found, key=lambda e: (e.cy, e.cx)) if found else None
 
 
-PRESET_RE = re.compile(r"(\d{1,2})\s*[/／]\s*(\d{1,2})")
-_SETUP_PRESET_CUES = (
+PRESET_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[/／]\s*(\d{1,2})(?!\d)")
+SETUP_PRESET_CUES = (
     "サポート選択",
     "サポートカード選択",
     "メモリー選択",
@@ -361,7 +361,7 @@ _SETUP_PRESET_CUES = (
 def _is_setup_preset_screen(scene: dict) -> bool:
     """True when `scene` carries a step 2 / step 3 preset-screen cue (matching Rust `is_setup_preset_screen`)."""
     return any(
-        any(cue in _n(e.text) for cue in _SETUP_PRESET_CUES)
+        any(cue in _n(e.text) for cue in SETUP_PRESET_CUES)
         for e in els(scene, ("button", "text", "icon"))
     )
 
@@ -377,16 +377,34 @@ def _challenge_step_ready(scene: dict, *, require_preset: bool) -> bool:
 
 def preset_counter(scene: dict) -> tuple[E, int, int] | None:
     """The saved-formation counter (「三20/20」) on steps 2 and 3: the left-half element reading n/total."""
-    for e in sorted(els(scene), key=lambda e: e.cy):
-        m = PRESET_RE.search(_n(e.text))
-        if m and e.cx < 0.5 and 0.3 < e.cy < 0.8 and int(m.group(2)) >= 2 and "親" not in e.text:
-            return e, int(m.group(1)), int(m.group(2))
-    return None
+    return view_preset_counter(View.parse(scene))
+
+
+def view_preset_counter(view: View) -> tuple[El, int, int] | None:
+    """Reject conflicting counters, including two superimposed carousel pages."""
+    hits = []
+    for e in view.elements:
+        if e.kind not in ("button", "text", "icon") or "親" in e.text or "レンタル" in e.text:
+            continue
+        if e.cx >= 0.5 or not 0.3 < e.cy < 0.8:
+            continue
+        for m in PRESET_RE.finditer(_n(e.text)):
+            current, total = map(int, m.groups())
+            if 1 <= current <= total and 2 <= total <= 50:
+                hits.append((e, current, total))
+    return hits[0] if len(hits) == 1 else None
 
 
 @dataclass(frozen=True)
 class SlotGrid:
     cells: tuple[tuple[float, float, float, float], ...]  # x0, y0, x1, y1 per slot, reading order
+    counter: El
+    reset: El
+    omakase: El
+
+    @property
+    def anchors(self) -> tuple[El, El, El]:
+        return self.counter, self.reset, self.omakase
 
     def centre(self, i: int) -> tuple[float, float]:
         x0, y0, x1, y1 = self.cells[i]
@@ -397,19 +415,27 @@ def setup_slot_grid(scene: dict, memory: bool) -> SlotGrid | None:
     """Slots of a step 2 / step 3 formation, from anchors: the preset counter (top left; the grid starts under
     it), リセット (the grid ends above it) and おまかせ (its right edge is the grid's). Supports: 3 × 2 (the sixth,
     bottom right, is the rental slot); memories: 2 × 2."""
-    pc = preset_counter(scene)
-    reset = first(find(scene, lambda t: t == "リセット", ("button", "text")))
-    omakase = first(find(scene, lambda t: "おまかせ" in t, ("button", "text")))
-    if not pc or not reset or not omakase:
+    return view_slot_grid(View.parse(scene), memory)
+
+
+def view_slot_grid(view: View, memory: bool) -> SlotGrid | None:
+    pc = view_preset_counter(view)
+    controls = [e for e in view.elements if e.kind in ("button", "text")]
+    resets = [e for e in controls if _n(e.text) == "リセット"]
+    autos = [e for e in controls if "おまかせ" in _n(e.text)]
+    if not pc or len(resets) != 1 or len(autos) != 1:
+        return None
+    reset, omakase = resets[0], autos[0]
+    if not (pc[0].x1 < reset.cx < omakase.cx and max(reset.y0, omakase.y0) < min(reset.y1, omakase.y1)):
         return None
     left, top, right, bottom = pc[0].x0, pc[0].y1, omakase.x1, reset.y0
-    if not (right - left > 0.5 and 0.08 < bottom - top < 0.4):
+    if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1 and right - left > 0.5 and 0.08 < bottom - top < 0.4):
         return None
     cols, rows = (2, 2) if memory else (3, 2)
     cw, rh = (right - left) / cols, (bottom - top) / rows
     cells = tuple((left + c * cw, top + r * rh, left + (c + 1) * cw, top + (r + 1) * rh)
                   for r in range(rows) for c in range(cols))
-    return SlotGrid(cells)
+    return SlotGrid(cells, pc[0], reset, omakase)
 
 
 EMPTY_SLOT = {"+", "＋", "×", "x", "X"}

@@ -53,6 +53,7 @@ from gk.agent.produce_guard import (
     sanitize_rental_picker_passive_gacha_view,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
+from gk.agent.setup_targets import next_control, setup_target
 from gk.agent.stat_filter import StatFilter
 from gk.agent.timing import clock, nap
 from gk.agent import final_visit, legend_reward, training
@@ -99,44 +100,7 @@ _SKIPPED_DIFFICULTIES: tuple[str, ...] = (
     "MASTER",
 )
 
-# Calibrated 540x960 normalized/pixel coordinates from live 定期公演『初』 レジェンド captures:
-# - `⇄` Legend mode toggle on 定期公演『初』 RPM lobby: px (65, 590) -> (0.1206, 0.6152)
-# - `<` previous-scenario carousel arrow on Produce scenario selector (H.I.F / N.I.A -> 定期公演『初』):
-#   px bbox x=[15, 39] y=[454, 488], center (27.0, 471.0) on 540x960 -> (0.0500, 0.4906)
-# - `次へ` / `プロデュース開始` center button on setup wizard: px y=[790, 849] -> (0.50, 0.854)
-# - First friend rental card slot fallback on support/memory rental picker: (0.25, 0.36)
-# - Safe dismissal tap on reward/memory/stat-gain popups (avoids card tooltip): (0.50, 0.81)
-# - Bottom-left horizontal P-drink slots in produce lessons & exams (540x960 px): (45, 912), (110, 912), (175, 912)
-LEGEND_TOGGLE_POINT: tuple[float, float] = (round(65 / 539.0, 4), round(590 / 959.0, 4))
-SCENARIO_PREV_ARROW_POINT: tuple[float, float] = (round(27.0 / 540.0, 4), round(471.0 / 960.0, 4))
-SETUP_NEXT_POINT: tuple[float, float] = (0.50, 0.854)
-# Preset carousel on `2.サポート選択` / `3.メモリー選択` (540x960 px):
-# Tapping the right-edge `›` chevron at x=0.946 falls inside Android's right-edge back-gesture
-# zone (e.g. ColorOS `[1144..1216]` on `1216px` width => x>=0.9408), so switching presets uses an
-# interior leftward swipe across the middle of the 2x3 card grid (well clear of both edge gesture
-# zones and well above `リセット`/`おまかせ` at y~0.785).
-SETUP_PRESET_NEXT_POINT: tuple[float, float] = (0.946, 0.670)
-SETUP_PRESET_SWIPE_START: tuple[float, float] = (0.82, 0.670)
-SETUP_PRESET_SWIPE_END: tuple[float, float] = (0.18, 0.670)
-SETUP_PRESET_PREV_SWIPE_START: tuple[float, float] = (0.18, 0.670)
-SETUP_PRESET_PREV_SWIPE_END: tuple[float, float] = (0.82, 0.670)
-SETUP_PRESET_MAX_CYCLES: int = 20
-# Calibrated from live 540x960 `step2_support` (`20/20`) OCR boxes:
-# row 1 y=[0.5771..0.6656] (cy=0.621), row 2 y=[0.6760..0.7645] (cy=0.720);
-# cols x=[0.0593..0.3426], [0.3593..0.6408], [0.6574..0.9426] (slot 6 is rental).
-STEP2_SUPPORT_SLOT_POINTS: tuple[tuple[float, float], ...] = (
-    (0.201, 0.621),
-    (0.500, 0.621),
-    (0.800, 0.622),
-    (0.202, 0.720),
-    (0.500, 0.720),
-)
-STEP3_MEMORY_SLOT_POINTS: tuple[tuple[float, float], ...] = (
-    (0.28, 0.58),
-    (0.72, 0.58),
-    (0.28, 0.69),
-    (0.72, 0.69),
-)
+MAX_PRESET_CYCLES = 20
 STEP1_IDOL_MAX_STEPS: int = 180
 _IDOL_RARITY_RANK: dict[str, int] = {"R": 1, "SR": 2, "SSR": 3}
 STEP1_IDOL_SETTLE_WAITS: int = 2
@@ -351,14 +315,12 @@ def _starter_deck_for(
 
 # AP transition regex for `setup_wizard` step 4 (`100 → 80`) tap gating.
 _AP_TRANSITION_RE = re.compile(r"(\d{1,3})\s*[→\-ー>]+\s*(\d{1,3})")
-# Saved preset counter regex for `setup_wizard` `step2_support` / `step3_memory` (`三3/20` -> `3/20`).
-_SETUP_PRESET_INDEX_RE = re.compile(r"(\d{1,2})/(\d{1,2})")
 _BRACKETED_CARD_RE = re.compile(r"[\[［【]([^\]］】]{2,})[\]］】]")
 _OUTER_BRACKET_NOISE_RE = re.compile(r"^[\s\[\]［］【】()（）「」『』|｜]+|[\s\[\]［］【】()（）「」『』|｜]+$")
 _STEP1_HEADER_MAX_Y: float = 0.25
 _STEP1_HEADER_NOISE_RE = re.compile(r"^[\d/+＋\-ー・✦↑→\s%]+$")
 _MEMORY_RANK_RE = re.compile(r"^(?:SSS|SS\+?|S\+?|A\+?|B\+?|C\+?|D|E|F)$", re.IGNORECASE)
-_STEP3_EMPTY_SLOT_TOKENS: frozenset[str] = frozenset({"+", "＋", "×", "✕", "未編成", "空き", "空", "空き枠", "未設定", "未装備"})
+_EMPTY_MEMORY_TOKENS: frozenset[str] = frozenset({"+", "＋", "×", "✕", "未編成", "空き", "空", "空き枠", "未設定", "未装備"})
 _CHALLENGE_TOTAL_RE = re.compile(r"合計\s*[+＋]\s*(\d+)")
 _CHALLENGE_CAP_DELTA_RE = re.compile(r"[+＋]\s*(\d+)")
 _SETUP_CARD_LV_RE = re.compile(r"LV\s*\.?\s*(\d+)", re.IGNORECASE)
@@ -751,55 +713,6 @@ def _step1_idol_matches(st: ProduceState, header_info: produce_master.IdolPlanIn
     return True
 
 
-def _find_setup_next_el(v: View) -> El | None:
-    """Find the `次へ` button on `setup_wizard` steps 1–3, handling dropped `へ` (`次`) via layout anchors."""
-    next_el = _find_any(v, ("次へ",), ("button", "text"))
-    if next_el is not None:
-        return next_el
-    left = _find_any(v, ("育成情報",), ("button", "text"))
-    right = _find_any(v, ("編成詳細",), ("button", "text"))
-    if not v.dialog:
-        short_hits = [e for e in v.all("button") if _clean(e.text) == "次"]
-        if left is not None and right is not None and abs(left.centre[1] - right.centre[1]) < 0.02:
-            x0, x1 = left.box[0] + left.box[2], right.box[0]
-            row_y = 0.5 * (left.centre[1] + right.centre[1])
-            row_h = max(left.box[3], right.box[3])
-            anchored = [
-                e
-                for e in short_hits
-                if x0 <= e.centre[0] <= x1 and abs(e.centre[1] - row_y) <= max(row_h, e.box[3])
-            ]
-            if len(anchored) == 1:
-                return anchored[0]
-        elif left is not None or right is not None:
-            anchor = left if left is not None else right
-            assert anchor is not None
-            anchored = [
-                e
-                for e in short_hits
-                if abs(e.centre[1] - anchor.centre[1]) <= max(anchor.box[3], e.box[3])
-                and (
-                    e.centre[0] > anchor.box[0] + anchor.box[2]
-                    if left is not None
-                    else e.centre[0] < anchor.box[0]
-                )
-            ]
-            if len(anchored) == 1:
-                return anchored[0]
-        else:
-            prim = [e for e in short_hits if e.state == "primary"]
-            if len(prim) == 1:
-                return prim[0]
-    # The DMM / x11 read often misses the orange 「→ 次へ」 pill (2026-12-12); it sits between
-    # 育成情報 and 編成詳細 on their row, so take it from those two when both are read.
-    if left is not None and right is not None and abs(left.centre[1] - right.centre[1]) < 0.02:
-        x0, x1 = left.box[0] + left.box[2], right.box[0]
-        if x1 - x0 > 0.15:
-            by, bh = left.box[1], left.box[3]
-            return El("button", (x0 + 0.02, by, x1 - x0 - 0.04, bh), "次へ")
-    return None
-
-
 def _is_step4_start_label(text: str) -> bool:
     """Return True iff `text` is strictly `プロデュース開始` with an optional `NN→NN` AP transition."""
     ct = _clean(text)
@@ -832,131 +745,24 @@ def _find_step4_start_control(v: View) -> El | None:
 
 
 def _is_step3_memory_preset_empty(v: View) -> bool:
-    """Return True when a `step3_memory` preset clearly has 0 memories equipped.
-
-    Checks the 2x2 memory slot band (`0.54 <= cy <= 0.75`) for any populated memory cards/ranks.
-    When none are present, confirms emptiness via either a dimmed `リセット` button or explicit
-    empty-slot `+`/`未編成` markers so minimal synthetic test fixtures without slot elements
-    are not falsely treated as empty.
-    """
+    """Inspect only the detected memory cells. Missing geometry cannot prove emptiness."""
+    grid = slot20.view_slot_grid(v, memory=True)
+    if grid is None:
+        return False
     has_empty_marker = False
     for e in v.elements:
-        cx, cy = e.centre
-        if not (0.54 <= cy <= 0.75 and 0.04 <= cx <= 0.96):
+        if not any(x0 < e.cx < x1 and y0 < e.cy < y1 for x0, y0, x1, y1 in grid.cells):
             continue
         ct = _clean(e.text)
-        # Skip the `N/20` saved-preset counter pill in the upper-left corner of the band.
-        if cx <= 0.25 and cy <= 0.56 and _SETUP_PRESET_INDEX_RE.search(ct):
-            continue
         if _has_plan_mismatch(ct):
             continue
         if e.kind == "tile":
             return False
-        if ct in _STEP3_EMPTY_SLOT_TOKENS:
+        if ct in _EMPTY_MEMORY_TOKENS:
             has_empty_marker = True
-            continue
-        if _MEMORY_RANK_RE.match(ct) or any(tok in ct for tok in ("開", "レンタル")):
+        elif _MEMORY_RANK_RE.match(ct) or "開" in ct or len(ct) >= 2:
             return False
-        if len(ct) >= 2:
-            return False
-
-    reset_el = _find_exact_or_contains(v, ("リセット",), ("button", "text"))
-    reset_dim = reset_el is not None and reset_el.state == "dim"
-    return reset_dim or has_empty_marker
-
-
-_SLOT_CARD_INDICATORS: tuple[str, ...] = ("lv", "ssr", "sr", "vo", "da", "vi", "開", "レンタル")
-
-
-def _slot_has_filled_card(v: View, sx: float, sy: float) -> bool:
-    """Return True when the setup slot centered near `(sx, sy)` contains a filled card/memory."""
-    slot_x0, slot_x1 = sx - 0.145, sx + 0.145
-    slot_y0, slot_y1 = sy - 0.048, sy + 0.048
-    for e in v.elements:
-        cx, cy = e.centre
-        ex, ey, ew, eh = e.box
-        in_centre = slot_x0 <= cx <= slot_x1 and slot_y0 <= cy <= slot_y1
-        in_box = (
-            ew <= 0.32
-            and eh <= 0.11
-            and ex < slot_x1
-            and (ex + ew) > slot_x0
-            and ey < slot_y1
-            and (ey + eh) > slot_y0
-        )
-        if not (in_centre or in_box):
-            continue
-        ct = _clean(e.text)
-        if not ct or ct in _STEP3_EMPTY_SLOT_TOKENS:
-            continue
-        if _SETUP_PRESET_INDEX_RE.search(ct) or _has_plan_mismatch(ct):
-            continue
-        if ct in ("リセット", "おまかせ"):
-            continue
-        if e.kind == "tile" or _SETUP_CARD_LV_RE.search(ct) or _MEMORY_RANK_RE.match(ct):
-            return True
-        lower_ct = ct.lower()
-        if lower_ct == "r" or any(tok in lower_ct for tok in _SLOT_CARD_INDICATORS):
-            return True
-        return True
-    return False
-
-
-def _find_empty_setup_slot(
-    v: View,
-    *,
-    is_mem_step: bool,
-    next_dim: bool,
-    attempts: int,
-    last_slot_idx: int | None = None,
-) -> tuple[str, tuple[float, float], str, int | None] | None:
-    """Find the next empty own slot on `step2_support` / `step3_memory` (`20/20`).
-
-    Returns `(label, point, reason_tag, slot_idx)` via explicit `+`/`×`/`空き`/`未編成` OCR markers
-    (including `state="dim"` empty slot buttons) or slot-grid fallback when `次へ` is `dim`
-    or a `step3_memory` preset is empty.
-    """
-    slot_pts = STEP3_MEMORY_SLOT_POINTS if is_mem_step else STEP2_SUPPORT_SLOT_POINTS
-    slot_prefix = "メモリー" if is_mem_step else "サポート"
-    y_min = 0.54 if is_mem_step else 0.565
-    empty_el = next(
-        (
-            e
-            for e in sorted(v.elements, key=lambda el: (round(el.centre[1], 2), round(el.centre[0], 2)))
-            if e.kind in ("button", "text", "icon", "tile")
-            and y_min <= e.centre[1] <= 0.77
-            and not (e.centre[0] <= 0.25 and e.centre[1] <= 0.56 and _SETUP_PRESET_INDEX_RE.search(_clean(e.text)))
-            and not (not is_mem_step and e.centre[0] >= 0.65 and e.centre[1] >= 0.67)
-            and "レンタル" not in _clean(e.text)
-            and _clean(e.text) in _STEP3_EMPTY_SLOT_TOKENS
-        ),
-        None,
-    )
-    if empty_el is not None:
-        matched_idx = next(
-            (
-                idx
-                for idx, pt in enumerate(slot_pts)
-                if abs(empty_el.centre[0] - pt[0]) <= 0.145 and abs(empty_el.centre[1] - pt[1]) <= 0.048
-            ),
-            None,
-        )
-        return (empty_el.text or f"{slot_prefix}1", empty_el.centre, "empty_slot", matched_idx)
-
-    if (is_mem_step and _is_step3_memory_preset_empty(v)) or next_dim:
-        reason = "empty_preset" if (is_mem_step and _is_step3_memory_preset_empty(v)) else "next_disabled"
-        if slot_pts:
-            unfilled_indices = {
-                idx for idx, pt in enumerate(slot_pts) if not _slot_has_filled_card(v, pt[0], pt[1])
-            }
-            start = 0 if last_slot_idx is None else (last_slot_idx + 1) % len(slot_pts)
-            ordered = [(start + offset) % len(slot_pts) for offset in range(len(slot_pts))]
-            if unfilled_indices:
-                idx = next(i for i in ordered if i in unfilled_indices)
-            else:
-                idx = start if last_slot_idx is not None else (attempts % len(slot_pts))
-            return (f"{slot_prefix}{idx + 1}", slot_pts[idx], reason, idx)
-    return None
+    return grid.reset.state == "dim" or has_empty_marker
 
 
 _ANOTHER_VER_DECLINE_LABELS: tuple[str, ...] = (
@@ -1179,27 +985,6 @@ def _is_selected_rental_row(row: _RentalRow, st: ProduceState, header_sig: str) 
         if _rental_rows_same_identity(row, sel[:3]):
             return True
     return False
-
-
-def _step2_rental_slot_point(v: View) -> tuple[str, tuple[float, float]] | None:
-    """Derive the 6th (rental) slot tap point on `step2_support` strictly from detected anchors."""
-    if v.dialog:
-        return None
-    grid = slot20.setup_slot_grid(_view_to_scene(v), memory=False)
-    if grid is not None and len(grid.cells) >= 6:
-        cx, cy = grid.centre(5)
-        return ("レンタル枠", (round(cx, 4), round(cy, 4)))
-    badges = [
-        e for e in v.elements
-        if e.kind in ("button", "text", "icon")
-        and "レンタル" in _clean(e.text)
-        and e.centre[0] >= 0.55
-        and 0.45 <= e.centre[1] <= 0.80
-    ]
-    if len(badges) == 1:
-        b = badges[0]
-        return (b.text, (round(b.centre[0], 4), round(b.centre[1], 4)))
-    return None
 
 
 def _normalize_plv_token(text: str) -> str:
@@ -2533,58 +2318,9 @@ def _step1_idol_carousel_point(v: View, *, prev: bool) -> tuple[float, float] | 
     return None
 
 
-def _preset_swipe(v: View, is_mem: bool, *, prev: bool) -> tuple[tuple[float, float], tuple[float, float]] | None:
-    """A drag across the formation's slot grid (found from the preset counter, リセット and おまかせ) that
-    switches the saved preset: right to left for the next one, left to right for the previous."""
-    from gk.agent import slot20
-
-    grid = slot20.setup_slot_grid(_view_to_scene(v), is_mem)
-    if grid is None:
-        return None
-    x0, _, _, _ = grid.cells[0]
-    x1 = grid.cells[-1][2]
-    y = grid.centre(0)[1]
-    a, b = x0 + 0.15 * (x1 - x0), x1 - 0.15 * (x1 - x0)
-    return ((a, y), (b, y)) if prev else ((b, y), (a, y))
-
-
 def _view_to_scene(v: View) -> dict:
     return {"ts": v.ts, "elements": [{"kind": e.kind, "box": list(e.box), "text": e.text, "state": e.state}
                                      for e in v.elements]}
-
-
-def _extract_setup_preset_index(v: View) -> str | None:
-    """Extract the `N/20` saved-preset counter on `step2_support` / `step3_memory`.
-
-    Restricted to the left-middle band (`x <= 0.45`, `0.40 <= y <= 0.72`) so top-right
-    `親愛度 33/37` counters (`x > 0.75`, `y < 0.30`) are never mistaken for a preset index.
-    """
-    for e in v.elements:
-        if e.kind not in ("button", "text", "icon"):
-            continue
-        cx, cy = e.centre
-        if cx > 0.45 or not (0.40 <= cy <= 0.72):
-            continue
-        m = _SETUP_PRESET_INDEX_RE.search(_clean(e.text))
-        if not m:
-            continue
-        cur, total = int(m.group(1)), int(m.group(2))
-        if 1 <= cur <= total <= 50 and total >= 2:
-            return f"{cur}/{total}"
-    return None
-
-
-def _parse_preset_ratio(preset_index: str | None) -> tuple[int, int] | None:
-    if not preset_index or "/" not in preset_index:
-        return None
-    try:
-        cur_s, total_s = preset_index.split("/", 1)
-        cur, total = int(cur_s), int(total_s)
-        if 1 <= cur <= total and total >= 2:
-            return cur, total
-    except ValueError:
-        return None
-    return None
 
 
 def _norm_challenge_item_name(text: str) -> str:
@@ -11928,17 +11664,28 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                                                 "capability": {"kind": "navigate_setup"}}
                     tap=report["planned_tap"]={"label":button.text,"point":list(button.centre),
                         "reason":"confirm four verified owned memories without rental"}
+        action = rec.get("action")
+        if (not tap and report["screen"] == "scenario_select"
+                and action in ("switch_scenario", "toggle_legend_mode") and hasattr(r, "frame")):
+            from gk.agent.actions import Failed
+            try:
+                icon = setup_target(v, await r.frame(), action)
+            except (Failed, OSError, TimeoutError):
+                icon = None
+            if icon is not None:
+                v.elements.append(icon.el)
+                tap = report["planned_tap"] = icon.plan(rec["label"])
+        if (not tap and report["screen"] == "setup_wizard" and action == "setup_next"
+                and rec.get("step") in _SETUP_WIZARD_ADVANCE_STEPS and not v.dialog
+                and hasattr(r, "frame") and getattr(getattr(r, "service", None), "reader", None)
+                and not any(_clean(e.text) in ("次へ", "→次へ", "次") for e in v.elements)):
+            headers = [e for e in v.elements if any(k in _clean(e.text) for k in
+                       ("アイドル選択", "サポート選択", "メモリー選択"))]
+            if len(headers) == 1 and (button := await _next_pill(r, v, headers[0].centre[1])):
+                v.elements.append(button)
+                if target := setup_target(v, None, action):
+                    tap = report["planned_tap"] = target.plan("verified setup Next control")
         if tap and report["screen"] == "setup_wizard":
-            action = rec.get("action")
-            if (action == "setup_next" and not _anchored_tap(v,tap)
-                    and rec.get("step") in {"step1_idol","step2_support","step3_memory"}
-                    and not v.dialog and hasattr(r,"frame") and getattr(getattr(r,"service",None),"reader",None)
-                    and not any(_clean(e.text)=="次へ" for e in v.elements)):
-                anchors = [e for e in v.elements if any(k in _clean(e.text) for k in
-                           ("アイドル選択","サポート選択","メモリー選択"))]
-                if len(anchors)==1 and (button:=await _next_pill(r,v,anchors[0].centre[1])):
-                    v.elements.append(button)
-                    tap.update(label=button.text, point=list(button.centre), reason="verified setup Next control")
             if (action=="open_rental_picker" and rec.get("step")=="step2_support"
                     and report["parsed"].get("empty_rental_slot") and not _anchored_tap(v,tap)
                     and hasattr(r,"frame")):
@@ -11946,17 +11693,12 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                 if add:=supervised.empty_rental_plus(v,await r.frame()):
                     v.elements.append(add)
                     tap.update(label=add.text,point=list(add.centre), reason="open confirmed empty rental slot")
-            if action == "open_rental_picker" and rec.get("step") == "step2_support" and rec.get("reopen"):
-                reopen_target = _step2_rental_slot_point(v)
-                if reopen_target is not None:
-                    tap["label"] = reopen_target[0]
-                    tap["point"] = list(reopen_target[1])
-                    return report
-            if action in ("next_setup_preset", "prev_setup_preset"):
-                swipe = _preset_swipe(v, rec.get("step") == "step3_memory", prev=action == "prev_setup_preset")
-                if swipe is not None:
-                    tap.update(point=list(swipe[0]), drag_to=list(swipe[1]))
-                    return report
+            if action in ("next_setup_preset", "prev_setup_preset") or (
+                action == "open_rental_picker" and rec.get("reopen")
+            ):
+                if not _bound_setup_target(v, rec, tap):
+                    report["planned_tap"] = None
+                return report
             if action == "scroll_rental_picker":
                 swipe = _rental_list_swipe(v, up=rec.get("direction") == "up")
                 if swipe is not None:
@@ -14127,8 +13869,6 @@ def scout_scene(
                 result["recommendation"] = {"action": "stop_insufficient_ap", "step": step_tag}
                 return result
 
-            from gk.agent import slot20
-
             empty_challenge = slot20.step4_empty_challenge_slots(_view_to_scene(v))
             result["parsed"]["challenge_empty_slots"] = empty_challenge
             if st.difficulty == "legend":
@@ -14196,8 +13936,6 @@ def scout_scene(
         if step_tag in ("challenge_item_picker", "support_picker", "memory_picker"):
             # These pickers are driven only by the slot-20 writer (`gk.agent.slot20`), which reads each
             # candidate's name before 決定. Met here (a run resumed mid-setup), leave without saving.
-            from gk.agent import slot20
-
             cancel_btn, _ = slot20.picker_footer_buttons(_view_to_scene(v))
             if cancel_btn is None:
                 result["recommendation"] = {"action": "stop_unexpected_picker", "step": step_tag}
@@ -14220,18 +13958,42 @@ def scout_scene(
         # 1) If any card shows `プラン不一致` (OCR: `プラ不一致`), swipe to the next saved preset.
         # 2) Else if the 6th `レンタルのみ` slot is empty, open the friend rental picker.
         # 3) Else if `次へ` is still disabled (`state == "dim"`), swipe to the next saved preset.
-        next_el = _find_setup_next_el(v)
+        next_el = next_control(v)
         if step_tag in ("step2_support", "step3_memory"):
             st.setup_picker_selected = False
             st.setup_picker_tried_slots.clear()
             st.setup_picker_last_pick_pt = None
             st.setup_picker_plan_filtered = False
             st.setup_picker_scrolls = 0
-            preset_index = _extract_setup_preset_index(v)
+            counter = slot20.view_preset_counter(v)
+            if (step_tag == "step3_memory" and any(
+                _clean(e.text) in _EMPTY_MEMORY_TOKENS or (_clean(e.text) == "リセット" and e.state == "dim")
+                for e in v.elements
+            ) and slot20.view_slot_grid(v, memory=True) is None):
+                # Empty-slot evidence without a grid cannot justify advancing or swiping.
+                result["recommendation"] = {"action": "wait", "step": step_tag, "reason": "preset_grid_not_found"}
+                return result
+            preset_index = f"{counter[1]}/{counter[2]}" if counter else None
+            preset_total = counter[2] if counter else None
             if preset_index is not None:
                 result["parsed"]["preset"] = preset_index
-            preset_ratio = _parse_preset_ratio(preset_index)
-            preset_total = preset_ratio[1] if preset_ratio is not None else None
+
+            def plan_swipe(reason: str, *, prev: bool = False) -> dict[str, Any]:
+                action = "prev_setup_preset" if prev else "next_setup_preset"
+                target = setup_target(v, None, action, memory=step_tag == "step3_memory")
+                if target is None:
+                    result["recommendation"] = {
+                        "action": "stop_no_matching_preset", "step": step_tag,
+                        "reason": "preset_grid_not_found", "preset": preset_index,
+                    }
+                    return result
+                st.setup_preset_cycles[step_tag] = st.setup_preset_cycles.get(step_tag, 0) + 1
+                rec = {"action": action, "step": step_tag, "reason": reason, "preset": preset_index}
+                if "target_preset" in result["parsed"]:
+                    rec["target_preset"] = result["parsed"]["target_preset"]
+                result["recommendation"] = rec
+                result["planned_tap"] = target.plan(f"swipe saved preset carousel ({step_tag}, {reason})")
+                return result
 
             def _record_checked_preset() -> list[str]:
                 checked = st.setup_presets_checked.setdefault(step_tag, [])
@@ -14240,13 +14002,12 @@ def scout_scene(
                 return checked
 
             def _presets_exhausted(cycles_done: int, checked: list[str]) -> bool:
-                if cycles_done >= SETUP_PRESET_MAX_CYCLES:
+                if cycles_done >= MAX_PRESET_CYCLES:
                     return True
                 if preset_total is not None and preset_total > 0 and cycles_done >= preset_total and len(checked) >= preset_total:
                     return True
                 return False
 
-            cleaned_joined = _clean(joined_wizard)
             mismatch_el = next(
                 (
                     e
@@ -14270,13 +14031,13 @@ def scout_scene(
 
             # Slot 20/20-only management mode (default target_preset=20):
             # NEVER edit or reset presets 1..19; swipe via shortest path toward 20/20 first.
-            if st.target_preset is not None and preset_ratio is not None:
-                cur_slot, total_slots = preset_ratio
+            if st.target_preset is not None and counter is not None:
+                _, cur_slot, total_slots = counter
                 target_slot = min(max(1, int(st.target_preset)), total_slots)
                 result["parsed"]["target_preset"] = f"{target_slot}/{total_slots}"
                 if cur_slot != target_slot:
                     cycles = st.setup_preset_cycles.get(step_tag, 0)
-                    if cycles >= SETUP_PRESET_MAX_CYCLES:
+                    if cycles >= MAX_PRESET_CYCLES:
                         result["recommendation"] = {
                             "action": "stop_no_matching_preset",
                             "step": step_tag,
@@ -14289,30 +14050,7 @@ def scout_scene(
                     fwd = (target_slot - cur_slot) % total_slots
                     bwd = (cur_slot - target_slot) % total_slots
                     use_prev = bwd <= fwd
-                    st.setup_preset_cycles[step_tag] = cycles + 1
-                    result["recommendation"] = {
-                        "action": "prev_setup_preset" if use_prev else "next_setup_preset",
-                        "step": step_tag,
-                        "reason": f"navigate_to_preset_{target_slot}",
-                        "preset": preset_index,
-                        "target_preset": f"{target_slot}/{total_slots}",
-                    }
-                    swipe = _preset_swipe(v, step_tag == "step3_memory", prev=use_prev)
-                    if swipe is None:
-                        result["recommendation"] = {
-                            "action": "stop_no_matching_preset",
-                            "step": step_tag,
-                            "reason": "preset_grid_not_found",
-                            "preset": preset_index,
-                        }
-                        return result
-                    result["planned_tap"] = {
-                        "label": "‹ 前の編成" if use_prev else "次の編成 ›",
-                        "point": list(swipe[0]),
-                        "drag_to": list(swipe[1]),
-                        "reason": f"swipe preset carousel toward {target_slot}/{total_slots} from {preset_index} ({step_tag})",
-                    }
-                    return result
+                    return plan_swipe(f"navigate_to_preset_{target_slot}", prev=use_prev)
 
                 # Verified on target slot 20/20. The own slots are written only by the slot-20 writer
                 st.setup_preset_cycles.pop(step_tag, None)
@@ -14394,22 +14132,7 @@ def scout_scene(
                             rec_stop["preset"] = preset_index
                         result["recommendation"] = rec_stop
                         return result
-                    st.setup_preset_cycles[step_tag] = cycles + 1
-                    rec_next: dict[str, Any] = {
-                        "action": "next_setup_preset",
-                        "step": step_tag,
-                        "reason": "plan_mismatch",
-                    }
-                    if preset_index is not None:
-                        rec_next["preset"] = preset_index
-                    result["recommendation"] = rec_next
-                    result["planned_tap"] = {
-                        "label": "次の編成 ›",
-                        "point": list(SETUP_PRESET_SWIPE_START),
-                        "drag_to": list(SETUP_PRESET_SWIPE_END),
-                        "reason": f"swipe saved preset carousel to clear plan mismatch ({step_tag})",
-                    }
-                    return result
+                    return plan_swipe("plan_mismatch")
                 if rental_slot is not None:
                     result["parsed"]["empty_rental_slot"] = True
                     result["recommendation"] = {
@@ -14438,43 +14161,13 @@ def scout_scene(
                             rec_stop_dim["preset"] = preset_index
                         result["recommendation"] = rec_stop_dim
                         return result
-                    st.setup_preset_cycles[step_tag] = cycles + 1
-                    rec_next_dim: dict[str, Any] = {
-                        "action": "next_setup_preset",
-                        "step": step_tag,
-                        "reason": "next_disabled",
-                    }
-                    if preset_index is not None:
-                        rec_next_dim["preset"] = preset_index
-                    result["recommendation"] = rec_next_dim
-                    result["planned_tap"] = {
-                        "label": "次の編成 ›",
-                        "point": list(SETUP_PRESET_SWIPE_START),
-                        "drag_to": list(SETUP_PRESET_SWIPE_END),
-                        "reason": f"swipe saved preset carousel because 次へ is disabled ({step_tag})",
-                    }
-                    return result
+                    return plan_swipe("next_disabled")
                 if step_tag == "step3_memory" and _is_step3_memory_preset_empty(v):
                     result["parsed"]["empty_memory_preset"] = True
                     checked = _record_checked_preset()
                     cycles = st.setup_preset_cycles.get(step_tag, 0)
                     if not _presets_exhausted(cycles, checked):
-                        st.setup_preset_cycles[step_tag] = cycles + 1
-                        rec_next_empty: dict[str, Any] = {
-                            "action": "next_setup_preset",
-                            "step": step_tag,
-                            "reason": "empty_preset",
-                        }
-                        if preset_index is not None:
-                            rec_next_empty["preset"] = preset_index
-                        result["recommendation"] = rec_next_empty
-                        result["planned_tap"] = {
-                            "label": "次の編成 ›",
-                            "point": list(SETUP_PRESET_SWIPE_START),
-                            "drag_to": list(SETUP_PRESET_SWIPE_END),
-                            "reason": f"swipe saved preset carousel to skip empty memory preset ({step_tag})",
-                        }
-                        return result
+                        return plan_swipe("empty_preset")
                 st.setup_preset_cycles.pop(step_tag, None)
                 st.setup_presets_checked.pop(step_tag, None)
             target_rental = _rental_target_spec(st) if step_tag == "step2_support" else None
@@ -14484,7 +14177,7 @@ def scout_scene(
                 and not st.setup_rental_allow_fallback
             ):
                 reopen_target = (
-                    _step2_rental_slot_point(v)
+                    setup_target(v, None, "rental_slot", memory=False)
                     if st.setup_rental_reopen_attempts < RENTAL_PICKER_MAX_REOPENS
                     else None
                 )
@@ -14498,14 +14191,10 @@ def scout_scene(
                         "expected_rental_id": target_rental.get("id") or None,
                         "reason": "reopen rental_picker because required rental_support is unverified",
                     }
-                    result["planned_tap"] = {
-                        "label": reopen_target[0],
-                        "point": list(reopen_target[1]),
-                        "reason": (
-                            f"reopen rental_picker ({st.setup_rental_reopen_attempts}/"
-                            f"{RENTAL_PICKER_MAX_REOPENS}) to verify required rental_support"
-                        ),
-                    }
+                    result["planned_tap"] = reopen_target.plan(
+                        f"reopen rental_picker ({st.setup_rental_reopen_attempts}/"
+                        f"{RENTAL_PICKER_MAX_REOPENS}) to verify required rental_support"
+                    )
                     return result
                 exp_id = str(target_rental.get("id") or "?")
                 exp_name = str(target_rental.get("name") or "?")
@@ -14677,13 +14366,9 @@ def scout_scene(
                     "reason": "next_button_disabled",
                 }
                 return result
-        pt = list(next_el.centre) if next_el is not None else list(SETUP_NEXT_POINT)
         result["recommendation"] = {"action": "setup_next", "step": step_tag}
-        result["planned_tap"] = {
-            "label": next_el.text if next_el is not None else "次へ",
-            "point": pt,
-            "reason": f"advance setup wizard ({step_tag})",
-        }
+        if target := setup_target(v, None, "setup_next"):
+            result["planned_tap"] = target.plan(f"advance setup wizard ({step_tag})")
         return result
 
     if info.kind == "lesson_or_exam":
@@ -14842,7 +14527,6 @@ def scout_scene(
 
         if st.scenario == "初" and other_scenario is not None:
             # Carousel order (left -> right): 定期公演『初』 -> N.I.A -> H.I.F.
-            # Tap the left `<` carousel arrow at (0.0500, 0.4906) to step back toward 定期公演『初』.
             result["recommendation"] = {
                 "action": "switch_scenario",
                 "from_scenario": other_scenario,
@@ -14850,11 +14534,8 @@ def scout_scene(
                 "difficulty": st.difficulty,
                 "label": "前のシナリオ (<)",
             }
-            result["planned_tap"] = {
-                "label": "前のシナリオ (<)",
-                "point": list(SCENARIO_PREV_ARROW_POINT),
-                "reason": f"switch scenario from {other_scenario} toward 定期公演『初』 (<)",
-            }
+            if target := setup_target(v, None, "switch_scenario"):
+                result["planned_tap"] = target.plan(f"switch scenario from {other_scenario} toward 定期公演『初』")
             return result
 
         # Always target 初 レジェンド (LEGEND) exclusively — never select Regular / Pro / Master.
@@ -14876,7 +14557,6 @@ def scout_scene(
                 if cand is not None and _clean(cand.text).upper() not in skipped_norm:
                     target, reason = cand, f"confirm 初 レジェンド ({cand.text})"
             else:
-                # Real 定期公演『初』 RPM lobby (`01_hajime_rpm`): switch to Legend via the `⇄` toggle at (65, 590).
                 joined_scen = " ".join(_all_texts(v))
                 if any(w in joined_scen for w in ("定期公演", "『初』", "HAJIME")):
                     result["recommendation"] = {
@@ -14885,11 +14565,8 @@ def scout_scene(
                         "difficulty": st.difficulty,
                         "label": "初 レジェンド切替",
                     }
-                    result["planned_tap"] = {
-                        "label": "初 レジェンド切替",
-                        "point": list(LEGEND_TOGGLE_POINT),
-                        "reason": "toggle 定期公演『初』 from RPM to レジェンド mode (⇄)",
-                    }
+                    if target := setup_target(v, None, "toggle_legend_mode"):
+                        result["planned_tap"] = target.plan("toggle 定期公演『初』 from RPM to レジェンド mode")
                     return result
         else:
             if st.idol:
@@ -17552,6 +17229,15 @@ def _detect_action_loop(
         ):
             return "3-step"
     return None
+
+
+def _bound_setup_target(v: View, rec: Mapping[str, Any], tap: Mapping[str, Any]) -> El | None:
+    """Recompute both endpoints on the view being guarded. Never synthesize a button around a point."""
+    kind = "rental_slot" if rec.get("reopen") else rec["action"]
+    target = setup_target(v, None, kind, memory=rec.get("step") == "step3_memory")
+    if target is None or target.plan(tap["reason"]) != tap:
+        return None
+    return target.el
 
 
 def _el_for_planned_tap(v: View, planned: Mapping[str, Any]) -> El:
@@ -21739,7 +21425,20 @@ async def produce_play(r: Run) -> str:
                         return f"stopped safely on repeated screen loop after {steps_taken} step(s)"
                     if benign_extra_nap and BENIGN_REPEAT_SETTLE_S > 0:
                         await nap(r, BENIGN_REPEAT_SETTLE_S)
-                el = _el_for_planned_tap(v, planned)
+                guard_view = v
+                rec = report.get("recommendation") or {}
+                if rec.get("action") in ("setup_next", "switch_scenario", "toggle_legend_mode",
+                                         "next_setup_preset", "prev_setup_preset") or (
+                    rec.get("action") == "open_rental_picker" and rec.get("reopen")
+                ):
+                    el = _bound_setup_target(v, rec, planned)
+                    if el is None:
+                        raise GuardBlocked("setup target changed", category="target", label=planned["label"])
+                    if el not in v.elements:
+                        # Make the layout detector's cell available to both guards, preserving all OCR.
+                        guard_view = replace(v, elements=[*v.elements, el])
+                else:
+                    el = _el_for_planned_tap(v, planned)
                 drag_to_raw = planned.get("drag_to")
                 drag_to = (float(drag_to_raw[0]), float(drag_to_raw[1])) if drag_to_raw else None
                 wants_post_tap_frame_gate = _wants_post_tap_frame_gate(
@@ -21756,7 +21455,7 @@ async def produce_play(r: Run) -> str:
                 await guarded_tap(
                     r,
                     guard,
-                    v,
+                    guard_view,
                     el,
                     str(planned.get("reason") or f"handle {screen}"),
                     capability=account_guard.capability_for(report, state), lease=account_guard.lease_for(state, screen),

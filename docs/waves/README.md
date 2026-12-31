@@ -17,6 +17,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 
 | Wave | Date | Title | Status | Commit | Summary / CRN | Report |
 |---|---|---|---|---|---|---|
+| 75J | 2026-12-31 | Anchor-derived setup gestures | Offline | Report commit | 44 setup and rental tests, 47 Produce checks and 52 AccountGuard tests passed. | [75J](wave-75j.md) |
 | 75I | 2026-12-31 | AccountGuard archive replay | Verified offline | See report | 5,469 → 4,237 denials across 12,213 exact matches. 5,722 unscored. Shadow stays on. | [75I](wave-75i.md) |
 | 75H | 2026-12-31 | Battle SKIP plate and 元気 OCR | Verified offline | See report | 958/967 HUD frames detected and 0/520 false accepts. Short shield reads require two agreeing fresh crops. | [75H](wave-75h.md) |
 | 75G | 2026-12-31 | Repair battle mocks and reward replays | Verified offline | See report | Road and reward transitions passed 255 tests. Preserved receipt and recovery stops. Separate Produce failures tracked in the report. | [75G](wave-75g.md) |

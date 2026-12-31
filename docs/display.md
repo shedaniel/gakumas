@@ -804,3 +804,7 @@ These are synthetic replay findings. There was no live game interaction.
 ### Produce SKIP plate and faded labels
 
 The bag-relative SKIP OCR rectangle includes moving stage pixels below the button. Measuring white and dark shares over the whole rectangle lost visible buttons and admitted some backgrounds. Measure the upper 58% between 6% and 88% of the rectangle width for settle polling. During card selection the letters can remain legible to OCR while the face fades and the ink loses contrast. The [Wave 75H replay](waves/wave-75h.md) counts these as misses. An absent bag gives no plate.
+
+### Produce setup icons on archived frames (Wave 75J)
+
+In the archived H.I.F. and N.I.A. selectors, the previous-scenario chevron sits at a different height from the old ADB calibration. In the Hajime RPM lobby the switch appears as two separate white strokes. OCR can miss all three icons. Full-frame connected components and scale-normalized stroke templates recovered them at 0.75×, 1×, 1.5× and 2×. Matching a chevron by shape alone also found a small text fragment, so the detector checks component size relative to frame width and rejects multiple matches. The [setup tests](../server/tests/agent/test_setup_targets.py) exercise moved, resized, absent and duplicated controls offline.

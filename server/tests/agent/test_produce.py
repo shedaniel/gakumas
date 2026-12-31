@@ -800,7 +800,7 @@ def test_run_battle_handoff_passes_mode_and_syncs_remaining_drinks(monkeypatch):
 def test_hajime_rpm_and_legend_lobby_not_misclassified_as_result_and_toggles_legend():
     # Regression for `01_hajime_rpm.jpg`: carries `P評価ランク実績` (`スキルカードP評価ラク`) which
     # previously matched `評価ランク` -> `result`! Must classify as `scenario_select` and tap the
-    # `⇄` Legend toggle at (65/539, 590/959) without ever tapping Regular / Pro / Master.
+    # detected ⇄ Legend toggle without ever tapping Regular / Pro / Master.
     rpm_lobby = _view(
         _el("button", "プロデュース", 0.0, 0.023, 0.394, 0.044, state="dim"),
         _el("text", "定期公演", 0.387, 0.131, 0.228, 0.036),
@@ -811,11 +811,14 @@ def test_hajime_rpm_and_legend_lobby_not_misclassified_as_result_and_toggles_leg
         _el("button", "マスタ 20 MASTER", 0.696, 0.67, 0.259, 0.076, state="primary"),
         _el("text", "P評価ランク実績", 0.137, 0.864, 0.27, 0.018),
     )
+    assert produce.scout_scene(rpm_lobby)["planned_tap"] is None
+    toggle = _el("icon", "⇄", 0.106, 0.612, 0.03, 0.017)
+    rpm_lobby.elements.append(toggle)
     rep_rpm = produce.scout_scene(rpm_lobby)
     assert rep_rpm["screen"] == "scenario_select"
     assert rep_rpm["planned_tap"] is not None
-    assert rep_rpm["planned_tap"]["label"] == "初 レジェンド切替"
-    assert rep_rpm["planned_tap"]["point"] == list(produce.LEGEND_TOGGLE_POINT)
+    assert rep_rpm["planned_tap"]["label"] == toggle.text
+    assert rep_rpm["planned_tap"]["point"] == list(toggle.centre)
 
     # After toggling `⇄` (`02_hajime_legend.jpg`), taps `レジェンド LEGEND 20`.
     legend_lobby = _view(
@@ -917,7 +920,7 @@ def test_step2_support_empty_rental_slot_opens_rental_picker_before_next():
     assert rep["planned_tap"]["point"] == pytest.approx([0.668 + 0.294 / 2, 0.659 + 0.094 / 2])
     assert guard.check_tap(live_step2, rep["planned_tap"]["label"], rep["planned_tap"]["reason"])["decision"] == "allow"
 
-    # Once slot 6 is filled (`レンタルのみ` gone), advances via `次へ`.
+    # Once slot 6 is filled, both preview and dispatch wait for the actual Next button.
     filled_step2 = _view(
         _el("button", "2.サポート選択", 0.056, 0.021, 0.267, 0.033),
         _el("button", "リセット", 0.552, 0.761, 0.165, 0.031),
@@ -928,11 +931,12 @@ def test_step2_support_empty_rental_slot_opens_rental_picker_before_next():
     rep_filled = produce.scout_scene(filled_step2, guard=guard)
     assert rep_filled["screen"] == "setup_wizard"
     assert rep_filled["recommendation"]["action"] == "setup_next"
-    assert rep_filled["planned_tap"]["label"] == "次へ"
-    # The preview proposes the gap between the two visible controls.
-    assert rep_filled["planned_tap"]["point"][0] == pytest.approx((.033 + .259 + .709) / 2)
+    assert rep_filled["planned_tap"] is None
     assert asyncio.run(produce._scout_live_scene(object(), filled_step2, produce.ProduceState(run_id="support"),
                                                 4, guard))["planned_tap"] is None
+    filled_step2.elements.append(_el("button", "次へ", .35, .825, .31, .06, state="primary"))
+    rep_filled = produce.scout_scene(filled_step2, guard=guard)
+    assert rep_filled["planned_tap"]["point"] == list(filled_step2.elements[-1].centre)
     assert guard.check_tap(filled_step2, rep_filled["planned_tap"]["label"], rep_filled["planned_tap"]["reason"])["decision"] == "allow"
 
     # Step 3 memory with an empty `レンタルのみ` slot also opens the rental picker first.
@@ -1203,8 +1207,8 @@ def test_step2_support_plan_mismatch_cycles_preset_then_fills_rental_and_advance
     assert rep1["parsed"]["step"] == "step2_support"
     assert rep1["parsed"]["plan_mismatch"] is True
     assert rep1["recommendation"]["action"] == "next_setup_preset"
-    assert rep1["planned_tap"]["point"] == list(produce.SETUP_PRESET_SWIPE_START)
-    assert rep1["planned_tap"]["drag_to"] == list(produce.SETUP_PRESET_SWIPE_END)
+    assert rep1["planned_tap"]["point"] == pytest.approx([.8, .62], abs=.02)
+    assert rep1["planned_tap"]["drag_to"] == pytest.approx([.2, .62], abs=.02)
     assert 0.10 <= rep1["planned_tap"]["point"][0] <= 0.90
     assert 0.10 <= rep1["planned_tap"]["drag_to"][0] <= 0.90
     assert "おまかせ" not in rep1["planned_tap"]["label"]
@@ -1251,7 +1255,7 @@ def test_step2_support_plan_mismatch_cycles_preset_then_fills_rental_and_advance
         run_id="test-step2-exhausted",
         dry_run=False,
         target_preset=None,
-        setup_preset_cycles={"step2_support": produce.SETUP_PRESET_MAX_CYCLES},
+        setup_preset_cycles={"step2_support": produce.MAX_PRESET_CYCLES},
     )
     rep_stop = produce.scout_scene(mismatched_step2, state=st_exhausted, guard=guard)
     assert rep_stop["screen"] == "setup_wizard"
@@ -1326,11 +1330,10 @@ def test_setup_preset_cycling_advances_past_6_presets_without_repeat_loop(tmp_pa
     assert tap_labels[7:11] == ["次の編成 ›"] * 4
     assert tap_labels[11] == "次へ"
     assert len(r.drags) == 10
-    assert all(
-        (start, end) == produce._preset_swipe(_step2_frame(1, mismatch=True, ts=1), False, prev=False)
-        if i < 6 else (start, end) == produce._preset_swipe(_step3_frame(1, mismatch=True, ts=1), True, prev=False)
-        for i, (_lbl, _why, start, end) in enumerate(r.drags)
-    )
+    for i, (_lbl, _why, start, end) in enumerate(r.drags):
+        left, right = (.2, .8) if i < 6 else (.28, .72)
+        assert start == pytest.approx((right, .62), abs=.02)
+        assert end == pytest.approx((left, .62), abs=.02)
 
 
 def test_setup_preset_stuck_on_same_index_still_trips_repeat_loop(tmp_path: Path):
@@ -1430,7 +1433,7 @@ def test_guarded_drag_blocks_on_danger_screen():
     )
     r = FakeProduceRun([danger_view])
     guard = ProduceGuard()
-    el = El("button", "次の編成 ›", "", (0.82, 0.67, 0.0, 0.0))
+    el = danger_view.all("button")[0]
     with pytest.raises(GuardBlocked):
         asyncio.run(
             produce.guarded_tap(
@@ -1440,8 +1443,8 @@ def test_guarded_drag_blocks_on_danger_screen():
                 el,
                 "swipe saved preset carousel",
                 dry_run=False,
-                point=produce.SETUP_PRESET_SWIPE_START,
-                drag_to=produce.SETUP_PRESET_SWIPE_END,
+                point=el.centre,
+                drag_to=(.2, el.cy),
             )
         )
     assert r.drags == []
@@ -6583,13 +6586,16 @@ def test_hif_and_nia_scenario_carousel_switches_toward_hajime_never_taps_header(
         _el("text", "スキルカードP評価ランク", 0.1556, 0.8698, 0.2574, 0.0177),
     )
     st = produce.ProduceState(run_id="test-hif", scenario="初", difficulty="legend")
+    assert produce.scout_scene(hif_carousel, st)["planned_tap"] is None
+    arrow = _el("icon", "<", .022, .445, .052, .039)
+    hif_carousel.elements.append(arrow)
     rep_hif = produce.scout_scene(hif_carousel, st)
     assert rep_hif["screen"] == "scenario_select"
     assert "H.I.F" in rep_hif["screen_info"]["cues"]
     assert rep_hif["recommendation"]["action"] == "switch_scenario"
     assert rep_hif["recommendation"]["from_scenario"] == "H.I.F"
     assert rep_hif["planned_tap"] is not None
-    assert rep_hif["planned_tap"]["point"] == list(produce.SCENARIO_PREV_ARROW_POINT)
+    assert rep_hif["planned_tap"]["point"] == list(arrow.centre)
     assert rep_hif["planned_tap"]["label"] != "プロデュース"
     assert "選抜試験" not in rep_hif["planned_tap"]["label"]
     assert "本戦" not in rep_hif["planned_tap"]["label"]
@@ -6603,13 +6609,16 @@ def test_hif_and_nia_scenario_carousel_switches_toward_hajime_never_taps_header(
         _el("button", "プロ PRO 20", 0.15, 0.68, 0.30, 0.08, state="primary"),
         _el("button", "マスター MASTER 20", 0.55, 0.68, 0.30, 0.08, state="primary"),
     )
+    assert produce.scout_scene(nia_carousel, st)["planned_tap"] is None
+    arrow = _el("icon", "<", .022, .445, .052, .039)
+    nia_carousel.elements.append(arrow)
     rep_nia = produce.scout_scene(nia_carousel, st)
     assert rep_nia["screen"] == "scenario_select"
     assert "N.I.A" in rep_nia["screen_info"]["cues"]
     assert rep_nia["recommendation"]["action"] == "switch_scenario"
     assert rep_nia["recommendation"]["from_scenario"] == "N.I.A"
     assert rep_nia["planned_tap"] is not None
-    assert rep_nia["planned_tap"]["point"] == list(produce.SCENARIO_PREV_ARROW_POINT)
+    assert rep_nia["planned_tap"]["point"] == list(arrow.centre)
     assert rep_nia["planned_tap"]["label"] != "プロデュース"
     assert "プロ" not in rep_nia["planned_tap"]["label"]
     assert "マスター" not in rep_nia["planned_tap"]["label"]
@@ -8406,14 +8415,14 @@ def test_wave71e_setup_wizard_matches_garakuta_road_kotone_and_fail_closed(tmp_p
     )
     assert produce._parse_step1_idol_header(v_uncat_tile) is None
 
-    # `_find_setup_next_el` preserves `state="dim"` on OCR'd `次` buttons (never overwritten by synthetic `El`).
+    # `next_control` preserves `state="dim"` on OCR'd `次` buttons (never overwritten by synthetic `El`).
     v_dim_next = _view(
         _el("text", "2.サポート選択", 0.0278, 0.0271, 0.22, 0.0208),
         _el("button", "育成情報", 0.0333, 0.8292, 0.2556, 0.0437, state="secondary"),
         _el("button", "次", 0.3259, 0.8229, 0.35, 0.0583, state="dim"),
         _el("button", "編成詳細", 0.7074, 0.8292, 0.2556, 0.0437, state="secondary"),
     )
-    dim_el = produce._find_setup_next_el(v_dim_next)
+    dim_el = produce.next_control(v_dim_next)
     assert dim_el is not None and dim_el.text == "次" and dim_el.state == "dim"
 
 
@@ -8494,7 +8503,7 @@ def test_step3_memory_empty_preset_swipes_until_populated_or_exhausted():
     assert rep1["parsed"]["empty_memory_preset"] is True
     assert rep1["recommendation"]["action"] == "next_setup_preset"
     assert rep1["recommendation"]["reason"] == "empty_preset"
-    assert rep1["planned_tap"]["drag_to"] == list(produce.SETUP_PRESET_SWIPE_END)
+    assert rep1["planned_tap"]["drag_to"] == pytest.approx([.28, .62], abs=.02)
 
     # Populated preset 2/20 (has `SS+` rank badge on memory slot) -> advances via `次へ`.
     populated_step3 = _view(
@@ -8515,7 +8524,7 @@ def test_step3_memory_empty_preset_swipes_until_populated_or_exhausted():
         run_id="t-step3-exhausted",
         dry_run=False,
         target_preset=None,
-        setup_preset_cycles={"step3_memory": produce.SETUP_PRESET_MAX_CYCLES},
+        setup_preset_cycles={"step3_memory": produce.MAX_PRESET_CYCLES},
     )
     rep3 = produce.scout_scene(empty_step3, state=st_exhausted, guard=guard)
     assert rep3["recommendation"]["action"] == "setup_next"
