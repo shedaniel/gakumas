@@ -13,7 +13,7 @@ const RACE_Z: f64 = 2.58;
 const RACE_POS_DELTA_PROTECT_SEEDS: usize = 24;
 const ADAPTIVE_DEFAULT_Z: f64 = 1.28;
 const ADAPTIVE_DEFAULT_EVPI_EVAL: f64 = 50.0;
-const W17_TRAINING_SOLVE_MIN_DEALS: usize = 24;
+const W17_TRAINING_SOLVE_MIN_DEALS: usize = W17_TRAINING_MIN_DEALS;
 const W17_TRAINING_SOLVE_SEED_DOMAIN: u64 = 0x5731_3754;
 
 fn is_zero(v: &usize) -> bool {
@@ -245,6 +245,38 @@ pub struct Estimate {
     pub cv_mean_grade: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cv_paired_se: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strictly_dominates_base: bool,
+}
+
+fn choice_strictly_dominates_base(observed: &SimState<'_>, r: &Request, index: usize) -> bool {
+    if index == 0 || !matches!(r.choices.first(), Some(Choice::Save)) {
+        return false;
+    }
+    let Choice::Training {
+        index: card_idx,
+        picks,
+        price,
+    } = &r.choices[index]
+    else {
+        return false;
+    };
+    if *card_idx >= observed.deck.len() {
+        return false;
+    }
+    let Some(cur_rule) = observed
+        .trained
+        .get(card_idx)
+        .map(|(_, rule)| rule)
+        .or_else(|| observed.env.card_rules.get(&observed.deck[*card_idx]))
+    else {
+        return false;
+    };
+    observed
+        .priced_edits(*card_idx)
+        .into_iter()
+        .find(|(edit, _)| edit.picks == *picks && edit.cost == *price)
+        .is_some_and(|(_, target_rule)| training::rule_strictly_dominates(cur_rule, &target_rule))
 }
 
 fn invalid(reason: &str) -> ProduceError {
@@ -2412,6 +2444,7 @@ fn evaluate_inner(
                 eliminated: rep_eliminated[rep],
                 cv_mean_grade: rep_cv_mean[rep],
                 cv_paired_se: rep_cv_paired_se[rep],
+                strictly_dominates_base: choice_strictly_dominates_base(&observed, &r, index),
             }
         })
         .collect();
@@ -3726,5 +3759,67 @@ mod tests {
         for (a, b) in r1.ranked.iter().zip(&r2.ranked) {
             assert_eq!(a.grades, b.grades);
         }
+    }
+
+    #[test]
+    fn training_choice_annotates_strictly_dominates_base() {
+        let Some(env) = offer_tests::load_env() else {
+            return;
+        };
+        // 1. After InitialAdd [1,0,0], Motivation +5 -> +6 ([1,0,1]) strictly dominates base.
+        let req_dom: Request = serde_json::from_value(json!({
+            "config": {"idol": "藤田ことね【ガラクタロード】", "exam_rollouts": 4, "lesson_rollouts": 4, "deals": 2},
+            "week": 17,
+            "stats": [895, 2029, 1806],
+            "stamina": 30,
+            "max_stamina": 36,
+            "p_points": 320,
+            "deck": ["距離感の基本+", "意識の基本", "セルフケアの基本", "ゆめみごこち+", "ワクワクが止まらない+"],
+            "drinks": [],
+            "items": [],
+            "custom_slots": {"3": [1, 0], "4": [1, 0, 0]},
+            "training_used": [3],
+            "midterm_score": 57883,
+            "midterm_rank": 1,
+            "seeds": [5000, 5001],
+            "workers": 1,
+            "choices": [
+                {"kind": "save"},
+                {"kind": "training", "index": 4, "picks": [1, 0, 1], "price": 40}
+            ]
+        }))
+        .unwrap();
+        let rep_dom = evaluate(&env, req_dom).unwrap();
+        let save_row = rep_dom.ranked.iter().find(|e| e.index == 0).unwrap();
+        let dom_row = rep_dom.ranked.iter().find(|e| e.index == 1).unwrap();
+        assert!(!save_row.strictly_dominates_base);
+        assert!(dom_row.strictly_dominates_base);
+
+        // 2. InitialAdd [1,0,0] from [0,0,0] changes StartInHand flag -> NOT strictly dominating.
+        let req_init: Request = serde_json::from_value(json!({
+            "config": {"idol": "藤田ことね【ガラクタロード】", "exam_rollouts": 4, "lesson_rollouts": 4, "deals": 2},
+            "week": 17,
+            "stats": [895, 2029, 1806],
+            "stamina": 30,
+            "max_stamina": 36,
+            "p_points": 390,
+            "deck": ["距離感の基本+", "意識の基本", "セルフケアの基本", "ゆめみごこち+", "ワクワクが止まらない+"],
+            "drinks": [],
+            "items": [],
+            "custom_slots": {"3": [1, 0]},
+            "training_used": [3],
+            "midterm_score": 57883,
+            "midterm_rank": 1,
+            "seeds": [5000, 5001],
+            "workers": 1,
+            "choices": [
+                {"kind": "save"},
+                {"kind": "training", "index": 4, "picks": [1, 0, 0], "price": 70}
+            ]
+        }))
+        .unwrap();
+        let rep_init = evaluate(&env, req_init).unwrap();
+        let init_row = rep_init.ranked.iter().find(|e| e.index == 1).unwrap();
+        assert!(!init_row.strictly_dominates_base);
     }
 }

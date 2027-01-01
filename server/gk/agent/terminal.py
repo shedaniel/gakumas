@@ -37,6 +37,8 @@ _EFFORT_RANK = {
 _ADAPTIVE_MAX_DEALS = 32
 _ADAPTIVE_Z = 1.28
 _ADAPTIVE_EVPI_EVAL = 50.0
+_W17_TRAINING_MIN_DEALS = 32
+_W17_TRAINING_ADAPTIVE_MAX_DEALS = 48
 _WEEK_SCHEDULE_ADAPTIVE_MAX_DEALS = 48
 _WEEK_SCHEDULE_ADAPTIVE_Z = _ADAPTIVE_Z
 _EARLY_CAMPAIGN_MAX_WEEK = 6
@@ -270,6 +272,37 @@ def _semantic_choice(choice: dict) -> dict:
     return choice
 
 
+def _training_used_indices(state, choices: list[dict], slots: dict) -> list[int]:
+    """Deck indices of OTHER cards already customized during the current week's visit."""
+    from gk.agent import training
+
+    targets = training.visit_targets(state)
+    if not targets:
+        return []
+    active_indices = {
+        int(c["index"])
+        for c in choices
+        if c.get("kind") == "training" and c.get("index") is not None
+    }
+    deck = list(getattr(state, "deck", ()) or ())
+    used: set[int] = set()
+    for name in targets:
+        matches = [
+            int(idx_str)
+            for idx_str in slots
+            if str(idx_str).isdigit() and int(idx_str) < len(deck) and deck[int(idx_str)] == name
+        ]
+        if len(matches) == 1:
+            idx = matches[0]
+        elif deck.count(name) == 1:
+            idx = deck.index(name)
+        else:
+            continue
+        if idx not in active_indices:
+            used.add(idx)
+    return sorted(used)[:1]
+
+
 def comparison_inputs(
     state,
     choices,
@@ -301,6 +334,10 @@ def comparison_inputs(
     if state.midterm_result:
         for key in ("midterm_rank", "midterm_score"):
             request[key] = state.midterm_result[key]
+    if any(c.get("kind") == "training" for c in choices):
+        used_indices = _training_used_indices(state, choices, slots)
+        if used_indices:
+            request["training_used"] = used_indices
     effort = terminal_effort(state)
     if effort != "lossless":
         request["effort"] = effort
@@ -1254,7 +1291,23 @@ def deck_actions(state, actions, deals, skip):
     if not skip and choices and all(c["kind"] == "upgrade" and not c.get("price") for c in choices):
         if decision := farm.decide(state, "reward", choices):
             return [], decision
-    if any(c.get("kind") == "change" for c in choices):
+    is_final_training = _is_final_visit_week(state) and any(
+        c.get("kind") == "training" for c in choices
+    )
+    if is_final_training:
+        # POLICY[TERM-02] W17 特別指導 is the sole pre-Final training visit: floor effort
+        # to `balanced` (matching W17 consult) and allocate 32..48 paired deals to cut MC SE.
+        eff_deals = max(int(deals), _W17_TRAINING_MIN_DEALS)
+        with effort_floor("balanced"):
+            max_deals, evpi_eval = _adaptive_budget(state)
+            w17_max = (
+                max_deals
+                if _farm_deals.get() is not None
+                else max(max_deals, _W17_TRAINING_ADAPTIVE_MAX_DEALS)
+            )
+            with _adaptive_refinement(choices, eff_deals, max_deals=w17_max, evpi_eval=evpi_eval):
+                report = evaluate(state, choices, eff_deals)
+    elif any(c.get("kind") == "change" for c in choices):
         max_deals, evpi_eval = _adaptive_budget(state)
         with _adaptive_refinement(choices, deals, max_deals=max_deals, evpi_eval=evpi_eval):
             report = evaluate(state, choices, deals)

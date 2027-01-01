@@ -149,6 +149,7 @@ impl SimState<'_> {
         };
         const SCREEN_TRAINING_MAX_VARIANTS: usize = 12;
         const SCREEN_TRAINING_PRESCREEN_KEEP: usize = 8;
+        let is_final_visit = week + 1 == self.env.master.final_week();
 
         let mut receipt = Vec::new();
         for _ in used.len()..limit as usize {
@@ -288,22 +289,210 @@ impl SimState<'_> {
             {
                 break;
             }
-            // POLICY[SHOP-05] Take the highest positive LCB-gated edit before pricing another copy.
+            // POLICY[SHOP-05] Take the highest positive LCB-gated edit before pricing another copy;
+            // at W17 (`is_final_visit`), unspent P-points have zero continuation value, so never
+            // reject all strictly-dominating edits due to MC noise or strand zero-opportunity-cost
+            // strictly-dominating extensions on the chosen copy.
             let base_scores = &scores[0].scores;
-            let Some(((edit, rule), _)) = candidates
-                .into_iter()
+            let evals: Vec<(f64, f64, bool)> = candidates
+                .iter()
                 .zip(&scores[1..])
-                .filter_map(|(cand, r)| {
+                .map(|((edit, rule), r)| {
                     let (_, delta, _, se) = crate::pick::paired_stats(&r.scores, base_scores);
-                    let sc = Self::shop_training_lcb_score(delta, se, opts.deals);
-                    (sc > 0.0).then_some((cand, sc))
+                    let lcb = Self::shop_training_lcb_score(delta, se, opts.deals);
+                    let dom = self
+                        .trained
+                        .get(&edit.index)
+                        .map(|(_, cur)| cur)
+                        .or_else(|| self.env.card_rules.get(&edit.name))
+                        .is_some_and(|cur| training::rule_strictly_dominates(cur, rule));
+                    (delta, lcb, dom)
                 })
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-            else {
+                .collect();
+            let chosen_idx = evals
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, lcb, _))| *lcb > 0.0)
+                .max_by(|(ia, (_, la, _)), (ib, (_, lb, _))| {
+                    la.total_cmp(lb).then_with(|| ia.cmp(ib))
+                })
+                .map(|(i, _)| i)
+                .or_else(|| {
+                    if !is_final_visit {
+                        return None;
+                    }
+                    evals
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (_, _, dom))| *dom)
+                        .max_by(|(ia, (da, la, _)), (ib, (db, lb, _))| {
+                            da.total_cmp(db)
+                                .then_with(|| la.total_cmp(lb))
+                                .then_with(|| candidates[*ib].0.cost.cmp(&candidates[*ia].0.cost))
+                                .then_with(|| ia.cmp(ib))
+                        })
+                        .map(|(i, _)| i)
+                });
+            let Some(mut best_idx) = chosen_idx else {
                 break;
             };
+            if is_final_visit {
+                let best_copy = candidates[best_idx].0.index;
+                let rem_slots_after = (limit as usize).saturating_sub(used.len() + 1);
+                let max_reserve: i32 = if rem_slots_after == 0 {
+                    0
+                } else {
+                    let mut per_other: BTreeMap<usize, i32> = BTreeMap::new();
+                    for (e, _) in &candidates {
+                        if e.index != best_copy {
+                            per_other
+                                .entry(e.index)
+                                .and_modify(|m| *m = (*m).max(e.cost))
+                                .or_insert(e.cost);
+                        }
+                    }
+                    let mut costs: Vec<i32> = per_other.into_values().collect();
+                    costs.sort_unstable_by(|a, b| b.cmp(a));
+                    costs.into_iter().take(rem_slots_after).sum()
+                };
+                let zero_opp_exts: Vec<usize> = candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, (e, r))| {
+                        j != best_idx
+                            && e.index == best_copy
+                            && self.p_points - e.cost >= max_reserve
+                            && training::rule_strictly_dominates(&candidates[best_idx].1, r)
+                    })
+                    .map(|(j, _)| j)
+                    .collect();
+                if let Some(&upgraded_idx) = zero_opp_exts
+                    .iter()
+                    .filter(|&&j| {
+                        !zero_opp_exts.iter().any(|&k| {
+                            k != j
+                                && training::rule_strictly_dominates(
+                                    &candidates[j].1,
+                                    &candidates[k].1,
+                                )
+                        })
+                    })
+                    .max_by(|&&a, &&b| {
+                        evals[a]
+                            .0
+                            .total_cmp(&evals[b].0)
+                            .then_with(|| evals[a].1.total_cmp(&evals[b].1))
+                            .then_with(|| candidates[a].0.steps.cmp(&candidates[b].0.steps))
+                            .then_with(|| a.cmp(&b))
+                    })
+                {
+                    best_idx = upgraded_idx;
+                }
+            }
+            let (edit, rule) = candidates.swap_remove(best_idx);
             used.insert(edit.index);
             receipt.push(self.apply_edit(edit, rule));
+        }
+        // W17 post-loop top-off: if already-customized copies still have affordable
+        // strictly-dominating levels and unspent P-points have zero continuation value,
+        // never strand those free upgrades.
+        if is_final_visit && self.p_points > 0 && !used.is_empty() {
+            let mut used_sorted: Vec<usize> = used.iter().copied().collect();
+            used_sorted.sort_unstable();
+            loop {
+                let mut dom_cands: Vec<(training::Edit, CardRule)> = used_sorted
+                    .iter()
+                    .flat_map(|&idx| {
+                        let cur = self
+                            .trained
+                            .get(&idx)
+                            .map(|(_, r)| r)
+                            .or_else(|| self.env.card_rules.get(&self.deck[idx]));
+                        self.priced_edits(idx)
+                            .into_iter()
+                            .filter(move |(_, r)| {
+                                cur.is_some_and(|c| training::rule_strictly_dominates(c, r))
+                            })
+                    })
+                    .collect();
+                if dom_cands.is_empty() {
+                    break;
+                }
+                let chosen = if dom_cands.len() == 1 {
+                    0
+                } else {
+                    let opts = self.shop_training_opts(week);
+                    let spec = self.eval_stage_spec(week);
+                    let picked = normalize_stage_spec(&spec, Some(&self.env.master))
+                        .ok()
+                        .and_then(|mut norm| {
+                            let projection = crate::pick::forecast::Projection::prepare(
+                                &spec,
+                                Some(&self.env.master),
+                                &mut norm,
+                                opts.seed0,
+                            )
+                            .ok()?;
+                            let base = norm.resolve_deck(&norm.deck, &self.env.cards).ok()?;
+                            let mut decks = Vec::with_capacity(dom_cands.len() + 1);
+                            decks.push(base.clone());
+                            for (edit, rule) in &dom_cands {
+                                let mut deck = base.clone();
+                                deck[edit.index] = rule.to_card(edit.name.clone());
+                                decks.push(deck);
+                            }
+                            let mut scores = rollout_resolved_decks_coupled(
+                                &norm,
+                                &decks,
+                                &self.env.cards,
+                                &self.env.drinks,
+                                opts,
+                                self.model,
+                            )
+                            .ok()?;
+                            crate::pick::forecast::grade_rows(
+                                projection.as_ref(),
+                                &mut scores,
+                                |_| false,
+                            )
+                            .ok()?;
+                            let base_scores = &scores[0].scores;
+                            let deltas: Vec<f64> = scores[1..]
+                                .iter()
+                                .map(|r| crate::pick::paired_stats(&r.scores, base_scores).1)
+                                .collect();
+                            (0..dom_cands.len())
+                                .filter(|&j| {
+                                    // Prefer maximal zero-opportunity-cost extensions when affordable.
+                                    let max_other: i32 = dom_cands
+                                        .iter()
+                                        .filter(|(e, _)| e.index != dom_cands[j].0.index)
+                                        .map(|(e, _)| e.cost)
+                                        .max()
+                                        .unwrap_or(0);
+                                    !dom_cands.iter().enumerate().any(|(k, (ek, rk))| {
+                                        k != j
+                                            && ek.index == dom_cands[j].0.index
+                                            && self.p_points - ek.cost >= max_other
+                                            && training::rule_strictly_dominates(
+                                                &dom_cands[j].1,
+                                                rk,
+                                            )
+                                    })
+                                })
+                                .max_by(|&a, &b| {
+                                    deltas[a]
+                                        .total_cmp(&deltas[b])
+                                        .then_with(|| dom_cands[a].0.steps.cmp(&dom_cands[b].0.steps))
+                                        .then_with(|| dom_cands[b].0.cost.cmp(&dom_cands[a].0.cost))
+                                        .then_with(|| a.cmp(&b))
+                                })
+                        });
+                    picked.unwrap_or(0)
+                };
+                let (edit, rule) = dom_cands.swap_remove(chosen);
+                receipt.push(self.apply_edit(edit, rule));
+            }
         }
         (
             label,
@@ -426,5 +615,43 @@ mod tests {
         assert!(!s.trained.contains_key(&1));
         s.remove_copy(2);
         assert!(s.trained.is_empty());
+    }
+
+    #[test]
+    fn w17_finish_training_accepts_strictly_dominating_followup_and_spends_stranded_p() {
+        let Some(env) = load_env() else { return };
+        let mut s = initial_state(&env, &ProduceSimConfig::default(), None, 0).unwrap();
+        s.week = 17;
+        s.deck = vec![
+            "距離感の基本+".into(),
+            "距離感の基本".into(),
+            "意識の基本".into(),
+            "セルフケアの基本".into(),
+            "ワクワクが止まらない+".into(),
+        ];
+        s.p_points = 320;
+        // Pre-apply [1, 0, 0] (開始時手札に入る) to ワクワクが止まらない+ at slot 4,
+        // mirroring Kotone Garakuta's live W17 hist[314] state.
+        let (init_edit, init_rule) = s
+            .priced_edits(4)
+            .into_iter()
+            .find(|(e, _)| e.picks == [1, 0, 0])
+            .unwrap();
+        s.apply_edit(init_edit, init_rule.clone());
+        let p_before = s.p_points;
+        // Slot 0 already used (1 of 2 cards); slot 4 is the 2nd card already in `used`.
+        let mut used = HashSet::new();
+        used.insert(0usize);
+        used.insert(4usize);
+        let (_label, receipt) = s.finish_training(17, used);
+        assert!(
+            s.p_points < p_before,
+            "W17 post-loop top-off must take a strictly-dominating level instead of stranding P: receipt={receipt}"
+        );
+        let (picks, final_rule) = s.trained.get(&4).expect("slot 4 remains trained");
+        assert!(
+            picks[1] + picks[2] >= 1 && training::rule_strictly_dominates(&init_rule, final_rule),
+            "expected a strictly-dominating level applied on ワクワクが止まらない+, got picks={picks:?}"
+        );
     }
 }

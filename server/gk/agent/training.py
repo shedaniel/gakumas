@@ -64,6 +64,38 @@ def training_lcb_score(delta: float, se: float | None = None) -> float:
     return d
 
 
+def rank_training_candidates(
+    items: list[tuple[object, float, float | None, int, bool]],
+    *,
+    is_final_visit: bool = False,
+) -> list[tuple[object, float]]:
+    """Rank `(payload, delta, se, cost, strictly_dominates_base)` training candidates.
+
+    Applies the standard `training_lcb_score(delta, se) > 0` gate everywhere; at W17
+    (`is_final_visit`), when unspent P-points have zero continuation value and no
+    candidate clears the LCB gate, falls back to strictly-dominating candidates
+    (from Rust `training::rule_strictly_dominates`) ordered by `(delta, -cost)`.
+    """
+    positive = [
+        (training_lcb_score(delta, se), -int(cost), idx, payload, float(delta))
+        for idx, (payload, delta, se, cost, _dom) in enumerate(items)
+        if training_lcb_score(delta, se) > 0.0
+    ]
+    if positive:
+        positive.sort(key=lambda row: (-row[0], -row[1], row[2]))
+        return [(row[3], row[4]) for row in positive]
+    if is_final_visit:
+        dominating = [
+            (float(delta), -int(cost), idx, payload)
+            for idx, (payload, delta, _se, cost, dom) in enumerate(items)
+            if dom
+        ]
+        if dominating:
+            dominating.sort(key=lambda row: (-row[0], -row[1], row[2]))
+            return [(row[3], row[0]) for row in dominating]
+    return []
+
+
 def _canon_json(obj) -> str:
     return json.dumps(obj, sort_keys=True, default=str)
 
@@ -184,11 +216,17 @@ def _reuse_grid_history_eval(
         if len(matched) != len(by_label):
             continue
         rows = list(matched.values())
-        top = max(
-            rows,
-            key=lambda r: (training_lcb_score(r["delta_vs_base"], r.get("se")), -int(r["cost"])),
+        from gk.agent import terminal as _terminal
+        is_final = _terminal._is_final_visit_week(st)
+        picked = rank_training_candidates(
+            [
+                (r, float(r["delta_vs_base"]), r.get("se"), int(r["cost"]), bool(r.get("strictly_dominates_base", False)))
+                for r in rows
+            ],
+            is_final_visit=is_final,
         )
-        if kind == "select_custom_card" and ev_best.get("step_label") and ev_best.get("step_label") != top["candidate"]:
+        top = picked[0][0] if picked else None
+        if top is not None and kind == "select_custom_card" and ev_best.get("step_label") and ev_best.get("step_label") != top["candidate"]:
             continue
         ev_term = ev_training.get("terminal")
         if isinstance(ev_term, dict) and name in ev_term and isinstance(ev_term[name], dict):
@@ -197,9 +235,9 @@ def _reuse_grid_history_eval(
             term_report = copy.deepcopy(ev_term)
         else:
             term_report = None
-        top_delta = float(top["delta_vs_base"])
-        top_lcb = training_lcb_score(top_delta, top.get("se"))
-        return (top["candidate"], top_delta, rows, term_report) if top_lcb > 0 else (None, None, rows, term_report)
+        if top is not None:
+            return (top["candidate"], float(top["delta_vs_base"]), rows, term_report)
+        return (None, None, rows, term_report)
     return None
 
 

@@ -5243,3 +5243,98 @@ def test_wave74d_consult_saved_frame_replay_filters_off_plan_tile_and_allows_gua
         rep_bad = produce.scout_scene(confirm_scene, st_bad, deals=4)
     assert rep_bad["planned_tap"] is None
     assert rep_bad["recommendation"]["action"] == "wait_shop"
+
+
+def test_w17_training_deck_actions_budget_effort_floor_and_training_used(monkeypatch):
+    """Wave 76T: W17 特別指導 raises effort floor to balanced, bumps deals to >=32 with
+    adaptive cap 48, passes `training_used` for other cards customized this visit, and
+    still respects `farm_budget`."""
+    from gk.agent import terminal
+
+    seen_reqs: list[dict] = []
+
+    def fake_terminal(_m, _r, req_json, _setup, _model):
+        req = json.loads(req_json)
+        seen_reqs.append(req)
+        return {
+            "best_index": 0,
+            "ranked": [
+                {
+                    "index": i,
+                    "mean_grade": 15000.0,
+                    "delta_vs_base": 0.0,
+                    "win_rate_vs_base": 0.5,
+                    "paired_se_vs_base": 0.0,
+                    "seeds_evaluated": len(req["seeds"]),
+                    "eliminated": False,
+                }
+                for i in range(len(req["choices"]))
+            ],
+        }
+
+    st_w17 = ProduceState(
+        "w76t-w17-budget",
+        idol="藤田ことね【ガラクタロード】",
+        week=17,
+        total_weeks=18,
+        stamina=30,
+        max_stamina=36,
+        p_points=320,
+        deck=["ゆめみごこち+", "ワクワクが止まらない+"],
+        midterm_result={"midterm_rank": 1, "midterm_score": 50000},
+        terminal_version=1,
+    )
+    st_w17.history.append({
+        "week": 17,
+        "planned_tap": {"label": "実行する"},
+        "recommendation": {"best": {"kind": "confirm_customize", "target": "ゆめみごこち+"}},
+    })
+    st_w17.history.append({
+        "week": 17,
+        "planned_tap": {"label": "実行する"},
+        "recommendation": {"best": {"kind": "confirm_customize", "target": "ワクワクが止まらない+"}},
+    })
+    actions = [("ワクワクが止まらない+", "やる気+ Lv1", dict(kind="training", picks=[1, 0, 1], price=40))]
+
+    monkeypatch.setenv("GK_TERMINAL_EFFORT", "semifast")
+    with (
+        patch.object(terminal, "setup_for", return_value={}),
+        patch.object(terminal, "custom_slots", return_value={"0": [1, 0], "1": [1, 0, 0]}),
+        patch.object(terminal._rust, "resolve_policy_model", return_value=None),
+        patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)),
+    ):
+        terminal.deck_actions(st_w17, actions, 16, True)
+        req = seen_reqs[-1]
+        assert req["effort"] == "balanced"
+        assert len(req["seeds"]) == 32
+        assert req["adaptive_max_seeds"] == 48
+        assert req["training_used"] == [0]
+        assert terminal._effort_floor.get() is None
+        assert terminal._adaptive_spec.get() is None
+
+        # Farm budget still caps effort and seeds (POLICY[FARM-05]).
+        with terminal.farm_budget(8):
+            terminal.deck_actions(st_w17, actions, 16, True)
+        req_farm = seen_reqs[-1]
+        assert req_farm["effort"] == "turbofast"
+        assert len(req_farm["seeds"]) == 8
+        assert "adaptive_max_seeds" not in req_farm
+
+        # W9 keeps semifast and caller deals=16 (no W17 boost).
+        st_w9 = ProduceState(
+            "w76t-w9-budget",
+            idol="藤田ことね【ガラクタロード】",
+            week=9,
+            total_weeks=18,
+            stamina=30,
+            max_stamina=36,
+            p_points=320,
+            deck=["ゆめみごこち+", "ワクワクが止まらない+"],
+            terminal_version=1,
+        )
+        terminal.deck_actions(st_w9, actions, 16, True)
+        req_w9 = seen_reqs[-1]
+        assert req_w9["effort"] == "semifast"
+        assert len(req_w9["seeds"]) == 16
+        assert "adaptive_max_seeds" not in req_w9
+        assert "training_used" not in req_w9

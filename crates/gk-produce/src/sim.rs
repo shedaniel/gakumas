@@ -1512,6 +1512,9 @@ pub const DEFAULT_PRODUCER_LEVEL: u32 = 61;
 /// Minimum coupled rollout deals for inner `shop_stock` / `finish_training` decisions
 /// under `InnerPolicy::Full` and on W17 (`is_final_visit`), preventing low-deal winner's curse.
 pub(super) const SHOP_TRAINING_MIN_DEALS: usize = 6;
+/// Minimum coupled rollout deals for pre-solved W17 `特別指導` (`pre_solve_w17_training`)
+/// in `sim/terminal.rs`, cutting MC sampling SE on the sole pre-Final training visit.
+pub(super) const W17_TRAINING_MIN_DEALS: usize = 32;
 /// Minimum coupled rollout deals for mid-campaign (`!is_final_visit`) inner `shop_stock` /
 /// `finish_training` decisions under `InnerPolicy::FastInner` (still `>= 4` for LCB gating).
 pub(super) const SHOP_TRAINING_FAST_INNER_MIN_DEALS: usize = 4;
@@ -4630,10 +4633,34 @@ impl<'a> SimState<'a> {
         let training_value = training.visit_value(week, opts)?;
         preview.fire(MapEvent::CustomizeStart);
         let exit_value = preview.visit_value(week, opts)?;
+        let training_dominates_exit = !training.legacy_mechanics
+            && training.custom_count > preview.custom_count
+            && training.stamina >= preview.stamina
+            && training
+                .stats
+                .iter()
+                .zip(preview.stats)
+                .all(|(&a, b)| a >= b)
+            && training.trained.iter().all(|(&idx, (picks, rule))| {
+                if let Some((prev_picks, prev_rule)) = preview.trained.get(&idx) {
+                    picks == prev_picks || training::rule_strictly_dominates(prev_rule, rule)
+                } else {
+                    self.env
+                        .card_rules
+                        .get(&preview.deck[idx])
+                        .is_some_and(|base| training::rule_strictly_dominates(base, rule))
+                }
+            });
         // A tie keeps the opportunity to see and decline the hidden shelf.
-        let (action, receipt) = if shop_value >= training_value.max(exit_value) {
+        // Never exit without purchase when a strictly-dominating training plan exists.
+        let effective_training_value = if training_dominates_exit {
+            training_value.max(exit_value)
+        } else {
+            training_value
+        };
+        let (action, receipt) = if shop_value >= effective_training_value.max(exit_value) {
             self.execute_consult(week)
-        } else if training_value > exit_value {
+        } else if training_value > exit_value || training_dominates_exit {
             self.execute_special_guidance(week)
         } else {
             self.fire(MapEvent::CustomizeStart);

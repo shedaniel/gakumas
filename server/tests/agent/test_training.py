@@ -6741,3 +6741,112 @@ def test_wave76v_exit_confirm_blurred_hud_ppoints_and_fail_closed(tmp_path: Path
             danger_id,
             (v_card_delete, replace(v_card_delete, ts=v_card_delete.ts + 1.0)),
         )
+
+
+def test_w17_strictly_dominating_training_accepted_despite_mc_noise(monkeypatch):
+    """Wave 76T: at W17 (week + 1 == total_weeks), a strictly-dominating customization
+    annotated by Rust `produce_terminal` (`strictly_dominates_base=True`) must NOT be
+    rejected by MC noise (`delta=-413.56, SE=513.98`), while non-dominating edits and
+    W9 visits still enforce `training_lcb_score > 0`."""
+    from gk.agent import terminal
+    from gk.exam import produce_pick
+
+    name = "ワクワクが止まらない+"
+    step_dom = {
+        "step_label": "やる気+ Lv1",
+        "option_label": "やる気+",
+        "cost": 40,
+        "next_picks": [1, 0, 1],
+        "record": {
+            "effects": [{"kind": "add", "to": "やる気+6"}],
+            "picks": ["開始時手札に入る", "やる気+"],
+            "pick_counts": [1, 0, 1],
+        },
+        "variant": {"lines": ["レッスン開始時手札に入る", "やる気+6"], "picks": [1, 0, 1]},
+    }
+    step_tradeoff = {
+        "step_label": "開始時手札に入る",
+        "option_label": "開始時手札に入る",
+        "cost": 70,
+        "next_picks": [1, 0, 0],
+        "record": {
+            "effects": [{"kind": "add", "to": "レッスン開始時手札に入る"}],
+            "picks": ["開始時手札に入る"],
+            "pick_counts": [1, 0, 0],
+        },
+        "variant": {"lines": ["レッスン開始時手札に入る", "やる気+5"], "picks": [1, 0, 0]},
+    }
+    rows_dom = [
+        produce_pick.PickEval(None, 15190.56, 0.0, 0.5, 0.0),
+        produce_pick.PickEval(step_dom["step_label"], 14777.0, -413.56, 0.5, 513.98),
+    ]
+    raw_dom = {
+        "ranked": [
+            {"index": 0, "eliminated": False},
+            {"index": 1, "eliminated": False, "strictly_dominates_base": True},
+        ]
+    }
+    raw_nondom = {
+        "ranked": [
+            {"index": 0, "eliminated": False},
+            {"index": 1, "eliminated": False, "strictly_dominates_base": False},
+        ]
+    }
+
+    # 1. W17 strictly-dominating step is ACCEPTED despite negative MC noise.
+    st_w17 = produce.ProduceState(
+        run_id="w76t-w17",
+        week=17,
+        total_weeks=18,
+        p_points=320,
+        deck=[name],
+        terminal_version=1,
+    )
+    monkeypatch.setattr(terminal, "deck_actions", lambda *_a, **_kw: (rows_dom, raw_dom))
+    audit_w17 = {"ranked": []}
+    res_w17 = produce._rank_training(st_w17.to_state_cfg(), name, [step_dom], audit_w17, 16, state=st_w17)
+    assert res_w17 is not None
+    assert res_w17[0]["step_label"] == "やる気+ Lv1"
+    assert audit_w17["ranked"][0].get("strictly_dominates_base") is True
+
+    # 2. W17 non-dominating step with negative LCB is STILL REJECTED.
+    rows_tradeoff = [
+        produce_pick.PickEval(None, 15190.56, 0.0, 0.5, 0.0),
+        produce_pick.PickEval(step_tradeoff["step_label"], 14777.0, -413.56, 0.5, 513.98),
+    ]
+    monkeypatch.setattr(terminal, "deck_actions", lambda *_a, **_kw: (rows_tradeoff, raw_nondom))
+    res_nondom = produce._rank_training(st_w17.to_state_cfg(), name, [step_tradeoff], {"ranked": []}, 16, state=st_w17)
+    assert res_nondom is None
+
+    # 3. W9 strictly-dominating step with negative LCB is STILL REJECTED (P has continuation value).
+    st_w9 = produce.ProduceState(
+        run_id="w76t-w9",
+        week=9,
+        total_weeks=18,
+        p_points=320,
+        deck=[name],
+        terminal_version=1,
+    )
+    monkeypatch.setattr(terminal, "deck_actions", lambda *_a, **_kw: (rows_dom, raw_dom))
+    res_w9 = produce._rank_training(st_w9.to_state_cfg(), name, [step_dom], {"ranked": []}, 16, state=st_w9)
+    assert res_w9 is None
+
+    # 4. At W17, a positive-LCB step still beats a strictly-dominating negative-LCB fallback.
+    rows_both = [
+        produce_pick.PickEval(step_tradeoff["step_label"], 15800.0, 609.44, 0.75, 200.0),
+        produce_pick.PickEval(None, 15190.56, 0.0, 0.5, 0.0),
+        produce_pick.PickEval(step_dom["step_label"], 14777.0, -413.56, 0.5, 513.98),
+    ]
+    raw_both = {
+        "ranked": [
+            {"index": 1, "eliminated": False, "strictly_dominates_base": False},
+            {"index": 0, "eliminated": False},
+            {"index": 2, "eliminated": False, "strictly_dominates_base": True},
+        ]
+    }
+    monkeypatch.setattr(terminal, "deck_actions", lambda *_a, **_kw: (rows_both, raw_both))
+    res_both = produce._rank_training(
+        st_w17.to_state_cfg(), name, [step_tradeoff, step_dom], {"ranked": []}, 16, state=st_w17
+    )
+    assert res_both is not None
+    assert res_both[0]["step_label"] == "開始時手札に入る"

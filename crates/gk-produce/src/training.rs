@@ -319,6 +319,241 @@ pub(super) fn compile(
     Some(out)
 }
 
+fn is_monotone_positive_resource(res: Resource) -> bool {
+    matches!(
+        res,
+        Resource::Genki
+            | Resource::Impression
+            | Resource::Focus
+            | Resource::Motivation
+            | Resource::Good
+            | Resource::Perfect
+            | Resource::Enthusiasm
+    )
+}
+
+fn effect_weakly_dominates(from: &Effect, to: &Effect, improved: &mut bool) -> bool {
+    if from == to {
+        return true;
+    }
+    match (from, to) {
+        (
+            Effect::Score {
+                value: v1,
+                times: n1,
+                focus_mult: fm1,
+                good_mult: gm1,
+                enth_mult: em1,
+                fp_pct: fp1,
+                per_used: pu1,
+            },
+            Effect::Score {
+                value: v2,
+                times: n2,
+                focus_mult: fm2,
+                good_mult: gm2,
+                enth_mult: em2,
+                fp_pct: fp2,
+                per_used: pu2,
+            },
+        ) => {
+            if fm1 == fm2
+                && gm1 == gm2
+                && em1 == em2
+                && fp1 == fp2
+                && pu1 == pu2
+                && v2 >= v1
+                && n2 >= n1
+            {
+                if v2 > v1 || n2 > n1 {
+                    *improved = true;
+                }
+                true
+            } else {
+                false
+            }
+        }
+        (
+            Effect::ScorePct {
+                res: r1,
+                pct: p1,
+                per: per1,
+            },
+            Effect::ScorePct {
+                res: r2,
+                pct: p2,
+                per: per2,
+            },
+        ) => {
+            if r1 == r2 && per1 == per2 && p2 >= p1 {
+                if p2 > p1 {
+                    *improved = true;
+                }
+                true
+            } else {
+                false
+            }
+        }
+        (
+            Effect::Gain {
+                res: r1,
+                amount: a1,
+                mot_mult: m1,
+                fixed: fx1,
+                per_used: pu1,
+                turns: tu1,
+            },
+            Effect::Gain {
+                res: r2,
+                amount: a2,
+                mot_mult: m2,
+                fixed: fx2,
+                per_used: pu2,
+                turns: tu2,
+            },
+        ) => {
+            if r1 == r2
+                && is_monotone_positive_resource(*r1)
+                && m1 == m2
+                && fx1 == fx2
+                && pu1 == pu2
+                && tu1 == tu2
+                && a2 >= a1
+            {
+                if a2 > a1 {
+                    *improved = true;
+                }
+                true
+            } else {
+                false
+            }
+        }
+        (
+            Effect::Buff {
+                kind: k1,
+                value: v1,
+                turns: Some(t1),
+                per: p1,
+            },
+            Effect::Buff {
+                kind: k2,
+                value: v2,
+                turns: Some(t2),
+                per: p2,
+            },
+        ) => {
+            if k1 == "half_cost" && k2 == "half_cost" && v1 == v2 && p1 == p2 && t2 >= t1 {
+                if t2 > t1 {
+                    *improved = true;
+                }
+                true
+            } else {
+                false
+            }
+        }
+        (Effect::If { cond: c1, then: th1 }, Effect::If { cond: c2, then: th2 }) => {
+            c1 == c2
+                && th1.len() == th2.len()
+                && th1
+                    .iter()
+                    .zip(th2)
+                    .all(|(a, b)| effect_weakly_dominates(a, b, improved))
+        }
+        (
+            Effect::Delayed {
+                turns: t1,
+                then: th1,
+                at_end: e1,
+            },
+            Effect::Delayed {
+                turns: t2,
+                then: th2,
+                at_end: e2,
+            },
+        ) => {
+            t1 == t2
+                && e1 == e2
+                && th1.len() == th2.len()
+                && th1
+                    .iter()
+                    .zip(th2)
+                    .all(|(a, b)| effect_weakly_dominates(a, b, improved))
+        }
+        (Effect::StageStart { then: th1 }, Effect::StageStart { then: th2 }) => {
+            th1.len() == th2.len()
+                && th1
+                    .iter()
+                    .zip(th2)
+                    .all(|(a, b)| effect_weakly_dominates(a, b, improved))
+        }
+        _ => false,
+    }
+}
+
+fn effect_strictly_beneficial(effect: &Effect) -> bool {
+    match effect {
+        Effect::Score { value, times, .. } => *value > 0 && *times > 0,
+        Effect::ScorePct { pct, .. } => *pct > 0.0,
+        Effect::Gain { res, amount, .. } => *amount > 0.0 && is_monotone_positive_resource(*res),
+        Effect::Buff {
+            kind,
+            turns: Some(t),
+            ..
+        } => kind == "half_cost" && *t > 0,
+        Effect::ExtraPlay { n } | Effect::ExtraTurn { n } | Effect::Draw { n } => *n > 0,
+        Effect::Zone { op, .. } => op == "upgrade_hand",
+        _ => false,
+    }
+}
+
+/// True iff compiled `to` strictly dominates `from` on every battle state with zero
+/// added cost, flag change (e.g. `once` removal or `start_in_hand`), stance/fullpower
+/// timing side-effect, or drawback.
+pub fn rule_strictly_dominates(from: &CardRule, to: &CardRule) -> bool {
+    if from.card_type != to.card_type
+        || from.plan != to.plan
+        || from.rarity != to.rarity
+        || from.upgraded != to.upgraded
+        || from.use_if != to.use_if
+        || from.flags.len() != to.flags.len()
+        || !from.flags.iter().all(|f| to.flags.contains(f))
+    {
+        return false;
+    }
+    if (to.cost.direct && !from.cost.direct) || to.cost.stamina > from.cost.stamina {
+        return false;
+    }
+    let mut improved =
+        to.cost.stamina < from.cost.stamina || (from.cost.direct && !to.cost.direct);
+    for (res, &to_amt) in &to.cost.resources {
+        let from_amt = from.cost.resources.get(res).copied().unwrap_or(0);
+        if to_amt > from_amt {
+            return false;
+        }
+    }
+    for (res, &from_amt) in &from.cost.resources {
+        let to_amt = to.cost.resources.get(res).copied().unwrap_or(0);
+        if to_amt < from_amt {
+            improved = true;
+        }
+    }
+    if to.rules.len() < from.rules.len() {
+        return false;
+    }
+    for (f_eff, t_eff) in from.rules.iter().zip(&to.rules[..from.rules.len()]) {
+        if !effect_weakly_dominates(f_eff, t_eff, &mut improved) {
+            return false;
+        }
+    }
+    for extra in &to.rules[from.rules.len()..] {
+        if !effect_strictly_beneficial(extra) {
+            return false;
+        }
+        improved = true;
+    }
+    improved
+}
+
 pub(super) fn alternatives(
     menu: &Menu,
     entry: &CustomCardEntry,
@@ -976,5 +1211,79 @@ mod tests {
         req_shortlist.menus[0].prices[0].clear();
         req_shortlist.menus[0].remaining = 0;
         assert!(evaluate(&env, &spec, &req_shortlist, opts, None).is_err());
+    }
+
+    #[test]
+    fn rule_strictly_dominates_distinguishes_pure_upgrades_from_tradeoffs() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let data = std::env::var_os("GK_DATA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| root.join("data"));
+        if !data.join("master/customs.json").is_file() {
+            return;
+        }
+        let env =
+            ProduceSimEnv::load(data.join("master"), root.join("server/gk/exam/rules")).unwrap();
+        let catalog = env.customs.as_ref().unwrap();
+        let compile_picks = |name: &str, picks: &[usize]| -> CardRule {
+            let entry = catalog.get(name).unwrap();
+            let v = entry.variants.iter().find(|v| v.picks == picks).unwrap();
+            compile(&env.card_rules[name], entry, v).unwrap()
+        };
+
+        // Purely additive motivation grow after InitialAdd: strictly dominates.
+        let waku_base = &env.card_rules["ワクワクが止まらない+"];
+        let waku_init = compile_picks("ワクワクが止まらない+", &[1, 0, 0]);
+        let waku_init_mot = compile_picks("ワクワクが止まらない+", &[1, 0, 1]);
+        assert!(
+            !rule_strictly_dominates(waku_base, &waku_init),
+            "InitialAdd changes StartInHand flag and must not be treated as strictly dominating"
+        );
+        assert!(
+            rule_strictly_dominates(&waku_init, &waku_init_mot),
+            "Motivation +5 -> +6 with identical flags and cost strictly dominates"
+        );
+        assert!(
+            !rule_strictly_dominates(&waku_init_mot, &waku_init),
+            "dominance is asymmetric"
+        );
+        assert!(
+            !rule_strictly_dominates(&waku_init, &waku_init),
+            "identical rule does not strictly dominate itself"
+        );
+
+        // Cost reduction and purely additive EffectAdd strictly dominate.
+        let adlib_base = &env.card_rules["アドリブ+"];
+        let adlib_score = compile_picks("アドリブ+", &[1, 0, 0]);
+        let adlib_focus = compile_picks("アドリブ+", &[0, 0, 1]);
+        assert!(rule_strictly_dominates(adlib_base, &adlib_score));
+        assert!(rule_strictly_dominates(adlib_base, &adlib_focus));
+
+        // Synthetic trade-offs must fail closed (return false):
+        let mut cost_worse = adlib_score.clone();
+        cost_worse.cost.stamina += 1;
+        assert!(!rule_strictly_dominates(adlib_base, &cost_worse));
+
+        let mut once_removed = waku_base.clone();
+        once_removed.flags.retain(|f| *f != CardFlag::Once);
+        assert!(!rule_strictly_dominates(waku_base, &once_removed));
+
+        let mut stance_added = adlib_base.clone();
+        stance_added.rules.push(Effect::Stance {
+            kind: StanceKind::Strength,
+            level: 1,
+        });
+        assert!(!rule_strictly_dominates(adlib_base, &stance_added));
+
+        let mut fp_added = adlib_base.clone();
+        fp_added.rules.push(Effect::Gain {
+            res: Resource::Fullpower,
+            amount: 2.0,
+            mot_mult: 1.0,
+            fixed: false,
+            per_used: None,
+            turns: None,
+        });
+        assert!(!rule_strictly_dominates(adlib_base, &fp_added));
     }
 }
