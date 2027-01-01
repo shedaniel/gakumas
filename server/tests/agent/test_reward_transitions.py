@@ -7443,3 +7443,400 @@ def test_wave73n_dimmed_consult_backdrop_fail_closed_negatives():
         assert p._is_blocked_reward_view(v_blocked) is True, f"must block {blocked_label}"
         assert p.scout_scene(v_blocked, p.ProduceState(f"neg-{blocked_label}"), guard=guard)["planned_tap"] is None
 
+
+def _wave76w_paused16_consult_card_popup_payload(ts: float = 1798780113.9723773) -> dict:
+    """Exact W17 `相談` post-purchase skill-card reveal (`冒険心+`, `/tmp/live_paused16_scene.json`)."""
+    return {
+        "ms": 530,
+        "size": [540, 960],
+        "misses": 26,
+        "elements": [
+            {"kind": "button", "box": [0.0444, 0.0187, 0.2222, 0.0917], "text": "相談", "score": 1.0, "fill": [205, 205, 205], "state": "secondary"},
+            {"kind": "button", "box": [0.7333, 0.0187, 0.2222, 0.0917], "text": "審查基准 950", "score": 0.888, "fill": [205, 205, 205], "state": "secondary"},
+            {"kind": "button", "box": [0.0833, 0.6271, 0.1907, 0.026], "text": "75 52", "score": 0.962, "fill": [179, 177, 103], "state": "dim"},
+            {"kind": "button", "box": [0.7259, 0.626, 0.1944, 0.0281], "text": "75", "score": 0.998, "fill": [229, 204, 122], "state": "secondary"},
+            {"kind": "button", "box": [0.1056, 0.6594, 0.7889, 0.0448], "text": "+ 冒険心+", "score": 0.705, "fill": [254, 213, 57], "state": "primary"},
+            {"kind": "button", "box": [0.7907, 0.8167, 0.2093, 0.0625], "text": "终了", "score": 0.791, "fill": [244, 244, 245], "state": "secondary"},
+            {"kind": "button", "box": [0.8519, 0.9167, 0.1111, 0.0625], "text": "三", "score": 0.518, "fill": [87, 76, 57], "state": "dim"},
+            {"kind": "text", "box": [0.4481, 0.0396, 0.1519, 0.0292], "text": "35/36", "score": 0.995},
+            {"kind": "text", "box": [0.5111, 0.0719, 0.0981, 0.0312], "text": "595", "score": 0.999},
+            {"kind": "text", "box": [0.2852, 0.1365, 0.1519, 0.0281], "text": "冒険心+", "score": 0.936},
+            {"kind": "text", "box": [0.4111, 0.174, 0.1574, 0.025], "text": "好印象+7", "score": 0.98},
+            {"kind": "text", "box": [0.3611, 0.2031, 0.4741, 0.024], "text": "スキルカード使用数追加+1", "score": 0.974},
+            {"kind": "text", "box": [0.3167, 0.2313, 0.3389, 0.024], "text": "スキルカードを引く", "score": 0.998},
+            {"kind": "text", "box": [0.0741, 0.2667, 0.1926, 0.024], "text": "カスタマイズ確認", "score": 0.975},
+            {"kind": "text", "box": [0.3463, 0.2604, 0.4778, 0.0208], "text": "眠気を山札のランダムな位置に", "score": 1.0},
+            {"kind": "text", "box": [0.2815, 0.2865, 0.0852, 0.026], "text": "生成", "score": 0.999},
+            {"kind": "text", "box": [0.287, 0.3177, 0.3667, 0.0208], "text": "重複不可レッスン中1回", "score": 0.999},
+            {"kind": "text", "box": [0.1407, 0.4688, 0.0741, 0.0177], "text": "SALE", "score": 0.99},
+            {"kind": "text", "box": [0.0981, 0.4875, 0.0222, 0.0135], "text": "P", "score": 0.897},
+            {"kind": "text", "box": [0.1259, 0.4865, 0.0574, 0.0156], "text": "100", "score": 0.993},
+            {"kind": "text", "box": [0.137, 0.6135, 0.0796, 0.0187], "text": "SALE", "score": 0.992},
+            {"kind": "text", "box": [0.437, 0.6198, 0.1259, 0.0219], "text": "冒険心+", "score": 0.907},
+            {"kind": "text", "box": [0.2463, 0.7135, 0.1556, 0.025], "text": "好印象+7", "score": 0.995},
+            {"kind": "text", "box": [0.1926, 0.7438, 0.4722, 0.0208], "text": "スキルカード使用数追加+1", "score": 0.992},
+            {"kind": "text", "box": [0.1463, 0.7708, 0.3426, 0.024], "text": "スキルカードを引く", "score": 0.998},
+            {"kind": "text", "box": [0.1426, 0.7958, 0.65, 0.0281], "text": "眠気を山札のランダムな位置に生成", "score": 0.983},
+            {"kind": "text", "box": [0.1204, 0.8292, 0.3648, 0.0208], "text": "重複不可レッスン中1回", "score": 0.998},
+            {"kind": "badge", "box": [0.2296, 0.1854, 0.0204, 0.0115], "score": 1.0},
+            {"kind": "tile", "box": [0.0667, 0.1385, 0.2037, 0.1146], "detected": 0.984, "class": "card", "text": "冒険心", "ref": {"kind": "card", "id": 181}, "score": 0.966},
+            {"kind": "tile", "box": [0.0907, 0.376, 0.1759, 0.1], "detected": 0.981, "class": "card", "text": "200％スマイル", "ref": {"kind": "card", "id": 235}, "score": 0.832},
+            {"kind": "tile", "box": [0.3463, 0.4229, 0.3093, 0.1938], "detected": 0.98, "class": "card", "text": "冒険心", "ref": {"kind": "card", "id": 181}, "score": 0.745},
+            {"kind": "tile", "box": [0.7333, 0.376, 0.1778, 0.099], "detected": 0.978, "class": "card", "text": "冒険心", "ref": {"kind": "card", "id": 181}, "score": 0.719},
+            {"kind": "tile", "box": [0.7333, 0.5208, 0.1778, 0.099], "detected": 0.96, "class": "drink", "text": "センブリソーダ", "ref": {"kind": "drink", "id": 13}, "score": 0.721},
+        ],
+        "ocr_ms": 423,
+        "by": "remote",
+        "ts": ts,
+    }
+
+
+def _wave76w_confirm_history() -> list[dict]:
+    return [
+        {
+            "ts": 1798780075.3503785,
+            "step": 269,
+            "screen": "consult",
+            "week": 17,
+            "stamina": 35,
+            "max_stamina": 36,
+            "p_points": 705,
+            "stats": {"vo": 965, "da": 1484, "vi": 2451},
+            "dry_run": False,
+            "recommendation": {
+                "best": {
+                    "kind": "confirm_exchange",
+                    "item_kind": "buy_card",
+                    "target": "冒険心+",
+                    "slot": [8, 4],
+                    "price": 110,
+                },
+                "options": [],
+            },
+            "planned_tap": {
+                "label": "交换",
+                "point": [0.69815, 0.90625],
+                "reason": "confirm 相談 P-point exchange (冒険心+)",
+            },
+        },
+        {
+            "ts": 1798780077.1409237,
+            "step": 270,
+            "screen": "consult",
+            "week": 17,
+            "stamina": 35,
+            "max_stamina": 36,
+            "p_points": 595,
+            "stats": {"vo": 965, "da": 1484, "vi": 2451},
+            "dry_run": False,
+            "recommendation": {
+                "action": "wait_shop_transition",
+                "reason": "awaiting 相談 purchase reveal",
+            },
+            "planned_tap": None,
+        },
+    ]
+
+
+def test_wave76w_consult_card_popup_dismiss_and_resume(tmp_path, monkeypatch):
+    """Wave 76W: W17 `相談` post-purchase skill-card reveal (`冒険心+`, `button '+ 冒険心+'`)
+    classified by Rust as `popup_reward (card_popup)` must promote to `consult (card_receipt)`,
+    dismiss cleanly in-session AND via `resume_campaign` with both `ProduceGuard` and
+    `AccountGuard` (enforce) allowing, and never duplicate the card or tap a lingering frame.
+    """
+    from gk.agent import account_guard
+    from gk.agent.handlers.base import HandlerContext, empty_report
+    from gk.agent.handlers.popup_reward import PopupRewardHandler
+
+    guard = p.ProduceGuard()
+    v1 = p._as_view(_wave76w_paused16_consult_card_popup_payload())
+    v2 = p._as_view(_wave76w_paused16_consult_card_popup_payload(ts=v1.ts + 1.0))
+
+    # 1. `inspect_produce_screen` promotes consult `card_popup` overlay to `consult (card_receipt)`.
+    info = p.inspect_produce_screen(v1, guard=guard)
+    assert info.kind == "consult"
+    assert info.cues == ("相談", "card_receipt")
+    assert info.acquired_card is None
+    assert info.danger.in_consult_shop and not info.danger.dangerous
+
+    # 2. In-session replay (step 269 confirm_exchange -> step 270 wait_shop_transition -> step 271 popup).
+    st_live = p.ProduceState(
+        run_id="wave76w-live",
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        week=17,
+        stamina=35,
+        max_stamina=36,
+        p_points=595,
+        stats={"vo": 965, "da": 1484, "vi": 2451},
+        deck=["笑顔の基本+", "開花+", "冒険心+"],
+        drinks=["厳選初星ティー", "ホットコーヒー", "ミックススムージー"],
+        items=["夢へのライフログ+"],
+        history=_wave76w_confirm_history(),
+    )
+    rep_live = asyncio.run(p._scout_live_scene(SimpleNamespace(), v1, st_live, 4, guard))
+    assert rep_live["screen"] == "popup_reward"
+    assert rep_live["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "acquired_card": "冒険心+",
+    }
+    tap = rep_live["planned_tap"]
+    assert tap is not None and tap["label"] == "+ 冒険心+"
+    assert tap["point"] == pytest.approx([0.50005, 0.6818], abs=1e-4)
+    assert p._anchored_tap(v1, tap) is True
+    assert st_live.deck.count("冒険心+") == 1
+
+    # Both ProduceGuard and AccountGuard approve the planned dismissal tap.
+    tap_el = v1.find("+ 冒険心+", kinds=("button",))
+    assert tap_el is not None
+    assert guard.check_tap(v1, tap_el.text, tap["reason"])["decision"] == "allow"
+    cap = account_guard.capability_for(rep_live, st_live)
+    lease = account_guard.lease_for(st_live, rep_live["screen"])
+    assert cap == {"kind": "advance_reward"} and lease == "in_produce"
+    ag = account_guard.authorize(v1, tap_el, list(tap_el.centre), None, cap, lease)
+    assert ag["allowed"] is True, ag
+
+    # Lingering frame after tapping `+ 冒険心+` waits without double-tapping.
+    st_live.history.append({
+        "ts": v1.ts,
+        "step": 271,
+        "week": 17,
+        "screen": "popup_reward",
+        "dry_run": False,
+        "recommendation": rep_live["recommendation"],
+        "planned_tap": tap,
+    })
+    rep_linger = asyncio.run(p._scout_live_scene(SimpleNamespace(), v2, st_live, 4, guard))
+    assert rep_linger["planned_tap"] is None
+    assert rep_linger["recommendation"]["action"] == "wait_shop"
+
+    # 3. Direct `PopupRewardHandler` call with `popup_reward (card_popup)` info also resolves cleanly,
+    #    and `_is_buy_card_receipt` skips `wait_shop_transition` without double-granting.
+    popup_info = p.ScreenInfo(
+        kind="popup_reward",
+        danger=info.danger,
+        cues=("card_popup",),
+        summary="reward popup (card_popup)",
+        acquired_card="冒険心+",
+    )
+    st_handler = deepcopy(st_live)
+    st_handler.history = _wave76w_confirm_history()
+    rep_handler = PopupRewardHandler().plan(
+        v1, popup_info, st_handler, empty_report(popup_info), HandlerContext(persist=True, deals=4, guard=guard)
+    )
+    assert rep_handler["screen"] == "popup_reward"
+    assert rep_handler["recommendation"] == {
+        "action": "dismiss_popup",
+        "receipt_only": True,
+        "acquired_card": "冒険心+",
+    }
+    assert rep_handler["planned_tap"]["label"] == "+ 冒険心+"
+    assert st_handler.deck.count("冒険心+") == 1
+
+    # Even without consult backdrop, `_is_buy_card_receipt` skips step 270 `wait_shop_transition`.
+    v_non_consult = p.View(
+        [
+            _el("button", "審査基準 950", (0.7333, 0.0187, 0.2222, 0.0917), "secondary"),
+            _el("button", "+ 冒険心+", (0.1056, 0.6594, 0.7889, 0.0448), "primary"),
+            _el("text", "冒険心+", (0.437, 0.6198, 0.1259, 0.0219)),
+            _el("text", "好印象+7", (0.2463, 0.7135, 0.1556, 0.025)),
+            _el("text", "スキルカード使用数追加+1", (0.1926, 0.7438, 0.4722, 0.0208)),
+            _el("text", "重複不可レッスン中1回", (0.1204, 0.8292, 0.3648, 0.0208)),
+            p.El("tile", (0.3463, 0.4229, 0.3093, 0.1938), "冒険心", "", False, "card"),
+        ],
+        ts=v1.ts,
+    )
+    non_consult_info = p.inspect_produce_screen(v_non_consult, guard=guard)
+    assert non_consult_info.kind == "popup_reward" and "card_popup" in non_consult_info.cues
+    st_non_consult = deepcopy(st_handler)
+    rep_non_consult = p.scout_scene(v_non_consult, st_non_consult, guard=guard)
+    assert rep_non_consult["recommendation"].get("receipt_only") is True
+    assert st_non_consult.deck.count("冒険心+") == 1
+
+    # 4. Self-contained `produce_play` `resume_campaign` replay (`dry_run=1` & `dry_run=0` with AccountGuard enforce).
+    syn_root = tmp_path / "wave76w_resume"
+    syn_id = "20270101-043601-初-legend-葛城リーリヤ_白線_"
+    saved = p.ProduceState(
+        run_id=syn_id,
+        scenario="初",
+        difficulty="legend",
+        idol="葛城リーリヤ【白線】",
+        plan="ロジック",
+        dry_run=False,
+        status="stopped",
+        week=17,
+        stamina=35,
+        max_stamina=36,
+        p_points=595,
+        stats={"vo": 965, "da": 1484, "vi": 2451},
+        deck=["笑顔の基本+", "開花+", "冒険心+"],
+        drinks=["厳選初星ティー", "ホットコーヒー", "ミックススムージー"],
+        items=["夢へのライフログ+"],
+        history=[
+            *_wave76w_confirm_history(),
+            {
+                "ts": 1798780088.3435385,
+                "step": 274,
+                "screen": "popup_reward",
+                "week": 17,
+                "stamina": 35,
+                "max_stamina": 36,
+                "p_points": 595,
+                "stats": {"vo": 965, "da": 1484, "vi": 2451},
+                "dry_run": False,
+                "recommendation": {"action": "dismiss_popup", "cues": ["card_popup"], "acquired_card": "冒険心+"},
+                "planned_tap": None,
+            },
+        ],
+    )
+    p.save_run(syn_root, saved)
+    monkeypatch.setenv("GK_ACCOUNT_GUARD", "enforce")
+
+    r_dry = FakeProduceRun(
+        [v1, v2],
+        args={
+            "dry_run": "1",
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【白線】",
+            "resume_campaign": syn_id,
+            "max_steps": "1",
+        },
+        data_dir=syn_root,
+    )
+    assert asyncio.run(p.produce_play(r_dry)) == "dry_run: matching campaign checkpoint"
+    assert r_dry.taps == []
+
+    r_live = FakeProduceRun(
+        [v1, v2],
+        args={
+            "dry_run": "0",
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【白線】",
+            "resume_campaign": syn_id,
+            "max_steps": "1",
+        },
+        data_dir=syn_root,
+    )
+    out = asyncio.run(p.produce_play(r_live))
+    assert out.startswith("reached max_steps"), out
+    assert len(r_live.taps) == 1
+    assert r_live.taps[0][0] == "+ 冒険心+"
+    assert r_live.taps[0][2] == pytest.approx((0.50005, 0.6818), abs=1e-4)
+    new_logs = [f for f in p.runs_dir(syn_root).glob("*.json") if f.stem != syn_id]
+    assert len(new_logs) == 1
+    new_rec = json.loads(new_logs[0].read_text())
+    assert new_rec["deck"].count("冒険心+") == 1
+    assert new_rec["guard_audit"][-1]["decision"] == "allow"
+    assert new_rec["guard_audit"][-1]["account_guard"]["allowed"] is True
+    assert new_rec["guard_audit"][-1]["account_guard"]["mode"] == "enforce"
+
+
+def test_wave76w_consult_card_popup_fail_closed_negatives(tmp_path):
+    """Wave 76W negative tests: unverified shop screens, real modals, purchase/confirm/delete/
+    follow/jewel controls, passive announcements, and non-`相談` popups must stay fail-closed.
+    """
+    guard = p.ProduceGuard()
+    base = p._as_view(_wave76w_paused16_consult_card_popup_payload())
+
+    def _verified_state() -> p.ProduceState:
+        return p.ProduceState(
+            run_id="wave76w-neg",
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            dry_run=False,
+            status="stopped",
+            week=17,
+            stamina=35,
+            max_stamina=36,
+            p_points=595,
+            stats={"vo": 965, "da": 1484, "vi": 2451},
+            deck=["笑顔の基本+", "開花+", "冒険心+"],
+            drinks=["厳選初星ティー", "ホットコーヒー", "ミックススムージー"],
+            items=["夢へのライフログ+"],
+            history=_wave76w_confirm_history(),
+        )
+
+    # 1. Unverified shop screen (no prior confirm_exchange, wrong target, missing deck card, or stale ts).
+    st_no_hist = _verified_state()
+    st_no_hist.history = []
+    rep_no_hist = p.scout_scene(base, st_no_hist, guard=guard)
+    assert rep_no_hist["planned_tap"] is None and rep_no_hist["recommendation"]["action"] == "wait_shop"
+
+    st_wrong_card = _verified_state()
+    st_wrong_card.history[0]["recommendation"]["best"]["target"] = "リスタート+"
+    assert p.scout_scene(base, st_wrong_card, guard=guard)["planned_tap"] is None
+
+    st_missing_deck = _verified_state()
+    st_missing_deck.deck = ["笑顔の基本+", "開花+"]
+    assert p.scout_scene(base, st_missing_deck, guard=guard)["planned_tap"] is None
+
+    v_stale = p._as_view(_wave76w_paused16_consult_card_popup_payload(ts=1798780075.0))
+    assert p.scout_scene(v_stale, _verified_state(), guard=guard)["planned_tap"] is None
+
+    # Unverified `resume_campaign` must fail closed before entering the loop.
+    unverified_root = tmp_path / "wave76w_unverified_resume"
+    unverified_id = "20270101-043602-初-legend-葛城リーリヤ_白線_"
+    st_unverified = _verified_state()
+    st_unverified.run_id = unverified_id
+    st_unverified.history = []
+    p.save_run(unverified_root, st_unverified)
+    v_later = p._as_view(_wave76w_paused16_consult_card_popup_payload(ts=base.ts + 1.0))
+    r_unverified = FakeProduceRun(
+        [base, v_later],
+        args={
+            "dry_run": "0",
+            "scenario": "初",
+            "difficulty": "legend",
+            "idol": "葛城リーリヤ【白線】",
+            "resume_campaign": unverified_id,
+            "max_steps": "1",
+        },
+        data_dir=unverified_root,
+    )
+    res_unverified = asyncio.run(p.produce_play(r_unverified))
+    assert res_unverified.startswith("stopped safely:"), res_unverified
+    assert r_unverified.taps == []
+
+    # 2. Real modals, jewel/purchase/confirm/delete/follow controls, and active shop buttons stay blocked.
+    for extra_el in (
+        _el("dialog", "確認", (0.10, 0.25, 0.80, 0.50)),
+        _el("dialog", "ジュエル購入確認", (0.10, 0.25, 0.80, 0.50)),
+        _el("text", "Pポイントを使用して交換しますか？", (0.15, 0.32, 0.70, 0.04)),
+        _el("button", "交換する", (0.35, 0.83, 0.30, 0.05), "secondary"),
+        _el("button", "強化", (0.10, 0.74, 0.38, 0.05), "secondary"),
+        _el("button", "削除", (0.52, 0.74, 0.38, 0.05), "secondary"),
+        _el("button", "決定", (0.55, 0.84, 0.35, 0.05), "primary"),
+        _el("button", "キャンセル", (0.10, 0.84, 0.35, 0.05), "secondary"),
+        _el("button", "購入する", (0.55, 0.84, 0.35, 0.05), "primary"),
+        _el("button", "フォローする", (0.55, 0.84, 0.35, 0.05), "primary"),
+        _el("text", "ジュエル購入", (0.20, 0.20, 0.40, 0.04)),
+    ):
+        v_bad = p.View([*base.elements, extra_el], ts=base.ts)
+        assert p._consult_card_receipt_layout(v_bad) is None, extra_el
+        rep_bad = p.scout_scene(v_bad, _verified_state(), guard=guard)
+        assert rep_bad["planned_tap"] is None, (extra_el, rep_bad)
+
+    # 3. Card-action announcement (`を強化しました` / `を獲得しました`) stays `popup_reward`, not `consult`.
+    v_announce = p.View(
+        [*base.elements, _el("text", "冒険心+を強化しました", (0.18, 0.76, 0.45, 0.025))],
+        ts=base.ts,
+    )
+    assert p.inspect_produce_screen(v_announce, guard=guard).kind == "popup_reward"
+
+    # 4. Non-`相談` `card_popup` (`活動支給`) stays `popup_reward`, never promoted to `consult`.
+    v_non_consult = p.View(
+        [
+            _el("button", "活動支給", e.box, e.state) if e.text == "相談" else e
+            for e in base.elements
+        ],
+        ts=base.ts,
+    )
+    assert p.inspect_produce_screen(v_non_consult, guard=guard).kind == "popup_reward"

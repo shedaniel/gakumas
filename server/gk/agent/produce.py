@@ -3290,9 +3290,14 @@ def inspect_produce_screen(
         and "pitem_popup" in cues
         and acquired_item is not None
     )
+    is_consult_card_popup = (
+        kind == "popup_reward"
+        and "card_popup" in cues
+        and not _has_card_action_announcement(v)
+    )
     if (
         not danger.dangerous
-        and (kind == "event_choice" or is_pitem_popup_shadow)
+        and (kind == "event_choice" or is_pitem_popup_shadow or is_consult_card_popup)
         and v.dialog is None
         and danger.in_consult_shop
         and _consult_card_receipt_layout(v) is not None
@@ -3301,6 +3306,7 @@ def inspect_produce_screen(
         cues = ("相談", "card_receipt")
         summary = "相談 (card receipt overlay)"
         acquired_item = None
+        acquired_card = None
     elif (
         not danger.dangerous
         and (kind in ("unknown", "event_choice") or is_pitem_popup_shadow)
@@ -10494,7 +10500,9 @@ def _consult_exit_button(v: View) -> El | None:
     )
 
 
-_CONSULT_RECEIPT_FORBIDDEN_WORDS = ("交換しますか", "決定", "キャンセル", "受け取", "捨てる")
+_CONSULT_RECEIPT_FORBIDDEN_WORDS = (
+    "交換しますか", "決定", "キャンセル", "受け取", "捨てる", "購入", "ジュエル", "フォロー",
+)
 _UNLABELED_CARD_RECEIPT_FORBIDDEN_BUTTON_WORDS = (
     "決定", "選択", "交換", "削除", "強化", "終了", "再挑戦", "再抽選", "スキップ",
     "キャンセル", "受け取", "おでかけ", "レッスン", "授業", "相談", "休む",
@@ -19780,15 +19788,7 @@ async def produce_play(r: Run) -> str:
                     campaign_state.restore(data_dir, state, expected_id=campaign_id)
                     later = await r.scene(lambda v: v.ts > first_view.ts, "second 相談 verification observation")
                     if all(_consult_purchase_receipt(v, state) for v in (first_view, later)):
-                        for row in state.prior_history:
-                            if not (row.get("planned_tap") and row.get("week") == state.week):
-                                continue
-                            rec = row.get("recommendation") or {}
-                            best = rec.get("best") or {}
-                            if best.get("kind") == "confirm_exchange":
-                                state.mark_consult_slot_bought(best.get("slot"))
-                            if rec.get("action") in ("cancel_upgrade", "cancel_delete"):
-                                state.consult_skip_actions.add(rec["action"].removeprefix("cancel_"))
+                        _replay_consult_bookkeeping(state)
                         state.consult_pending_confirm = None
                         state.consult_upgrade_request = None
                         first_view, opening = later, "recovered_shop"

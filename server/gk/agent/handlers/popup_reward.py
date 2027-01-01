@@ -210,6 +210,13 @@ class PopupRewardHandler:
             if card_change.pending_receipt_source(state, view) is not None:
                 result["recommendation"] = {"action": "wait_change", "reason": "waiting for card change reveal"}
                 return result
+        if (
+            not has_card_announcement
+            and not has_change_announcement
+            and p._is_consult_receipt_screen(view, info)
+            and (consult_res := p._consult_purchase_receipt_result(view, state, result)) is not None
+        ):
+            return consult_res
         if "メモリー効果" in info.cues and not view.dialog:
             headers = [e for e in view.elements if p._clean(e.text) == "メモリー効果"]
             if len(headers) == 1:
@@ -289,6 +296,10 @@ class PopupRewardHandler:
                 if ev.get("screen") == "popup_reward":
                     ev_rec = ev.get("recommendation") or {}
                     if ev_rec.get("action") == "wait_reward_transition":
+                        continue
+                if ev.get("screen") == "consult":
+                    ev_rec = ev.get("recommendation") or {}
+                    if ev_rec.get("action") == "wait_shop_transition":
                         continue
                 if ev.get("screen") not in ("popup_reward", "event_choice", "unknown"):
                     return False
