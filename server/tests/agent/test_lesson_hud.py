@@ -1240,3 +1240,146 @@ def test_wave73k_saved_w16_lesson_hp_noise_replay(tmp_path, monkeypatch):
     assert [n for n, _ in hud["hand"]] == cards
     assert road.same_battle_decision(hud, hud) is True
     assert road.corroborated_hud(hud, hud) is True
+
+
+def test_wave77c_lesson_turn_extra_turn_plus_three_halo_and_fail_closed():
+    """Wave 77C (W12 Vo.レッスン T9 `0 +3`): dim 1px top/bottom anti-aliased halo rows on `+3`
+    must still resolve `_lesson_extra_turns == 3` and `lesson_turn_extra == (1, 3)` while
+    non-digit halo blobs and plain `0` stay fail-closed."""
+    from gk.agent.cards import DIGITS
+    from gk.agent.lesson_hud import _lesson_extra_turns, lesson_turn, lesson_turn_extra
+
+    def render_halo_pill(base_digit: str, extra_v: np.ndarray | None) -> tuple[np.ndarray, dict]:
+        frame = np.full((120, 180, 3), 130, dtype=np.uint8)
+        tx, ty, tw, th = 52, 49, 53, 36
+        g_base = cv2.resize(DIGITS[base_digit], (18, 24), interpolation=cv2.INTER_LINEAR) > 127
+        frame[ty + 5:ty + 29, tx + 16:tx + 34][g_base] = (255, 255, 255)
+        if extra_v is not None:
+            orange_core = np.array([50, 175, 250], dtype=np.uint8)
+            frame[ty + 15:ty + 18, tx + 38:tx + 48] = orange_core
+            frame[ty + 12:ty + 22, tx + 42:tx + 45] = orange_core
+            eh, ew = extra_v.shape
+            patch_hsv = np.zeros((eh, ew, 3), dtype=np.uint8)
+            patch_hsv[:, :, 0] = 18
+            nz = extra_v > 0
+            patch_hsv[:, :, 1] = np.where(nz, 195, 0)
+            patch_hsv[0, :, 1] = np.where(nz[0], 110, 0)
+            patch_hsv[-1, :, 1] = np.where(nz[-1], 110, 0)
+            patch_hsv[:, :, 2] = extra_v
+            patch_bgr = cv2.cvtColor(patch_hsv, cv2.COLOR_HSV2BGR)
+            roi = frame[ty + 10:ty + 10 + eh, tx + 52:tx + 52 + ew]
+            roi[nz] = patch_bgr[nz]
+        regions = {"turn": (tx, ty, tw, th, 3, 1), "meter": (0, 0, 10, 10)}
+        return frame, regions
+
+    # Live 15x8 orange '3' intensity patch from W12 Vo.レッスン (`残りターン数 0 +3`) including
+    # the dim 1px top/bottom anti-aliased halo rows (rows 0 and 14) that failed direct matching.
+    live_three_v = np.array([
+        [0, 0, 180, 181, 183, 190, 194, 0],
+        [235, 246, 244, 233, 242, 252, 229, 191],
+        [215, 222, 221, 226, 245, 245, 193, 0],
+        [0, 0, 0, 219, 238, 215, 0, 0],
+        [0, 0, 195, 245, 231, 0, 0, 0],
+        [0, 190, 238, 239, 227, 211, 0, 0],
+        [189, 221, 241, 237, 244, 249, 214, 0],
+        [0, 0, 0, 0, 207, 254, 253, 219],
+        [0, 0, 0, 0, 0, 216, 250, 243],
+        [0, 0, 0, 0, 0, 196, 238, 240],
+        [0, 0, 0, 0, 0, 213, 243, 232],
+        [0, 0, 0, 0, 190, 242, 243, 209],
+        [207, 222, 221, 218, 239, 255, 227, 0],
+        [234, 243, 254, 254, 234, 201, 0, 0],
+        [183, 187, 189, 185, 0, 0, 0, 0],
+    ], dtype=np.uint8)
+    frame_0p3, regions = render_halo_pill("0", live_three_v)
+    assert _lesson_extra_turns(frame_0p3, regions) == 3
+    assert lesson_turn_extra(frame_0p3, regions, 0) == (1, 3)
+    assert lesson_turn_extra(frame_0p3, regions, None) == (1, 3)
+    assert lesson_turn(frame_0p3, regions, 0) == 1
+
+    # Scheduled turn `1 +3` keeps scheduled countdown `(1, 0)` while `_lesson_extra_turns == 3`.
+    frame_1p3, regions_1 = render_halo_pill("1", live_three_v)
+    assert _lesson_extra_turns(frame_1p3, regions_1) == 3
+    assert lesson_turn_extra(frame_1p3, regions_1, 1) == (1, 0)
+
+    # Exam regions without `meter` ignore orange pixels.
+    assert _lesson_extra_turns(frame_0p3, {"turn": regions["turn"]}) == 0
+    assert lesson_turn_extra(frame_0p3, {"turn": regions["turn"]}, 0) == (0, 0)
+
+    # Fail-closed: plain `0` without `+N` stays `(0, 0)`.
+    frame_0, regions_0 = render_halo_pill("0", None)
+    assert _lesson_extra_turns(frame_0, regions_0) == 0
+    assert lesson_turn_extra(frame_0, regions_0, 0) == (0, 0)
+
+    # Fail-closed: halo-bordered non-digit blobs (solid block / second '+') must still return 0.
+    solid_halo = np.full((15, 8), 240, dtype=np.uint8)
+    solid_halo[0, :] = 185
+    solid_halo[-1, :] = 185
+    frame_solid, regions_solid = render_halo_pill("0", solid_halo)
+    assert _lesson_extra_turns(frame_solid, regions_solid) == 0
+    assert lesson_turn_extra(frame_solid, regions_solid, 0) == (0, 0)
+
+    second_plus = np.zeros((13, 8), dtype=np.uint8)
+    second_plus[5:8, :] = 240
+    second_plus[1:-1, 3:5] = 240
+    second_plus[0, 3:5] = 185
+    second_plus[-1, 3:5] = 185
+    frame_pp, regions_pp = render_halo_pill("0", second_plus)
+    assert _lesson_extra_turns(frame_pp, regions_pp) == 0
+    assert lesson_turn_extra(frame_pp, regions_pp, 0) == (0, 0)
+
+
+def test_wave77c_read_hud_on_live_paused_extra_turns_frame(tmp_path, monkeypatch):
+    """Wave 77C live-frame replay: W12 Vo.レッスン T9 (`残りターン数 0 +3`) parses turns_left=1,
+    lesson_extra_turns=3, score=143, hp=33, genki=138, and exact 3-card hand."""
+    from pathlib import Path
+    from gk.agent.lesson_hud import _lesson_extra_turns
+
+    src_jpg = Path("/tmp/live_paused21.jpg")
+    if not src_jpg.is_file():
+        pytest.skip("live paused21 frame unavailable")
+    iso_jpg = tmp_path / src_jpg.name
+    iso_jpg.write_bytes(src_jpg.read_bytes())
+    frame = cv2.imread(str(iso_jpg))
+    assert frame is not None
+
+    regs = lesson_boxes(frame)
+    assert regs and _lesson_extra_turns(frame, regs) == 3
+
+    _, top, _, height = regs["hand"][:4]
+    title_y = top + 0.55 * height
+    cards = ["成長痛+", "止められない想い", "距離感の基本"]
+
+    async def fake_ocr(r, f, r_map):
+        return {
+            "turn": [{"text": "0", "box": r_map["turn"][:4]}],
+            "hp": [{"text": "33", "box": r_map["hp"][:4]}],
+            "genki": [{"text": "138", "box": r_map["genki"][:4]}],
+            "meter": [{"text": "12", "box": r_map["meter"][:4]}],
+            "goal": [{"text": "CLEARまで", "box": r_map["goal"][:4]}],
+            "icon": [],
+            "before": [],
+            "cleared": [],
+            "skip": [{"text": "SKIP", "box": r_map["skip"][:4]}],
+            "hand": [
+                {"text": cards[0], "box": (60.0, title_y - 10, 95.0, 22.0)},
+                {"text": cards[1], "box": (210.0, title_y - 10, 125.0, 22.0)},
+                {"text": cards[2], "box": (385.0, title_y - 10, 95.0, 22.0)},
+            ],
+        }
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 155, "perfect_score": 330},
+        service=SimpleNamespace(reader=None),
+    )
+    hud = asyncio.run(road.read_hud(r, cards))
+    assert hud["turns_left"] == 1
+    assert hud["lesson_extra_turns"] == 3
+    assert hud["score"] == 143
+    assert hud["hp"] == 33
+    assert hud["genki"] == 138
+    assert hud["exact_slots"] is True
+    assert hud["select"] is False and hud["skip"] is True
+    assert [n for n, _ in hud["hand"]] == cards

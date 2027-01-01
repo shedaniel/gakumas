@@ -105,9 +105,34 @@ def _is_plus_glyph(mask: np.ndarray) -> bool:
     return mid_r >= 0.50 and mid_c >= 0.50 and corners <= 0.25
 
 
+def _match_extra_digit(crop_hsv: np.ndarray, orange: np.ndarray, box: tuple[int, int, int, int]) -> str | None:
+    """Match one orange extra-turn digit component, trimming dim anti-aliased top/bottom halo rows if needed."""
+    from gk.agent.cards import GLYPH
+
+    bx, by, bw, bh = box
+    sub_mask = orange[by:by + bh, bx:bx + bw] > 0
+    sub_val = np.where(sub_mask, crop_hsv[by:by + bh, bx:bx + bw, 2], 0).astype(np.uint8)
+    glyph = cv2.resize(sub_val, GLYPH, interpolation=cv2.INTER_LINEAR)
+    matched = _match_digit(glyph, min_score=.65, min_margin=.20)
+    if matched is not None:
+        return matched
+    # Bright orange `+N` subscripts (e.g. `0 +3`) can include 1px top/bottom anti-aliased halo rows
+    # with weak S*V energy that shift the glyph vertically inside the 12x16 template box.
+    energy = np.where(sub_mask, crop_hsv[by:by + bh, bx:bx + bw, 1].astype(np.float32) * sub_val, 0.0)
+    peak = float(energy.max())
+    if peak <= 0.0:
+        return None
+    rows_on = np.where(energy.max(axis=1) >= 0.60 * peak)[0]
+    if len(rows_on) < 5 or (rows_on[0] == 0 and rows_on[-1] == bh - 1):
+        return None
+    core = sub_val[rows_on[0]:rows_on[-1] + 1, :]
+    glyph = cv2.resize(core, GLYPH, interpolation=cv2.INTER_LINEAR)
+    return _match_digit(glyph, min_score=.65, min_margin=.20)
+
+
 def _lesson_extra_turns(frame: np.ndarray, regions: dict) -> int:
     """Read the orange `+N` extra-turn suffix next to the lesson `残りターン数` digit, or 0 if absent."""
-    from gk.agent.cards import DIGITS, GLYPH
+    from gk.agent.cards import DIGITS
 
     if not DIGITS or "turn" not in regions or "meter" not in regions:
         return 0
@@ -136,12 +161,10 @@ def _lesson_extra_turns(frame: np.ndarray, regions: dict) -> int:
     if not _is_plus_glyph(orange[py:py + ph, px:px + pw]):
         return 0
     digits: list[str] = []
-    orange_val = np.where(orange > 0, hsv[:, :, 2], 0).astype(np.uint8)
     for bx, by, bw, bh in comps[1:]:
         if bx < px + pw - 2 or abs((by + bh / 2) - (py + ph / 2)) > max(ph, bh) * 0.6:
             return 0
-        glyph = cv2.resize(orange_val[by:by + bh, bx:bx + bw], GLYPH, interpolation=cv2.INTER_LINEAR)
-        matched = _match_digit(glyph, min_score=.65, min_margin=.20)
+        matched = _match_extra_digit(hsv, orange, (bx, by, bw, bh))
         if matched is None:
             return 0
         digits.append(matched)
@@ -149,17 +172,18 @@ def _lesson_extra_turns(frame: np.ndarray, regions: dict) -> int:
     return val if 1 <= val <= 9 else 0
 
 
-def lesson_turn(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None:
-    """Cross-check a single counter digit with the game's white cost glyphs. OCR often omits 4.
+def lesson_turn_extra(frame: np.ndarray, regions: dict, ocr: int | None) -> tuple[int | None, int]:
+    """Cross-check a single counter digit with the game's white cost glyphs and active `+N` extra turns.
 
-    On lesson extra turns (`私がスター` etc.), the `残りターン数` pill shows `0 +N` once the
-    scheduled turns reach 0; report `1` (the added-turn dial contract) so `turns_left` stays
-    valid while scheduled turns (`N +1` with `N >= 1`) continue counting down `N → 1`.
+    On lesson extra turns (`私がスター`, `伝われ～～～っ！`, etc.), the `残りターン数` pill shows
+    `0 +N` once the scheduled turns reach 0; report `(1, N)` so `turns_left` preserves the
+    added-turn dial contract while exposing `N` for exact mid-battle resume turn alignment.
+    While scheduled turns remain (`M +N` with `M >= 1`), return `(M, 0)`.
     """
     from gk.agent.cards import DIGITS, glyphs
 
     if not DIGITS or "turn" not in regions:
-        return ocr
+        return ocr, 0
     x, y, w, h = regions["turn"][:4]
     digits = glyphs(frame[y:y + h, x:x + w], digits_only=True)
     if len(digits) != 1:
@@ -171,9 +195,21 @@ def lesson_turn(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None
         else:
             digit = int(matched)
             base = digit if ocr is None or ocr == digit else None
-    if base == 0 and _lesson_extra_turns(frame, regions) >= 1:
-        return 1
-    return base
+    if base == 0:
+        extra = _lesson_extra_turns(frame, regions)
+        if extra >= 1:
+            return 1, extra
+    return base, 0
+
+
+def lesson_turn(frame: np.ndarray, regions: dict, ocr: int | None) -> int | None:
+    """Cross-check a single counter digit with the game's white cost glyphs. OCR often omits 4.
+
+    On lesson extra turns (`私がスター` etc.), the `残りターン数` pill shows `0 +N` once the
+    scheduled turns reach 0; report `1` (the added-turn dial contract) so `turns_left` stays
+    valid while scheduled turns (`N +1` with `N >= 1`) continue counting down `N → 1`.
+    """
+    return lesson_turn_extra(frame, regions, ocr)[0]
 
 
 def _region_crop(frame: np.ndarray, regions: dict, key: str) -> np.ndarray | None:

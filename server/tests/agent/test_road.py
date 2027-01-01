@@ -7728,3 +7728,80 @@ def test_bonus_exam_live_mult_and_snapshot_genki_drift_fail_closed(tmp_path, mon
     with pytest.raises(ValueError, match="inconsistent bonus exam trace"):
         exam_checkpoint.verify_bonus(tmp_path, current, ("run", ["run"]), "run", "idol",
                                      spec, schedule | {"pct": {"vo": 993, "da": 1050, "vi": 1850}}, hud, hud)
+
+
+def test_wave77c_restore_state_snapshot_advances_turn_over_extra_turn_and_preserves_mid_turn():
+    """Wave 77C: resuming on an added turn (`0 +3` after turn 8 ended with `turn_over=True` and
+    `max_turns=11`) must advance the restored mirror to turn 9 (`turns_left=3`, `plays_left=1`)
+    while preserving mid-turn states and fail-closed non-added-turn boundaries."""
+    from gk.exam import sim
+
+    lib = sim.load_cards()
+    deck = ["成長痛+", "止められない想い", "距離感の基本", "元気な挨拶+", "励まし", "眠気"]
+
+    def make_mirror(max_turns: int = 8, turn: int = 8) -> road.Mirror:
+        m = road.Mirror(deck, [1.0] * max_turns, 33, lib, is_lesson=True, clear_score=155, perfect_score=330)
+        m.s.turn_types = ["vo"] * max_turns
+        m.s.turn = turn
+        return m
+
+    # Build a realistic turn-8-ended snapshot with 3 pending extra turns (max_turns=11).
+    src = make_mirror(max_turns=11, turn=8)
+    src.s.score = 140
+    src.s.stamina = 32
+    src.s.genki = 105
+    src.s.impression = 3
+    src.s.tbuff["half_cost"] = 3
+    src.s.plays_left = 0
+    src.s.turn_over = True
+    snap_t8_over = {
+        "version": 1,
+        "turn": 8,
+        "turns_left": 1,
+        "last_row_t": 1000.0,
+        "state": src.s.to_snapshot(),
+    }
+    rows = [{"t": 1000.0, "turn": 8, "turns_left": 1, "play": "距離感の基本"}]
+
+    # Case A: Resume at T9 (`0 +3` -> left=1, extra_turns=3) advances once to T9 with turns_left=3.
+    m_t9 = make_mirror(max_turns=8, turn=8)
+    assert road.restore_state_snapshot(m_t9, snap_t8_over, rows, now=8, left=1, extra_turns=3) == 1
+    assert (m_t9.s.turn, m_t9.s.max_turns, m_t9.s.turns_left) == (9, 11, 3)
+    assert m_t9.s.turn_over is False and m_t9.s.plays_left == 1
+    assert m_t9.s.score == 143 and m_t9.s.impression == 2 and m_t9.s.tbuff.get("half_cost") == 2
+    # Dial-mapped ceiling (`total = m.s.turn + left - 1`) stays 9 < max_turns 11 so T9->T10->T11 advance cleanly.
+    total_t9 = m_t9.s.turn + 1 - 1
+    assert total_t9 == 9 and m_t9.s.max_turns > total_t9
+
+    # Case B: Resume without `extra_turns` (e.g. exam) still advances one turn past `turn_over=True`.
+    m_no_extra = make_mirror(max_turns=8, turn=8)
+    assert road.restore_state_snapshot(m_no_extra, snap_t8_over, rows, now=8, left=1) == 1
+    assert (m_no_extra.s.turn, m_no_extra.s.max_turns, m_no_extra.s.turns_left) == (9, 11, 3)
+    assert m_no_extra.s.plays_left == 1
+
+    # Case C: Resume at T10 (`0 +2` -> extra_turns=2) advances two turns to T10 (`turns_left=2`).
+    m_t10 = make_mirror(max_turns=8, turn=8)
+    assert road.restore_state_snapshot(m_t10, snap_t8_over, rows, now=8, left=1, extra_turns=2) == 1
+    assert (m_t10.s.turn, m_t10.s.max_turns, m_t10.s.turns_left) == (10, 11, 2)
+
+    # Case D: Mid-turn T8 (`1 +3`, `turn_over=False`, `extra_turns=0`) must NOT advance.
+    src_mid = make_mirror(max_turns=11, turn=8)
+    src_mid.s.plays_left = 1
+    src_mid.s.turn_over = False
+    snap_t8_mid = {**snap_t8_over, "state": src_mid.s.to_snapshot()}
+    m_mid8 = make_mirror(max_turns=8, turn=8)
+    assert road.restore_state_snapshot(m_mid8, snap_t8_mid, rows, now=8, left=1, extra_turns=0) == 1
+    assert (m_mid8.s.turn, m_mid8.s.max_turns, m_mid8.s.turns_left) == (8, 11, 4)
+
+    # Case E: Mid-turn T9 (`0 +3`, `turn=9, turn_over=False, extra_turns=3`) must NOT advance to T10.
+    src_mid9 = make_mirror(max_turns=11, turn=9)
+    src_mid9.s.plays_left = 1
+    src_mid9.s.turn_over = False
+    rows_t9 = [*rows, {"t": 1010.0, "turn": 9, "turns_left": 1, "play": "成長痛+"}]
+    snap_t9_mid = {"version": 1, "turn": 9, "turns_left": 1, "last_row_t": 1010.0, "state": src_mid9.s.to_snapshot()}
+    m_mid9 = make_mirror(max_turns=8, turn=8)
+    assert road.restore_state_snapshot(m_mid9, snap_t9_mid, rows_t9, now=8, left=1, extra_turns=3) == 2
+    assert (m_mid9.s.turn, m_mid9.s.max_turns, m_mid9.s.turns_left) == (9, 11, 3)
+
+    # Case F: Non-added-turn dial (`left != 1`) never triggers added-turn advancement.
+    assert road._added_turn_target(src.s, at=7, left=2, extra_turns=3) == 7

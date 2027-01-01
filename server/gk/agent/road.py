@@ -41,7 +41,7 @@ import numpy as np
 
 from gk.agent import battle_targets, doom, exam_observation, ocr_norm, pile_scan, supply
 from gk.agent.ahead import Ahead, search_key
-from gk.agent.lesson_hud import lesson_boxes, lesson_hp, lesson_meter, lesson_turn
+from gk.agent.lesson_hud import lesson_boxes, lesson_hp, lesson_meter, lesson_turn, lesson_turn_extra
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.timing import clock, nap
 from gk.exam import deals, resolve, search, sim, traces
@@ -1827,7 +1827,9 @@ async def _read_lesson_hud(r: Run, f: np.ndarray, names: list[str], spec: dict) 
              if labels and not selected and "hand" in regions else [])
     if not selected:
         hud.update(_shield_fields(got, shield_digits(f, regions.get("genki"))))
-    hud.update(exact_slots=bool(exact), turns_left=lesson_turn(f, regions, scalar("turn")),
+    turns_left, extra_turns = lesson_turn_extra(f, regions, scalar("turn"))
+    hud.update(exact_slots=bool(exact), turns_left=turns_left,
+               **({"lesson_extra_turns": extra_turns} if extra_turns else {}),
                hp=None if selected else hp_val,
                hand=labels, select=selected, skip="SKIP" in text("skip"),
                deselect=_stage_deselect(
@@ -4423,7 +4425,27 @@ def resume_rows(rows: list[dict], now: int, left: int | None) -> tuple[list[dict
     return rows[:n], now
 
 
-def resume_mirror(m: Mirror, rows: list[dict], config: dict, now: int, left: int | None = None) -> int:
+def _added_turn_target(s: sim.State, at: int, left: int | None, extra_turns: int | None = None) -> int:
+    """Resolve the active turn when resuming at dial 1 (`left == 1`) with pending added turns.
+
+    When a battle pauses right after the turn-ending play of turn `at` (`s.turn_over` is True and
+    `s.turn == at < s.max_turns`), the game has already entered the next added turn even though no
+    row for it was traced yet. When a lesson HUD explicitly reads `0 +N` (`extra_turns == N`), pin
+    directly to `s.max_turns - N + 1` (if ahead of `s.turn`); otherwise advance one turn past
+    `s.turn_over`.
+    """
+    if left != 1 or s.turn >= s.max_turns:
+        return at
+    target = at
+    if isinstance(extra_turns, int) and 1 <= extra_turns <= s.max_turns - s.turn:
+        target = max(target, s.max_turns - extra_turns + 1)
+    elif s.turn == at and s.turn_over:
+        target = at + 1
+    return min(target, s.max_turns)
+
+
+def resume_mirror(m: Mirror, rows: list[dict], config: dict, now: int, left: int | None = None,
+                  *, extra_turns: int | None = None) -> int:
     """Rebuild `m` for a battle resumed at turn `now` with `left` turns left in a trace holding `rows` (the
     plays before the cut, in the game's numbering): the engine replays them as the mirror ran them
     (traces.resume_state, with the compiled `config` the battle started from), so what no status read shows
@@ -4439,6 +4461,7 @@ def resume_mirror(m: Mirror, rows: list[dict], config: dict, now: int, left: int
         return 0
     read = m.s
     s, _ = traces.resume_state(rows, config)
+    at = _added_turn_target(s, at, left, extra_turns=extra_turns)
     m.s = s
     try:
         while s.turn < at and not s.done:
@@ -4463,6 +4486,8 @@ def restore_state_snapshot(
     rows: list[dict],
     now: int,
     left: int | None = None,
+    *,
+    extra_turns: int | None = None,
 ) -> int | None:
     """Restore the ENTIRE `sim.State` from a persisted `<trace>.state.json` snapshot if it aligns with
     `rows` up to `(now, left)`. Advances turns via `m.end_turn()` when resuming on a later turn, reconciles
@@ -4481,6 +4506,7 @@ def restore_state_snapshot(
         return None
     read = m.s
     s = sim.State.from_snapshot(snap_meta["state"], lib=read.lib)
+    at = _added_turn_target(s, at, left, extra_turns=extra_turns)
     m.s = s
     try:
         while s.turn < at and not s.done:
@@ -4518,10 +4544,12 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
             cfg = traces.compiled(json.loads(snap.read_text())) if snap.is_file() else config
             if config.get("max_stamina") and not cfg.get("max_stamina"):
                 cfg = dict(cfg, max_stamina=config["max_stamina"])
+            extra_turns = hud.get("lesson_extra_turns")
             if state_snap.is_file():
                 try:
                     snap_meta = json.loads(state_snap.read_text())
-                    got = restore_state_snapshot(m, snap_meta, rows, now, hud.get("turns_left"))
+                    got = restore_state_snapshot(m, snap_meta, rows, now, hud.get("turns_left"),
+                                                 extra_turns=extra_turns)
                     if got is not None:
                         n = got
                         source = "state_snapshot"
@@ -4532,7 +4560,7 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
                                 type(exc).__name__, exc)
             if not restored:
                 source = "snapshot" if snap.is_file() else "read"
-                n = resume_mirror(m, rows, cfg, now, hud.get("turns_left"))
+                n = resume_mirror(m, rows, cfg, now, hud.get("turns_left"), extra_turns=extra_turns)
                 restored = bool(n)
             if restored and rows and getattr(r, "road_tracked_deck", None) is not None:
                 for row in rows:
@@ -8919,7 +8947,7 @@ async def play_battle(
                 names.append(card_name)
         if m.s.turn > now:  # resumed in a turn a ターン追加 added (dial 1): the trace's rows know which one
             now = m.s.turn
-            total = max(m.s.max_turns, m.s.turn + (hud["turns_left"] or 1) - 1)
+            total = m.s.turn + (hud["turns_left"] or 1) - 1
     hud = await _verify_shield(r, hud, m.s.genki)
     m.sync_hud(st, hud)
     last_st, last_st_turn = st, m.s.turn
