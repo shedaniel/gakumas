@@ -3434,8 +3434,10 @@ class WeekStatus:
     def to_status_dict(self, state: ProduceState | None = None) -> dict[str, Any]:
         """Build a `produce_pick.recommend_week_action` status dict for 初 レジェンド."""
         base_stats = state.stats if state is not None else {"vo": 0, "da": 0, "vi": 0}
+        # A pending HUD read must not bypass the tracker in the heuristic planner.
         merged_stats = {
-            k: int(self.stats[k]) if self.stats.get(k) is not None else int(base_stats.get(k, 0))
+            k: int(self.stats[k]) if self.stats.get(k) is not None and not (state and k in state.stats_suspect)
+            else int(base_stats.get(k, 0))
             for k in ("vo", "da", "vi")
         }
         status: dict[str, Any] = {
@@ -5153,7 +5155,7 @@ class ProduceState:
     # deck guess. Only this one narrows masterdata name resolution: a wrong plan filter snaps reads to
     # unrelated cards / items.
     known_plan: str = ""
-    stats_suspect: dict[str, int] = field(default_factory=dict)  # pending stat candidate awaiting multi-frame confirmation
+    stats_suspect: dict[str, int] = field(default_factory=dict)  # unresolved HUD readings by axis
     _stat_filter: StatFilter = field(default_factory=StatFilter, init=False, repr=False, compare=False)
     _applied_sig_item: str = field(default="", repr=False)
     _applied_sig_card: str = field(default="", repr=False)
@@ -5416,12 +5418,7 @@ class ProduceState:
         self.updated_at = time.time()
 
     def _accept_stat(self, key: str, value: int) -> None:
-        """Accept a stat OCR reading through the bounded-step + multi-read filter.
-
-        Plausible gains (0 < delta <= 450) and initial seeds (<= 3000) commit
-        immediately; large upward jumps (> 450) require 2 agreeing frames within
-        +/-15; downward drops require 3 agreeing frames within +/-15.
-        """
+        """Keep unresolved OCR readings out of tracked stats and flag them for HUD recovery."""
         cap = LEGEND_STAT_CAPS[key] if self.difficulty == "legend" else 3000
         if self.difficulty == "legend" and not 0 < value <= cap:
             return
@@ -5430,7 +5427,16 @@ class ProduceState:
             current = cur if (type(cur) is int and cur != 100) else None
         else:
             current = cur if type(cur) is int else None
-        eff, _status = self._stat_filter.update(key, value, max_stat=cap, current=current)
+        previous_week = None
+        if self._stat_filter.exceeds_jump_limit(key, value):
+            previous_week = next(
+                ((row.get("stats") or {}).get(key) for row in reversed(self.prior_history + self.history)
+                 if row.get("week") == self.week - 1),
+                None,
+            )
+        eff, _status = self._stat_filter.update(
+            key, value, max_stat=cap, current=current, previous_week=previous_week,
+        )
         if eff is not None:
             self.stats[key] = eff
         pending = self._stat_filter.pending(key)

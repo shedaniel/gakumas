@@ -134,6 +134,20 @@ def _is_merged_stat_box(el: El, *, rx0: float, rx1: float, top_y: float, cap: in
     )
 
 
+def _crop_majority(values: list[int]) -> int | None:
+    """Require three agreeing crops and a strict majority of all readable variants."""
+    from collections import Counter
+
+    if len(values) < 3:
+        return None
+    value, count = Counter(values).most_common(1)[0]
+    return value if count >= 3 and count > len(values) / 2 else None
+
+
+def _edge_fragment(value: int, fragment: int) -> bool:
+    return str(value).startswith(str(fragment)) or str(value).endswith(str(fragment))
+
+
 def _corroborated_lower_stat(
     view: View,
     *,
@@ -150,39 +164,28 @@ def _corroborated_lower_stat(
     non-prefix/non-suffix of `cur`, and full-frame OCR corroboration either via an individual
     `parsed_val` or a unique merged stat-row digit box containing the crop majority (and not `cur`).
     """
-    from collections import Counter
-
+    cand = _crop_majority(values)
+    if cand is None or cur in values or not 0 < cand < cur:
+        return None
+    if _edge_fragment(cur, cand):
+        return None
     if parsed_val is not None:
-        cand = parsed_val
-    else:
-        if not values:
-            return None
-        cand, count = Counter(values).most_common(1)[0]
-        if count < 3 or count <= len(values) / 2 or len(str(cand)) < max(2, len(str(cur)) - 1):
-            return None
-        rx0, rx1 = rate.box[0] - 0.02, rate.box[0] + rate.box[2] + 0.05
-        merged = [
-            norm(e.text)
-            for e in view.elements
-            if _is_merged_stat_box(e, rx0=rx0, rx1=rx1, top_y=top_y, cap=cap)
-        ]
-        if len(merged) != 1 or str(cand) not in merged[0] or str(cur) in merged[0]:
-            return None
-
-    if (
-        0 < cand < cur
-        and not str(cur).endswith(str(cand))
-        and not str(cur).startswith(str(cand))
-        and values.count(cand) >= 3
-        and values.count(cand) > len(values) / 2
-        and cur not in values
-    ):
-        return cand
-    return None
+        return cand if cand == parsed_val else None
+    if len(str(cand)) < max(2, len(str(cur)) - 1):
+        return None
+    rx0, rx1 = rate.box[0] - 0.02, rate.box[0] + rate.box[2] + 0.05
+    merged = [
+        norm(e.text)
+        for e in view.elements
+        if _is_merged_stat_box(e, rx0=rx0, rx1=rx1, top_y=top_y, cap=cap)
+    ]
+    if len(merged) != 1 or str(cand) not in merged[0] or str(cur) in merged[0]:
+        return None
+    return cand
 
 
 async def missing_map_stats(run, view, state):
-    """Read missing weekly values directly above aligned cap labels and growth percentages."""
+    """Reread missing or suspect weekly values above aligned caps and growth percentages."""
     from collections import Counter
     from statistics import median
     from gk.agent import produce, road
@@ -203,12 +206,14 @@ async def missing_map_stats(run, view, state):
         if not info or validated({"source": "week_schedule", "idol_id": info.id, "growth_pct": parsed_rates}, state.idol) is None:
             return {}
     parsed = produce.parse_week_status(view)
-    absent = [i for i, key in enumerate(AXES) if parsed.stats.get(key) is None
+    jumps = {i for i, key in enumerate(AXES) if parsed.stats.get(key) is not None
+             and state._stat_filter.exceeds_jump_limit(key, parsed.stats[key])}
+    reread = [i for i, key in enumerate(AXES) if i in jumps or parsed.stats.get(key) is None
               or parsed.stats[key] < (state.stats.get(key) or 0)]
     has_week_banner = parsed.week is not None or any(
         any(tok in norm(e.text) for tok in ("中間まで", "最終まで")) for e in view.elements
     )
-    if not absent or not has_week_banner:
+    if not reread or not has_week_banner:
         return {}
     frame = await run.frame()
     if frame is None or getattr(frame, "ndim", 0) < 2:
@@ -224,10 +229,10 @@ async def missing_map_stats(run, view, state):
         return {}
     regions = {f"{i}-{scale}-{mask}": (max(0, round(xs[i]-gap*.26)), round(top-gap*.30),
                round(.74*gap), round(.31*gap), scale, mask)
-               for i in absent for scale in (2, 3, 4) for mask in (0, 1)}
+               for i in reread for scale in (2, 3, 4) for mask in (0, 1)}
     raw = await road.ocr_regions(run, frame, regions)
     result = {}
-    for i in absent:
+    for i in reread:
         values = []
         for key, row in raw.items():
             if not key.startswith(f"{i}-"):
@@ -240,6 +245,15 @@ async def missing_map_stats(run, view, state):
                 values.append(nums[0])
         cur = state.stats.get(AXES[i])
         parsed_val = parsed.stats.get(AXES[i])
+        if i in jumps:
+            # Never infer a digit deletion from the delta alone. A separate
+            # reading of the number must agree except for one extra edge digit.
+            cand = _crop_majority(values)
+            if (cand is not None and cur <= cand and len(str(parsed_val)) == len(str(cand)) + 1
+                    and _edge_fragment(parsed_val, cand)
+                    and not state._stat_filter.exceeds_jump_limit(AXES[i], cand)):
+                result[AXES[i]] = cand
+            continue
         monotonic = cur is not None and (getattr(state, "week", 0) or 0) > 1
         candidates = [v for v in values if not monotonic or v >= cur]
         preferred = [v for v in candidates if cur is None or v >= cur]

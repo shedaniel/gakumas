@@ -5,10 +5,11 @@ Prevents two live OCR failure modes without adding lag to real stat gains:
    W5 Vi 540 -> 10 -> 1 -> 10): ignored immediately and only self-corrected
    downward once >= 3 consecutive independent frames agree within bounded
    tolerance (<= +/-15 and <= 10% of the smaller reading).
-2. Single-frame upward OCR spikes (e.g. W05 vo 110 -> 2751): jumps > 450 in a
-   single step are held as a pending candidate and committed once 2 consecutive
-   independent frames agree within tolerance. Plausible gains (0 < delta <= 450)
-   and initial seeds (<= 3000) commit immediately with zero lag.
+2. Upward OCR spikes: gains of 451–950 need two agreeing reads. Repeated
+   reads of the same badge can reproduce a spurious thousands digit, so a
+   larger single-step jump stays suspect until corrected or independently
+   verified (e.g. a reward banner and matching total). Initial seeds and
+   plausible gains through 450 commit immediately.
 """
 from __future__ import annotations
 
@@ -81,6 +82,10 @@ class StatFilter:
     def confirmed(self, axis: str) -> int | None:
         return self._state(axis).confirmed
 
+    def exceeds_jump_limit(self, axis: str, value: int) -> bool:
+        cur = self.confirmed(axis)
+        return cur is not None and value - cur > self.max_jump
+
     def pending(self, axis: str) -> dict[str, int | str] | None:
         st = self._state(axis)
         if st.pending_dir is None or st.pending_value is None:
@@ -137,6 +142,7 @@ class StatFilter:
         *,
         max_stat: int | None = None,
         current: int | None = None,
+        previous_week: int | None = None,
         max_step: int | None = None,
     ) -> tuple[int | None, str]:
         """Process one raw OCR reading for `axis`.
@@ -173,10 +179,19 @@ class StatFilter:
             return raw_value, "accepted"
 
         if delta > step_limit:
-            needed = self.extreme_up_reads if delta > self.max_jump else self.up_reads
+            extreme = self.exceeds_jump_limit(axis, raw_value)
+            needed = self.extreme_up_reads if extreme else self.up_reads
+            # A saved downward misread can make a genuine recovery look like
+            # a jump. Require the last week's total to corroborate that drop.
+            can_confirm = not extreme or (
+                type(previous_week) is int
+                and self.exceeds_jump_limit(axis, previous_week)
+                and 0 <= raw_value - previous_week <= self.max_step
+            )
             if (
                 st.pending_dir == "up"
                 and st.pending_value is not None
+                and self.exceeds_jump_limit(axis, st.pending_value) == extreme
                 and self._agrees(raw_value, st.pending_value)
             ):
                 st.pending_count += 1
@@ -185,7 +200,7 @@ class StatFilter:
                 st.pending_dir = "up"
                 st.pending_value = raw_value
                 st.pending_count = 1
-            if st.pending_count >= needed:
+            if can_confirm and st.pending_count >= needed:
                 st.confirmed = raw_value
                 st.clear_pending()
                 return raw_value, "confirmed_jump"

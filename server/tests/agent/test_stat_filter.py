@@ -1,7 +1,10 @@
 """Unit tests for the bounded-step + multi-read stat OCR filter."""
 from __future__ import annotations
 
+import pytest
+
 from gk.agent import produce
+from gk.agent.scene import El, View
 from gk.agent.stat_filter import StatFilter
 
 
@@ -65,6 +68,83 @@ def test_single_frame_upward_spike_never_latches_wave15_bug():
     assert sf.update("vo", 275) == (275, "accepted")
     assert sf.confirmed("vo") == 275
     assert sf.pending("vo") is None
+
+
+def test_kotone_week16_repeated_prefix_cannot_become_an_accepted_gain():
+    # 20261231-231434 step 579 (scene-1069). Exact stat boxes after the +200 class.
+    result = View([
+        El("icon", (0.2093, 0.1719, 0.1519, 0.1052), "808"),
+        El("icon", (0.3907, 0.1708, 0.2296, 0.1073), "1259"),
+        El("icon", (0.5889, 0.1719, 0.2333, 0.1062), "1664"),
+        El("text", (0.2111, 0.1292, 0.1352, 0.0292), "+200"),
+        El("text", (0.2296, 0.2729, 0.113, 0.025), "/3000"),
+        El("text", (0.45, 0.274, 0.1093, 0.0219), "/3000"),
+        El("text", (0.6704, 0.274, 0.1111, 0.0219), "/3000"),
+    ], 1.0)
+    actual = produce.parse_week_status(result).stats
+    assert actual == {"vo": 808, "da": 1259, "vi": 1664}
+    # W16 scenes were omitted. Reproduce the step 602 value on the saved
+    # ring, then replay the four HUD waits and fifth read against step 597.
+    result.elements[0].text = "1808"
+    bad = produce.parse_week_status(result).stats
+    assert bad["vo"] == 1808
+    state = produce.ProduceState("w16", week=15, stats=dict(actual, vo=608))
+    ws = produce.WeekStatus(week=16, stats=dict(bad, vi=1681))
+    for _ in range(6):
+        state.update_from_week(ws)
+        assert state.stats == {"vo": 608, "da": 1259, "vi": 1681}
+        assert state.stats_suspect == {"vo": 1808}
+        assert ws.to_status_dict(state)["stats"] == state.stats
+    state.update_from_week(produce.WeekStatus(week=16, stats=dict(actual, vi=1681)))
+    assert state.stats["vo"] == 808
+    assert not state.stats_suspect
+
+
+@pytest.mark.parametrize(("before", "gain"), [(608, 250), (808, 150), (608, 400), (1600, 208)])
+def test_legitimate_gains_need_no_extra_read(before, gain):
+    state = produce.ProduceState("gain", stats={"vo": before, "da": 1259, "vi": 1681})
+    state.update_from_week(produce.WeekStatus(stats={"vo": before + gain}))
+    assert state.stats["vo"] == before + gain
+    assert not state.stats_suspect
+
+
+def test_over_limit_read_cannot_confirm_a_nearby_in_range_jump():
+    sf = StatFilter({"vi": 600})
+    for reading in (1550, 1551, 1551, 1550):
+        assert sf.update("vi", reading) == (600, "pending_jump")
+    assert sf.update("vi", 1550) == (1550, "confirmed_jump")
+
+
+def test_verified_reward_and_matching_total_can_resolve_an_extreme_jump():
+    state = produce.ProduceState("reward", stats={"vo": 608, "da": 1259, "vi": 1681})
+    state.update_from_week(produce.WeekStatus(stats={"vo": 1808}))
+    banner = El("text", (0.2, 0.3, 0.6, 0.1), "Vo.が1200上昇した")
+    total = El("icon", (0.2, 0.5, 0.15, 0.1), "1808")
+    assert produce._apply_observed_stat_gain(state, View([banner], 1.0)) == {}
+    assert state.stats_suspect == {"vo": 1808}
+    assert produce._apply_observed_stat_gain(state, View([banner, total], 2.0)) == {"vo": 1808}
+    assert state.stats["vo"] == state._stat_filter.confirmed("vo") == 1808
+    assert not state.stats_suspect
+
+
+@pytest.mark.parametrize(("week", "previous", "accepted"), [
+    (15, 1589, True),
+    (14, 1589, False),
+    (15, 1100, False),
+    (15, 1700, False),
+])
+def test_extreme_recovery_requires_previous_week_evidence(week, previous, accepted):
+    # Wave 72P. A stale timer read of 10 had already overwritten Vi on resume.
+    state = produce.ProduceState("restore", week=16, stats={"vo": 376, "da": 963, "vi": 10},
+                                 prior_history=[{"week": week, "stats": {"vi": previous}}])
+    ws = produce.WeekStatus(week=16, stats={"vi": 1613})
+    for _ in range(4):
+        state.update_from_week(ws)
+        assert state.stats_suspect == {"vi": 1613}
+        assert state.stats["vi"] == 10
+    state.update_from_week(ws)
+    assert state.stats["vi"] == (1613 if accepted else 10)
+    assert state.stats_suspect == ({} if accepted else {"vi": 1613})
 
 
 def test_large_real_sp_lesson_commits_on_second_agreeing_frame():

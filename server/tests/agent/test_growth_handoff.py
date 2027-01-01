@@ -203,6 +203,56 @@ def test_missing_map_stats_recovers_da_without_growth_reading_and_plans_class(mo
     assert decision["decision"] == "allow"
 
 
+@pytest.mark.parametrize(("prior", "raw", "reads", "expected"), [
+    (689, 1689, ["689"] * 6, {"da": 689}),
+    (608, 1808, ["808"] * 4 + ["1808"] * 2, {"da": 808}),
+    (90, 1903, ["190"] * 6, {"da": 190}),
+    (689, 1689, ["689"] * 2, {}),
+    (689, 1689, ["689"] * 3 + ["1689"] * 3, {}),
+    (689, 1689, ["1689"] * 6, {}),
+    (689, 1689, ["789"] * 6, {}),
+    (689, 1688, ["688"] * 6, {}),
+])
+def test_map_prefix_recovery_needs_majority_and_matching_digits(monkeypatch, prior, raw, reads, expected):
+    """20261231-000427 scene-000. The image shows 689 and all six local crops read 689."""
+    from gk.agent import road
+
+    view = View([
+        El("button", (0.0444, 0.0187, 0.2222, 0.0917), "最終まで 5週"),
+        El("icon", (0.2593, 0.4729, 0.1222, 0.0896), "625"),
+        El("icon", (0.4278, 0.4583, 0.15, 0.1052), str(raw)),
+        El("icon", (0.6278, 0.4583, 0.1722, 0.1052), "1326"),
+        El("icon", (0.8241, 0.4844, 0.1296, 0.0896), "P手帳"),
+        El("icon", (0.2574, 0.525, 0.1037, 0.0802), "23.4%"),
+        El("text", (0.2537, 0.5604, 0.1037, 0.0219), "13000"),
+        El("text", (0.4611, 0.5604, 0.0963, 0.0219), "73000"),
+        El("text", (0.65, 0.5573, 0.113, 0.0344), "/3000"),
+        El("text", (0.4648, 0.5844, 0.0852, 0.0219), "9.5%"),
+        El("text", (0.6241, 0.5854, 0.1352, 0.0219), "40.9%"),
+        El("text", (0.3444, 0.6656, 0.2833, 0.0208), "行動を選択してくださ"),
+    ], 1798675468.6107125)
+    state = produce.ProduceState("w13", idol="有村麻央【Feel Jewel Dream】", week=13,
+                                 stats={"vo": 625, "da": prior, "vi": 1326}, terminal_version=1)
+    idol = SimpleNamespace(id="i_card-amao-3-002", full_name=state.idol,
+                           growth_rate_permil={"vo": 220, "da": 60, "vi": 180})
+    monkeypatch.setattr(growth.produce_master, "idol_plan", lambda name: idol if name == state.idol else None)
+    monkeypatch.setattr(growth.produce_master, "load_hajime_legend", lambda: {"scenario": {"stat_cap": 3000}})
+    assert produce.parse_week_status(view).stats == dict(state.stats, da=raw)
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=SimpleNamespace(ndim=3, shape=(960, 540, 3))))
+
+    async def read_crops(run, frame, regions):
+        assert len(regions) == 6 and all(k.startswith("1-") for k in regions)
+        return {key: [{"text": value}] for key, value in zip(regions, reads)}
+
+    monkeypatch.setattr(road, "ocr_regions", read_crops)
+    recovered = asyncio.run(growth.missing_map_stats(run, view, state))
+    assert recovered == expected
+    ws = produce.parse_week_status(growth.apply_map_stats(view, recovered))
+    state.update_from_week(ws)
+    assert state.stats == {"vo": 625, "da": expected.get("da", prior), "vi": 1326}
+    assert state.stats_suspect == ({} if expected else {"da": raw})
+
+
 def test_missing_map_stats_fails_closed_on_nonmonotonic_or_invalid_growth(monkeypatch):
     """Anchor-derived stat rescue rejects decreasing W2+ values, out-of-cap reads, and bad growth rates."""
     import numpy as np
