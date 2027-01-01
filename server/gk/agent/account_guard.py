@@ -39,6 +39,7 @@ _ACTIONS = {
     },
     "drink_pick": {
         "select_drink": "select_offer", "select_overflow_drink": "select_offer",
+        "scroll_overflow_drinks": "select_offer",
         "select_pitem_slot": "select_offer", "open_drink_banner": "select_offer", "pick": "select_offer",
         "confirm_drink": "confirm_offer", "confirm_overflow": "confirm_offer", "confirm_pitem": "confirm_offer",
         "skip_drink": "skip_offer", "confirm_skip_drink": "skip_offer",
