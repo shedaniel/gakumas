@@ -124,16 +124,22 @@ fn bound_item<'a>(
     cap: &Capability,
 ) -> Option<&'a SceneItem> {
     // A passive OCR fragment cannot overrule a differently labelled button beneath it.
-    let dialogue = *cap == Capability::AdvanceDialogue && !items.iter().any(|e| e.kind == "dialog");
+    let no_dialog = !items.iter().any(|e| e.kind == "dialog");
+    let dialogue = *cap == Capability::AdvanceDialogue && no_dialog;
+    let ranking_next = *cap == Capability::AdvanceRanking
+        && no_dialog
+        && label == "次へ"
+        && recognized(items, ScreenKind::ExamRanking);
     let mut bound: Option<&SceneItem> = None;
     for e in items
         .iter()
         .filter(|e| active(e) && contains(e, target.point))
     {
         let observed = norm_guard_text(&e.text);
-        if observed != label
-            && !(dialogue && dialogue_control(&observed) == dialogue_control(label))
-        {
+        let matched = observed == label
+            || (dialogue && dialogue_control(&observed) == dialogue_control(label))
+            || (ranking_next && controls::is_verified_ranking_next(items, e, &observed));
+        if !matched {
             if e.kind == "button" {
                 return None;
             }
@@ -258,28 +264,19 @@ fn accepts(
     if label.contains("フォロ")
         || label.contains("破棄")
         || label.contains("購入")
-        || (label.contains("削除")
-            && !(consult
-                && *cap == AdvanceReward
-                && item.kind == "text"
-                && label.ends_with("を削除しました")))
         || guard::match_forbidden_label(label, consult).is_some()
         || (preset && (edit || item.kind == "tile") && *cap != EditPreset20)
     {
         return false;
     }
+    if label.contains("削除") {
+        return controls::is_verified_consult_delete(
+            items, &norm, &dialogs, item, label, cap, consult, req,
+        );
+    }
     if ack
         && !matches!(cap, RecoverTitle | RetryNetwork | FreeRetry | FinishMemory)
-        && !dialogs.iter().all(|&idx| {
-            let mut title = &norm[idx];
-            if !guard::has_japanese_or_alpha_word(&title.norm_text) {
-                let Some(header) = guard::resolve_dialog_header(idx, &norm) else {
-                    return false;
-                };
-                title = header;
-            }
-            guard::is_safe_dialog_title(&title.norm_text, consult)
-        })
+        && !controls::dialogs_are_safe(&norm, &dialogs, consult)
     {
         return false;
     }
@@ -497,7 +494,12 @@ pub fn authorize_with_evidence(
     {
         return decision(None, "post-final MV reveal");
     }
-    if *cap == Capability::ConfirmSchedule && selected_tile(items, &label, target.point) {
+    if *cap == Capability::ConfirmSchedule
+        && (selected_tile(items, &label, target.point)
+            || (req.lease == Lease::InProduce
+                && target.drag_to.is_none()
+                && controls::selected_consult_tile(items, &label, target.point)))
+    {
         return decision(None, "selected schedule tile");
     }
     if layout.is_some_and(|detected| {
@@ -724,5 +726,227 @@ mod tests {
         let mut offset = req;
         offset.target.point[0] = 0.2;
         assert!(!authorize(&[badge], &offset).allowed);
+    }
+
+    #[test]
+    fn memory_generate_and_reveals_require_post_produce_context() {
+        let gen = SceneItem::with_box("button", "生成", [0.35, 0.70, 0.30, 0.12]).with_state("primary");
+        let mem = SceneItem::with_box("text", "MEMORY", [0.35, 0.10, 0.30, 0.04]);
+        let mut req = request(FinishMemory, PostProduce, "生成");
+        req.target.point = [0.5, 0.76];
+        assert!(authorize(&[gen.clone(), mem.clone()], &req).allowed);
+        assert!(!authorize(&[gen.clone()], &req).allowed);
+        assert!(
+            !authorize(&[gen.clone(), mem.clone(), button("再生成")], &req).allowed
+        );
+        req.lease = InProduce;
+        assert!(!authorize(&[gen, mem], &req).allowed);
+
+        // Produce-card reveal (`開始時に獲得`), contest deck reveal, and sparkle reveal.
+        let tap = SceneItem::with_box("text", "TAP", [0.45, 0.84, 0.10, 0.03]);
+        let mut tap_req = request(FinishMemory, PostProduce, "TAP");
+        tap_req.target.point = [0.50, 0.855];
+        let produce_reveal = [
+            SceneItem::text("プロデュース"),
+            SceneItem::text("開始時に獲得"),
+            tap.clone(),
+        ];
+        assert!(authorize(&produce_reveal, &tap_req).allowed);
+
+        let contest_reveal = [
+            SceneItem::text("コンテスト"),
+            SceneItem::text("パステル気分+"),
+            SceneItem::text("輝くキミへ+"),
+            tap.clone(),
+        ];
+        assert!(authorize(&contest_reveal, &tap_req).allowed);
+        assert!(!authorize(&[SceneItem::text("コンテスト"), tap.clone()], &tap_req).allowed);
+        assert!(
+            !authorize(
+                &[
+                    SceneItem::text("コンテスト"),
+                    SceneItem::text("ホーム"),
+                    SceneItem::text("パステル気分+"),
+                    SceneItem::text("輝くキミへ+"),
+                    tap.clone(),
+                ],
+                &tap_req
+            )
+            .allowed
+        );
+
+        let sparkle_reveal = [
+            SceneItem::text("■"),
+            SceneItem::text("■"),
+            SceneItem::text("■"),
+            tap.clone(),
+        ];
+        assert!(authorize(&sparkle_reveal, &tap_req).allowed);
+        assert!(!authorize(&[tap.clone()], &tap_req).allowed);
+        assert!(!authorize(&[sparkle_reveal[0].clone(), sparkle_reveal[1].clone(), sparkle_reveal[2].clone(), tap.clone(), button("決定")], &tap_req).allowed);
+        assert!(!authorize(&[sparkle_reveal[0].clone(), sparkle_reveal[1].clone(), sparkle_reveal[2].clone(), tap, SceneItem::text("不明な確認")], &tap_req).allowed);
+    }
+
+    #[test]
+    fn memory_carousel_layout_requires_comparison_and_aligned_anchor() {
+        let header = SceneItem::with_box("button", "獲得するメモリーを選択してください", [0.0, 0.0, 1.0, 0.10]).with_state("secondary");
+        let reroll = SceneItem::with_box("button", "再生成", [0.03, 0.88, 0.25, 0.05]).with_state("secondary");
+        let anchor = SceneItem::with_box("text", "再生成1回目", [0.40, 0.78, 0.20, 0.025]);
+        let items = [header, reroll, anchor.clone()];
+        let target = TapTarget {
+            label: "<".into(),
+            point: [0.27, 0.805],
+            drag_to: None,
+        };
+        let req = TapRequest {
+            capability: Some(FinishMemory),
+            lease: PostProduce,
+            target: target.clone(),
+        };
+        assert!(authorize_with_evidence(&items, &req, None, Some(&target)).allowed);
+        // Without layout evidence or with wrong point / dialog / modal cues: denied.
+        assert!(!authorize_with_evidence(&items, &req, None, None).allowed);
+        let mut wrong_pt = req.clone();
+        wrong_pt.target.point = [0.75, 0.805];
+        assert!(!authorize_with_evidence(&items, &wrong_pt, None, Some(&wrong_pt.target)).allowed);
+        let with_modal = [items[0].clone(), items[1].clone(), anchor.clone(), SceneItem::text("再生成確認")];
+        assert!(!authorize_with_evidence(&with_modal, &req, None, Some(&target)).allowed);
+        let with_overlap = [items[0].clone(), items[1].clone(), anchor, SceneItem::with_box("button", "削除", [0.22, 0.78, 0.10, 0.05])];
+        assert!(!authorize_with_evidence(&with_overlap, &req, None, Some(&target)).allowed);
+    }
+
+    #[test]
+    fn consult_delete_strictly_scoped_and_denies_memory_or_account_delete() {
+        // 1. 相談 hub `削除 ©100` (SelectOffer)
+        let hub_del = SceneItem::with_box("button", "削除 ©100", [0.51, 0.73, 0.41, 0.06]).with_state("secondary");
+        let hub = [
+            SceneItem::with_box("button", "相談", [0.04, 0.02, 0.22, 0.09]).with_state("secondary"),
+            SceneItem::text("Pポイントと交換するものを選んでください"),
+            SceneItem::with_box("button", "持っているスキルカードの強化や削除ができます。", [0.13, 0.68, 0.74, 0.04]).with_state("secondary"),
+            SceneItem::with_box("button", "交換する", [0.33, 0.82, 0.34, 0.06]).with_state("dim"),
+            hub_del.clone(),
+        ];
+        let mut hub_req = request(SelectOffer, InProduce, "削除 ©100");
+        hub_req.target.point = [0.72, 0.76];
+        assert!(authorize(&hub, &hub_req).allowed);
+
+        // 2. `delete_pick` primary bottom-right `削除` (ConfirmOffer)
+        let pick_hdr = SceneItem::with_box("button", "削除", [0.0, 0.02, 0.39, 0.04]).with_state("secondary");
+        let pick_btn = SceneItem::with_box("button", "削除", [0.52, 0.88, 0.35, 0.06]).with_state("primary");
+        let picker = [
+            pick_hdr.clone(),
+            SceneItem::with_box("button", "強化確認", [0.05, 0.21, 0.20, 0.04]).with_state("secondary"),
+            SceneItem::with_box("button", "キャンセル", [0.13, 0.88, 0.35, 0.06]).with_state("secondary"),
+            pick_btn.clone(),
+            SceneItem::with_box("button", "P 100", [0.60, 0.92, 0.19, 0.03]).with_state("dim"),
+            SceneItem::with_box("tile", "思い出し笑い", [0.11, 0.31, 0.16, 0.09]),
+            SceneItem::with_box("tile", "手拍子", [0.31, 0.31, 0.16, 0.09]),
+            SceneItem::with_box("tile", "基本", [0.51, 0.31, 0.16, 0.09]),
+        ];
+        let mut pick_req = request(ConfirmOffer, InProduce, "削除");
+        pick_req.target.point = [0.70, 0.91];
+        assert!(authorize(&picker, &pick_req).allowed);
+        // Top-left header `削除` is NOT the bottom-right confirm button -> denied.
+        let mut hdr_req = pick_req.clone();
+        hdr_req.target.point = [0.10, 0.04];
+        assert!(!authorize(&picker, &hdr_req).allowed);
+
+        // 3. `スキルカード削除` P-point confirm modal (SpendPPoints)
+        let modal = [
+            SceneItem::with_box("button", "スキルカード削除", [0.04, 0.48, 0.77, 0.05]).with_state("dim"),
+            SceneItem::text("Pポイントを使用してスキルカードを削除しますか?"),
+            SceneItem::with_box("button", "キャンセル", [0.13, 0.88, 0.35, 0.06]).with_state("secondary"),
+            pick_btn.clone(),
+            SceneItem::text("980"),
+            SceneItem::text("→"),
+            SceneItem::text("880"),
+        ];
+        let mut pay_req = request(SpendPPoints, InProduce, "削除");
+        pay_req.target.point = [0.70, 0.91];
+        assert!(authorize(&modal, &pay_req).allowed);
+
+        // Explicit negative tests: memory/account/setup/post_produce/destructive `削除` MUST STAY DENIED!
+        for bad_cue in ["メモリー", "アカウント", "プロデュースデータ", "破棄", "一括削除", "ジュエルを消費"] {
+            let mut poisoned = modal.to_vec();
+            poisoned.push(SceneItem::text(bad_cue));
+            assert!(!authorize(&poisoned, &pay_req).allowed, "must deny with {bad_cue}");
+        }
+        for bad_lease in [Lease::None, Setup, PostProduce] {
+            let mut bad_req = pay_req.clone();
+            bad_req.lease = bad_lease;
+            assert!(!authorize(&modal, &bad_req).allowed);
+        }
+        let memory_del = [
+            SceneItem::text("メモリー削除"),
+            SceneItem::with_box("button", "キャンセル", [0.13, 0.88, 0.35, 0.06]).with_state("secondary"),
+            pick_btn.clone(),
+        ];
+        for (cap, lease) in [
+            (FinishMemory, PostProduce),
+            (ConfirmOffer, InProduce),
+            (SpendPPoints, InProduce),
+            (SelectOffer, InProduce),
+            (NavigateSetup, Setup),
+        ] {
+            let mut r = request(cap, lease, "削除");
+            r.target.point = [0.70, 0.91];
+            assert!(!authorize(&memory_del, &r).allowed);
+        }
+        // Bare `削除` button on InProduce without consult verification -> denied.
+        assert!(!authorize(&[pick_btn], &pay_req).allowed);
+    }
+
+    #[test]
+    fn consult_exchange_kanji_fix_schedule_consult_and_ranking_next() {
+        // 1. `交换` -> `交換` on verified 相談 dialog.
+        let ex_btn = SceneItem::with_box("button", "交换", [0.52, 0.88, 0.35, 0.06]).with_state("primary");
+        let ex_items = [
+            SceneItem::with_box("dialog", "交換確認", [0.04, 0.40, 0.92, 0.50]),
+            SceneItem::text("Pポイントを使用して交換しますか?"),
+            SceneItem::with_box("button", "キャンセル", [0.13, 0.88, 0.35, 0.06]).with_state("secondary"),
+            ex_btn,
+        ];
+        let mut ex_req = request(SpendPPoints, InProduce, "交换");
+        ex_req.target.point = [0.70, 0.91];
+        assert!(authorize(&ex_items, &ex_req).allowed);
+
+        // 2. `相談` 2nd tap over OCR `旧談` with verified 相談 tooltip.
+        let ws_items = [
+            SceneItem::with_box("button", "最終まで 1週", [0.04, 0.02, 0.22, 0.09]).with_state("secondary"),
+            SceneItem::with_box("button", "Pポイントを消費し、 様々なメリット効果を得られます。", [0.19, 0.61, 0.62, 0.08]).with_state("secondary"),
+            SceneItem::with_box("button", "旧談", [0.28, 0.72, 0.21, 0.14]).with_state("secondary"),
+            SceneItem::with_box("text", "特別指導", [0.54, 0.83, 0.15, 0.03]),
+        ];
+        let mut ws_req = request(ConfirmSchedule, InProduce, "相談");
+        ws_req.target.point = [0.39, 0.83];
+        assert!(authorize(&ws_items, &ws_req).allowed);
+        // Without tooltip -> denied.
+        assert!(!authorize(&[ws_items[0].clone(), ws_items[2].clone(), ws_items[3].clone()], &ws_req).allowed);
+
+        // 3. `ExamRanking` primary `次` (matched by `次へ`) and `刁`.
+        let base_rank = [
+            SceneItem::with_box("button", "1st 花海咲季 403,490Pt", [0.04, 0.20, 0.92, 0.10]).with_state("dim"),
+            SceneItem::with_box("button", "藤田ことね 2nd 366,711pt ログ", [0.04, 0.32, 0.92, 0.10]).with_state("dim"),
+            SceneItem::with_box("button", "3rd 有村麻央 261,043Pt", [0.04, 0.43, 0.92, 0.10]).with_state("dim"),
+            SceneItem::with_box("button", "再挑戦", [0.03, 0.86, 0.26, 0.05]).with_state("secondary"),
+        ];
+        let next_short = SceneItem::with_box("button", "次", [0.32, 0.85, 0.36, 0.06]).with_state("primary");
+        let next_garble = SceneItem::with_box("button", "刁", [0.32, 0.85, 0.36, 0.06]).with_state("primary");
+        let mut rank_items_short = base_rank.to_vec();
+        rank_items_short.push(next_short);
+        let mut rank_req = request(AdvanceRanking, PostProduce, "次へ");
+        rank_req.target.point = [0.50, 0.88];
+        assert!(authorize(&rank_items_short, &rank_req).allowed);
+
+        let mut rank_items_garble = base_rank.to_vec();
+        rank_items_garble.push(next_garble);
+        let mut garble_req = request(AdvanceRanking, PostProduce, "刁");
+        garble_req.target.point = [0.50, 0.88];
+        assert!(authorize(&rank_items_garble, &garble_req).allowed);
+
+        // Retry button at point must NEVER match AdvanceRanking `次へ`.
+        let mut retry_pt = rank_req;
+        retry_pt.target.point = [0.15, 0.88];
+        assert!(!authorize(&rank_items_short, &retry_pt).allowed);
     }
 }

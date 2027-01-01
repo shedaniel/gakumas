@@ -86,7 +86,6 @@ _TAP_NEXT_TOKENS: tuple[str, ...] = ("TAPで次", "タップで次", "タップ�
 
 
 _OCR_REPLACEMENTS: tuple[tuple[str, str], ...] = (
-    ("変换", "変換"),
     ("ー覧", "一覧"),
 )
 # Normalize PaddleOCR confusions on `体力` (`体`↔`休`, kanji `力`↔katakana `カ`)

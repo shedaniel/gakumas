@@ -10,7 +10,7 @@ from difflib import SequenceMatcher
 # Keep in sync with `crates/gk-produce-ui/src/ocr_norm.rs::fix_ocr_char` (+ `减`→`減` Python OCR fix).
 OCR_FIXES = str.maketrans({"费": "費", "爱": "愛", "联": "取", "值": "値", "增": "増", "减": "減", "强": "強", "气": "気",
                            "择": "択", "续": "続", "选": "選", "动": "動", "复": "複", "别": "別", "絕": "絶",
-                           "黑": "黒"})
+                           "黑": "黒", "换": "換"})
 KATA_TA = re.compile(r"(?<=[\u30A0-\u30FF])夕|夕(?=[\u30A0-\u30FF])")
 
 

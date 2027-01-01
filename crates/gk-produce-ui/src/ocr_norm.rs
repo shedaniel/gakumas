@@ -137,7 +137,7 @@ fn is_non_pictogram_char(c: char) -> bool {
         || ('\u{4E00}'..='\u{9FFF}').contains(&c)
 }
 
-/// Canonical Chinese/variant kanji OCR fixes (all 15 entries, matching Python `gk.agent.scene.OCR_FIXES`).
+/// Canonical Chinese/variant kanji OCR fixes (all 16 entries, matching Python `gk.agent.scene.OCR_FIXES`).
 pub(crate) fn fix_ocr_char(c: char) -> char {
     match c {
         '费' => '費',
@@ -155,6 +155,7 @@ pub(crate) fn fix_ocr_char(c: char) -> char {
         '别' => '別',
         '絕' => '絶',
         '黑' => '黒',
+        '换' => '換',
         _ => c,
     }
 }

@@ -897,7 +897,23 @@ async def review(r, root, state, guard, view, report):
             button = await produce._ranking_next(r, fresh)
             if button is not None:
                 ordinary.append(button)
-                fresh.elements.append(button)
+                # Replace any overlapping clipped/garbled primary Next button (`次`, `刁`, `7`)
+                # so the view never holds two competing buttons at the same tap point.
+                bx, by = button.centre
+                replaced = False
+                for idx, existing in enumerate(fresh.elements):
+                    if (
+                        existing.kind == "button"
+                        and existing.state == "primary"
+                        and existing.x0 <= bx <= existing.x1
+                        and existing.y0 <= by <= existing.y1
+                        and norm(existing.text) in ("次", "次ヘ", "刁", "7")
+                    ):
+                        fresh.elements[idx] = button
+                        replaced = True
+                        break
+                if not replaced:
+                    fresh.elements.append(button)
         if not ordinary and not modal and (fallback := _primary_next_fallback(fresh)) is not None:
             ordinary.append(fallback)
         if len(ordinary) != 1 or ordinary[0].state in ("dim", "disabled"):

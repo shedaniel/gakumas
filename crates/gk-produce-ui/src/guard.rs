@@ -1288,6 +1288,41 @@ fn is_bottom_right_delete_confirm(it: &NormItem<'_>) -> bool {
     is_bottom_right_picker_confirm(it, &["削除", "削除する"])
 }
 
+pub(crate) fn is_bottom_right_delete_confirm_item(item: &SceneItem) -> bool {
+    let it = NormItem {
+        raw: &item.text,
+        norm_text: norm_guard_text(&item.text),
+        kind: &item.kind,
+        state: &item.state,
+        box_xywh: item.box_xywh,
+    };
+    is_bottom_right_delete_confirm(&it)
+}
+
+pub(crate) fn has_consult_delete_disqualifier(items: &[NormItem<'_>]) -> bool {
+    items.iter().any(|it| {
+        CONSULT_DELETE_PICKER_DISQUALIFIERS
+            .iter()
+            .any(|bad| it.norm_text.contains(bad))
+            || DESTRUCTIVE_SUBJECTS
+                .iter()
+                .any(|sub| it.norm_text.contains(sub))
+            || it.norm_text.contains("一括削除")
+    })
+}
+
+pub(crate) fn is_consult_delete_picker_items(
+    items: &[NormItem<'_>],
+    dialog_indices: &[usize],
+) -> bool {
+    let joined: String = items
+        .iter()
+        .map(|it| it.norm_text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    is_consult_delete_picker(items, dialog_indices, &joined)
+}
+
 fn is_bottom_right_upgrade_confirm(it: &NormItem<'_>) -> bool {
     is_bottom_right_picker_confirm(it, &["強化", "強化する"])
 }

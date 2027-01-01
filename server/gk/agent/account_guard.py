@@ -166,6 +166,16 @@ def _layout_target(view: View, kind: str | None, label: str, point, drag_to) -> 
         if len(cells) != 1:
             return None
         start = cells[0][1]
+    elif kind == "finish_memory" and label in ("<", ">") and not drag_to:
+        from gk.agent import memory_finish
+
+        if not memory_finish.has_reroll_comparison(view):
+            return None
+        anchor = memory_finish._reroll_carousel_anchor(view)
+        if anchor is None:
+            return None
+        arrow = memory_finish._carousel_arrow_target(view, anchor, "before" if label == "<" else "after")
+        start = arrow.centre
     else:
         return None
     return {"label": label, "point": start, "drag_to": end} if start else None

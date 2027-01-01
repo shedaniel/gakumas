@@ -288,3 +288,130 @@ def test_pitem_effect_text_is_not_the_gift_control():
     assert result["planned_tap"]["point"] == list(title.centre)
     assert authorize(view.elements, title, "advance_reward")["allowed"]
     assert not authorize(view.elements, trigger, "advance_reward")["allowed"]
+
+
+def test_wave76y_post_produce_memory_controls_and_carousel_layout():
+    # 1. `生成` on verified `MEMORY` screen (PostProduce only, never with `再生成`).
+    gen = El("button", (0.35, 0.70, 0.30, 0.12), "生成", "primary")
+    mem = El("text", (0.35, 0.10, 0.30, 0.04), "MEMORY")
+    assert authorize([gen, mem], gen, "finish_memory", lease="post_produce")["allowed"]
+    assert not authorize([gen], gen, "finish_memory", lease="post_produce")["allowed"]
+    assert not authorize([gen, mem, El("button", (0.1, 0.87, 0.3, 0.05), "再生成", "secondary")],
+                         gen, "finish_memory", lease="post_produce")["allowed"]
+    assert not authorize([gen, mem], gen, "finish_memory", lease="in_produce")["allowed"]
+
+    # 2. `TAP` on produce-card (`開始時に獲得`), `コンテスト`, and sparkle reveal screens.
+    tap = El("text", (0.45, 0.845, 0.10, 0.029), "TAP")
+    for reveal in [
+        [El("text", (0.34, 0.13, 0.32, 0.04), "プロデュース"),
+         El("text", (0.18, 0.64, 0.19, 0.02), "開始時に獲得"), tap],
+        [El("text", (0.35, 0.13, 0.30, 0.04), "コンテスト"),
+         El("text", (0.15, 0.40, 0.30, 0.03), "パステル気分+"),
+         El("text", (0.55, 0.40, 0.30, 0.03), "輝くキミへ+"), tap],
+        [El("text", (0.1, 0.2, 0.08, 0.04), "■"), El("text", (0.8, 0.3, 0.08, 0.04), "■"),
+         El("text", (0.3, 0.6, 0.08, 0.04), "■"), tap],
+    ]:
+        assert authorize(reveal, tap, "finish_memory", lease="post_produce")["allowed"]
+    # Negative: bare TAP, too-sparse コンテスト, or hub cues remain denied.
+    assert not authorize([tap], tap, "finish_memory", lease="post_produce")["allowed"]
+    assert not authorize([El("text", (0.35, 0.13, 0.30, 0.04), "コンテスト"), tap],
+                         tap, "finish_memory", lease="post_produce")["allowed"]
+
+    # 3. Synthesized `<` carousel arrow uses anchor-relative layout verification.
+    header = El("button", (0.0, 0.0, 1.0, 0.104), "獲得するメモリーを選択してください", "secondary")
+    reroll = El("button", (0.032, 0.883, 0.254, 0.045), "再生成", "secondary")
+    anchor = El("text", (0.398, 0.779, 0.20, 0.025), "再生成1回目")
+    compare = [header, reroll, anchor]
+    arrow = memory_finish._carousel_arrow_target(View(compare, 1), anchor, "before")
+    assert authorize(compare, arrow, "finish_memory", lease="post_produce")["allowed"]
+    assert not authorize(compare, arrow, "finish_memory", lease="post_produce",
+                         point=(arrow.centre[0] + 0.05, arrow.centre[1]))["allowed"]
+    assert not authorize([*compare, El("dialog", header.box, "確認")],
+                         arrow, "finish_memory", lease="post_produce")["allowed"]
+    assert not authorize([*compare, El("button", arrow.box, "削除", "primary")],
+                         arrow, "finish_memory", lease="post_produce")["allowed"]
+
+
+def test_wave76y_consult_delete_exchange_schedule_ranking_and_pitem():
+    # 1. `相談` skill-card deletion (`削除 ©100`, `delete_pick`, `スキルカード削除`) vs memory/account `削除`.
+    hub_del = El("button", (0.513, 0.729, 0.413, 0.056), "削除 ©100", "secondary")
+    hub = [
+        El("button", (0.044, 0.019, 0.222, 0.092), "相談", "secondary"),
+        El("text", (0.169, 0.229, 0.663, 0.024), "Pポイントと交換するものを選んでください"),
+        El("button", (0.13, 0.681, 0.741, 0.037), "持っているスキルカードの強化や削除ができます。", "secondary"),
+        El("button", (0.333, 0.817, 0.335, 0.062), "交換する", "dim"),
+        hub_del,
+    ]
+    assert authorize(hub, hub_del, "select_offer")["allowed"]
+
+    pick_del = El("button", (0.522, 0.877, 0.352, 0.058), "削除", "primary")
+    picker = [
+        El("button", (0.0, 0.022, 0.394, 0.044), "削除", "secondary"),
+        El("button", (0.048, 0.207, 0.207, 0.038), "強化確認", "secondary"),
+        El("button", (0.126, 0.875, 0.356, 0.062), "キャンセル", "secondary"),
+        pick_del,
+        El("button", (0.6, 0.925, 0.193, 0.025), "P 100", "dim"),
+        El("tile", (0.111, 0.31, 0.165, 0.094), "思い出し笑い"),
+        El("tile", (0.315, 0.31, 0.167, 0.093), "手拍子"),
+        El("tile", (0.518, 0.31, 0.165, 0.094), "基本"),
+    ]
+    assert authorize(picker, pick_del, "confirm_offer")["allowed"]
+
+    pay_modal = [
+        El("button", (0.037, 0.484, 0.767, 0.049), "スキルカード削除", "dim"),
+        El("text", (0.07, 0.561, 0.787, 0.021), "Pポイントを使用してスキルカードを削除しますか?"),
+        El("button", (0.126, 0.875, 0.356, 0.062), "キャンセル", "secondary"),
+        pick_del,
+    ]
+    assert authorize(pay_modal, pick_del, "spend_p_points")["allowed"]
+    # Explicit negative checks: memory/account/post_produce/setup `削除` MUST STAY DENIED.
+    assert not authorize([*pay_modal, El("text", (0.1, 0.1, 0.4, 0.04), "メモリー")],
+                         pick_del, "spend_p_points")["allowed"]
+    assert not authorize(pay_modal, pick_del, "spend_p_points", lease="post_produce")["allowed"]
+    assert not authorize([El("text", (0.1, 0.4, 0.6, 0.05), "メモリー削除"), pick_del],
+                         pick_del, "finish_memory", lease="post_produce")["allowed"]
+
+    # 2. `交换` -> `交換` on verified 相談 `交換確認`.
+    ex_btn = El("button", (0.522, 0.877, 0.352, 0.058), "交换", "primary")
+    ex_modal = [
+        El("dialog", (0.037, 0.4, 0.926, 0.506), "交換確認"),
+        El("text", (0.07, 0.477, 0.554, 0.021), "Pポイントを使用して交換しますか?"),
+        El("button", (0.126, 0.875, 0.356, 0.062), "キャンセル", "secondary"),
+        ex_btn,
+    ]
+    assert authorize(ex_modal, ex_btn, "spend_p_points")["allowed"]
+
+    # 3. `相談` 2nd tap over OCR `旧談` with verified tooltip.
+    ws_els = [
+        El("button", (0.044, 0.019, 0.222, 0.092), "最終まで 1週", "secondary"),
+        El("button", (0.193, 0.606, 0.615, 0.079), "Pポイントを消費し、 様々なメリット効果を得られます。", "secondary"),
+        El("button", (0.281, 0.715, 0.213, 0.138), "旧談", "secondary"),
+        El("text", (0.535, 0.827, 0.154, 0.032), "特别指導"),
+    ]
+    assert authorize(ws_els, El("text", (0.349, 0.819, 0.077, 0.024), "相談"), "confirm_schedule")["allowed"]
+
+    # 4. `exam_ranking` primary `次` (for `次へ`) and `刁`.
+    rank_base = [
+        El("button", (0.037, 0.205, 0.926, 0.104), "1st 花海 咲季 403,490Pt", "dim"),
+        El("button", (0.037, 0.318, 0.926, 0.104), "藤田ことね 2nd 366,711pt ログ", "dim"),
+        El("button", (0.028, 0.862, 0.256, 0.045), "再挑戦", "secondary"),
+    ]
+    btn_short = El("button", (0.326, 0.856, 0.352, 0.058), "次", "primary")
+    btn_garble = El("button", (0.322, 0.854, 0.356, 0.062), "刁", "primary")
+    assert authorize([*rank_base, btn_short], El("button", btn_short.box, "次へ", "primary"),
+                     "advance_ranking", lease="post_produce")["allowed"]
+    assert authorize([*rank_base, btn_garble], btn_garble,
+                     "advance_ranking", lease="post_produce")["allowed"]
+
+    # 5. `ガラスはつみ（白)` P-item popup with `21枚以上の場合、` rule line.
+    pitem_btn = El("button", (0.128, 0.660, 0.772, 0.081), "ガラスはつみ（白)", "secondary")
+    pitem_els = [
+        El("button", (0.044, 0.029, 0.222, 0.092), "888 中間試験", "secondary"),
+        El("button", (0.733, 0.029, 0.222, 0.092), "審查基准 300", "secondary"),
+        pitem_btn,
+        El("text", (0.091, 0.709, 0.694, 0.034), "セツン開始時、スキルカード（R以上）が"),
+        El("text", (0.109, 0.742, 0.276, 0.029), "21枚以上の場合、"),
+        El("text", (0.098, 0.790, 0.765, 0.042), "よろ名前克願基本毒奢むスキルカードを除外に"),
+        El("text", (0.113, 0.828, 0.083, 0.027), "移動"),
+    ]
+    assert authorize(pitem_els, pitem_btn, "advance_reward")["allowed"]
