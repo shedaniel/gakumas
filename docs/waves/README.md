@@ -17,6 +17,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 
 | Wave | Date | Title | Status | Commit | Summary / CRN | Report |
 |---|---|---|---|---|---|---|
+| 76I | 2027-01-01 | Support Next after rental confirmation | Verified offline | Report commit | Four bounded rereads for dim or missing 次へ. Separate OCR verified the orange button in both incident frames. | [76I](wave-76i.md) |
 | 76H | 2027-01-01 | Paid 相談 upgrade and deletion counts | Verified offline | Report commit | Free edits preserve shop prices. W17 replay allowed 480 → 355 P and the wrong 150 P debit canceled. | [76H](wave-76h.md) |
 | 76G | 2027-01-01 | Memory pick reporting and Kanae guard audit | Verified offline | Report commit | Preserve the comparison winner through the final detail screen. Of 94 shadow denials, 73 were capability and 21 target. | [76G](wave-76g.md) |
 | 76F | 2027-01-01 | W9 training confirmation slide-in | Offline verified | Report commit | Preserve the pending review through the opening animation. Two fresh receipts and the typed guard verified 70P, 170 → 100. | [76F](wave-76f.md) |

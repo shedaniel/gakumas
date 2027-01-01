@@ -1648,6 +1648,27 @@ def _reset_rental_search_state(st: ProduceState) -> None:
     _clear_rental_pass_state(st)
 
 
+def _rental_confirmation_settling(st: ProduceState) -> bool:
+    """Only loading and bounded no-input support reads may follow the confirmed pick."""
+    # setup_rental_picked is cleared on confirmation. Verification alone can outlive this visit.
+    waits = 0
+    for event in reversed(st.history):
+        if event.get("dry_run") or event.get("reason"):
+            return False
+        rec = event.get("recommendation") or {}
+        if event.get("planned_tap"):
+            return rec.get("action") == "confirm_rental" and rec.get("step") == "rental_picker"
+        if event.get("screen") == "unknown" and event.get("wait_kind") == "loading/transition":
+            continue
+        if (rec.get("action") != "wait_setup_transition" or rec.get("step") != "step2_support"
+                or rec.get("reason") != "next_disabled"):
+            return False
+        waits += 1
+        if waits >= NO_PLANNED_TAP_MAX_STREAK:
+            return False
+    return False
+
+
 def _sync_rental_to_terminal_setup(
     st: ProduceState,
     actual_rental: Mapping[str, Any] | None,
@@ -11710,7 +11731,14 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
             if icon is not None:
                 v.elements.append(icon.el)
                 tap = report["planned_tap"] = icon.plan(rec["label"])
-        if (not tap and report["screen"] == "setup_wizard" and action == "setup_next"
+        # A restored verified rental can still have a missing label, but gets no fresh wait budget.
+        reread_support = (
+            rec.get("step") == "step2_support" and rec.get("reason") == "next_disabled"
+            and report["parsed"].get("target_preset") and state.slot20_done.get("step2_support")
+            and (action == "wait_setup_transition"
+                 or (action == "stop_no_matching_preset" and state.setup_rental_verified))
+        )
+        if (not tap and report["screen"] == "setup_wizard" and (action == "setup_next" or reread_support)
                 and rec.get("step") in _SETUP_WIZARD_ADVANCE_STEPS and not v.dialog
                 and hasattr(r, "frame") and getattr(getattr(r, "service", None), "reader", None)
                 and not any(_clean(e.text) in ("次へ", "→次へ", "次") for e in v.elements)):
@@ -11718,7 +11746,13 @@ async def _scout_live_scene(r: Run, v: View, state: ProduceState, deals: int, gu
                        ("アイドル選択", "サポート選択", "メモリー選択"))]
             if len(headers) == 1 and (button := await _next_pill(r, v, headers[0].centre[1])):
                 v.elements.append(button)
-                if target := setup_target(v, None, action):
+                if reread_support:
+                    # The missing control stopped planning before the required-rental check.
+                    report = await _run_scout(v)
+                    rec = report["recommendation"] or {}
+                    action = rec.get("action")
+                    tap = report["planned_tap"]
+                elif target := setup_target(v, None, action):
                     tap = report["planned_tap"] = target.plan("verified setup Next control")
         if tap and report["screen"] == "setup_wizard":
             if (action=="open_rental_picker" and rec.get("step")=="step2_support"
@@ -14124,6 +14158,11 @@ def scout_scene(
                     return result
                 if next_el is None or next_el.state == "dim":
                     result["parsed"]["next_disabled"] = True
+                    if step_tag == "step2_support" and _rental_confirmation_settling(st):
+                        result["recommendation"] = {
+                            "action": "wait_setup_transition", "step": step_tag, "reason": "next_disabled",
+                        }
+                        return result
                     result["recommendation"] = {
                         "action": "stop_no_matching_preset",
                         "step": step_tag,

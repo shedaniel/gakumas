@@ -2,6 +2,10 @@
 
 The game needs an X server with DRI3 and Present, and a real GPU behind it. This page records what works and every dead end found so far, so nobody has to bisect it again.
 
+## Support selection after rental
+
+In run `20270101-002647`, step 24 (`scene-053.jpg`) and the later paused frame both show six cards and an orange 次へ. Whole-screen OCR omitted the button in both scenes while retaining 育成情報 and 編成詳細. The recorded `next_disabled` covered missing and dim controls, so it could not establish an animation delay. Waiting for the same OCR alone would have missed both reads. The [Wave 76I replay](waves/wave-76i.md) recovered 次へ in both frames by reading the unique orange button separately.
+
 ## Training confirmation slide-in
 
 In run `20261231-213404`, step 321 (`scene-660.jpg`), the outgoing picker and incoming confirmation were visible together. OCR joined a partial card title and `カスタマイズ実行確認` into one primary button. The P-point prompt, option and `実行後` were visible before the footer arrived. The frame also showed two card tiles. Treating this as an unknown screen discarded the pending review. The settled frames already passed verification. [Wave 76F](waves/wave-76f.md) waits for those frames without using the overlapping panel as evidence of payment.

@@ -97,6 +97,94 @@ def test_next_requires_a_unique_detected_enabled_button():
             assert setup_target(replace(scene, elements=scene.elements + bad), None, "setup_next") is None
 
 
+@pytest.fixture
+def after_rental(tmp_path):
+    scene = archived("step2-support-20")
+    scene.elements = [replace(e, text="レンタル", kind="text") if "レンタルのみ" in e.text else e
+                      for e in scene.elements]
+    # Confirmation clears the picker's transient setup_rental_picked flag before loading.
+    state = produce.ProduceState(run_id="offline", dry_run=False,
+                                 slot20_done={"step2_support": True}, setup_rental_verified=True)
+    state.run_data_dir = tmp_path
+    state.history = [
+        {"screen": "setup_wizard", "recommendation": {"action": "confirm_rental", "step": "rental_picker"},
+         "planned_tap": {"label": "決定"}, "dry_run": False},
+        {"screen": "unknown", "wait_kind": "loading/transition"},
+    ]
+    return scene, state
+
+
+def test_post_rental_dim_next_waits_then_binds_bright_button(after_rental):
+    scene, state = after_rental
+    run = SimpleNamespace(frame=AsyncMock(), service=SimpleNamespace(reader=object()))
+    wait = asyncio.run(produce._scout_live_scene(run, scene, state, 0, ProduceGuard()))
+    run.frame.assert_not_awaited()
+    assert wait["recommendation"]["action"] == "wait_setup_transition"
+    assert wait["planned_tap"] is None
+    state.history.append(wait)
+    button = scene.find("次へ")
+    bright = replace(button, state="primary")
+    fresh = replace(scene, ts=scene.ts + 1, elements=[bright if e is button else e for e in scene.elements])
+    report = produce.scout_scene(fresh, state)
+    assert report["recommendation"]["action"] == "setup_next"
+    assert produce._bound_setup_target(fresh, report["recommendation"], report["planned_tap"]) is bright
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_post_rental_next_stays_disabled(after_rental, missing):
+    scene, state = after_rental
+    if missing:
+        scene.elements.remove(scene.find("次へ"))
+    for _ in range(produce.NO_PLANNED_TAP_MAX_STREAK):
+        wait = produce.scout_scene(scene, state)
+        assert wait["recommendation"]["action"] == "wait_setup_transition"
+        assert wait["planned_tap"] is None
+        state.history.append(wait)
+    stop = produce.scout_scene(scene, state)
+    assert stop["recommendation"]["action"] == "stop_no_matching_preset"
+    assert stop["recommendation"]["reason"] == "next_disabled"
+    assert stop["planned_tap"] is None
+
+
+@pytest.mark.parametrize("restored,verified", [(False, True), (True, True), (False, False)])
+def test_post_rental_missing_next_needs_visual_proof(after_rental, monkeypatch, restored, verified):
+    scene, state = after_rental
+    if restored:
+        state.history.clear()
+    if not verified:
+        state.setup_rental_verified = False
+        state.setup_rental_target = {}
+        state.setup_rental_reopen_attempts = produce.RENTAL_PICKER_MAX_REOPENS
+    button = scene.find("次へ")
+    scene.elements.remove(button)  # Both incident scenes omitted the orange button entirely.
+    bright = replace(button, state="primary")
+    pill = AsyncMock(side_effect=[None, bright])
+    monkeypatch.setattr(produce, "_next_pill", pill)
+    run = SimpleNamespace(frame=AsyncMock(), service=SimpleNamespace(reader=object()))
+    guard = ProduceGuard()
+    wait = asyncio.run(produce._scout_live_scene(run, scene, state, 0, guard))
+    assert wait["recommendation"]["action"] == ("stop_no_matching_preset" if restored else "wait_setup_transition")
+    assert wait["planned_tap"] is None
+    if not restored:
+        state.history.append(wait)
+    report = asyncio.run(produce._scout_live_scene(run, scene, state, 0, guard))
+    if not verified:
+        assert report["recommendation"]["action"] == "stop_rental_unverified"
+        assert report["planned_tap"] is None
+        return
+    assert report["recommendation"]["action"] == "setup_next"
+    assert produce._bound_setup_target(scene, report["recommendation"], report["planned_tap"]) is bright
+
+
+def test_rental_pick_without_confirmation_cannot_defer_preset_stop(after_rental):
+    scene, state = after_rental
+    state.setup_rental_picked = True
+    state.history[0]["recommendation"]["action"] = "select_rental_card"
+    report = produce.scout_scene(scene, state)
+    assert report["recommendation"]["action"] == "stop_no_matching_preset"
+    assert report["planned_tap"] is None
+
+
 @pytest.mark.parametrize("kind,glyph", [("switch_scenario", "<"), ("toggle_legend_mode", "⇄")])
 def test_explicit_scenario_icon_identity_and_ambiguity(kind, glyph):
     icon = El("icon", (.09, .41, .05, .05), glyph)
