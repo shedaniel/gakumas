@@ -2694,6 +2694,10 @@ async def read_schedule(r: Run, turns_left: int) -> dict:
         (r.service.cfg.logs / "road-schedule.json").write_text(json.dumps(pages, ensure_ascii=False))
     except Exception:  # noqa: BLE001
         pass
+    return schedule_from_pages(pages)
+
+
+def schedule_from_pages(pages):
     schedule = parse_schedule(pages)
     schedule["heading"] = " ".join(norm(e["text"]) for page in pages for e in page
                                    if "試験" in e["text"] and "突破" in e["text"])
@@ -4406,7 +4410,7 @@ def restore_state_snapshot(
     return len(lead_rows)
 
 
-async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict) -> None:
+async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict, *, bonus=None) -> None:
     """A battle resumed in trace r.road_trace: prefer restoring the full persisted `sim.State` snapshot
     (`<trace>.state.json`) when aligned with the trace, falling back to replaying its rows into the mirror
     (`resume_mirror`, from `<trace>.config.json` or `config`), and write the trace's resume mark."""
@@ -4458,9 +4462,18 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
                         f"past turn {now} ({hud.get('turns_left')} left): not replayed")
             elif restored and n < len(rows):
                 note = f"{len(rows) - n} rows past the resume not replayed"
-    except Exception as e:  # never stops the battle: the mirror stays as read
+    except Exception as e:  # ordinary resumes can keep the mirror as read
         m.s, n, restored = read, 0, False
         note = f"replay failed: {type(e).__name__}: {e}"
+    if bonus is not None:
+        from gk.agent.actions import Failed
+
+        if (not restored or source != "state_snapshot" or p.name != bonus.current["trace"]
+                or snap_meta != bonus.snapshot or not bonus.matches_hud(hud)):
+            raise Failed("bonus exam checkpoint or shield changed during setup")
+        # The entire action replay, independent of historical shield OCR, and
+        # the settled HUDs on both sides of the schedule agree on this value.
+        m.s.genki = bonus.genki
     # The trace/snapshot rebuilds delayed effects and buffs, but its drink inventory can already
     # have changed. Only the current frame supplies remaining drinks after a resume.
     if restored and "drinks" in config:
@@ -8323,6 +8336,8 @@ async def play_battle(
     zukan = json.loads((r.service.cfg.data / "zukan" / "zukan.json").read_text())
     item_names = sorted({e["name"] for e in zukan["kinds"]["item"]})
     resuming_exam = bool(getattr(r, "verified_exam", None))
+    bonus = getattr(r, "verified_exam_bonus", None) if resuming_exam else None
+    r.verified_exam_bonus = None
     if is_lesson and battle_spec and getattr(r, "lesson_trace_windows", None):
         if await _maybe_recover_open_pile_picker(r, battle_spec, lib, budget=budget, guard=guard, is_lesson=True):
             r.road_resumed = True
@@ -8603,6 +8618,11 @@ async def play_battle(
                 r.service.cfg.data / "road" / "traces" / cur["trace"], now, total, r.road_lesson):
             await r.step("lesson: discarded incompatible old trace, rebuilding from verified HUD", "warn")
             cur = {}
+    elif bonus is not None:
+        from gk.agent.actions import Failed
+
+        if cur != bonus.current or cur.get("stage_key") != stage_key:
+            raise Failed("bonus exam trace changed during setup")
     elif not is_lesson and battle_spec and cur.get("trace") and getattr(r, "road_resumed", False):
         if not exam_trace_fits(
                 r.service.cfg.data / "road" / "traces" / cur["trace"], now, total, battle_spec):
@@ -8646,6 +8666,8 @@ async def play_battle(
                 # The previous scene may predate the last use. A replay cannot
                 # treat a missing toolbar read as evidence of an unspent item.
                 drinks = _canonicalize_drink_list(hud.get("held_drinks") or [])
+    if bonus is not None and not resumed:
+        raise Failed("verified bonus exam trace unavailable")
     setup = getattr(r, "road_setup_events", None)
     setup = setup[1] if setup and setup[0] == getattr(r, "road_stage", None) else {}
     events, notes = merge_setup_events(events, setup, now)
@@ -8762,7 +8784,7 @@ async def play_battle(
     sim.init_observed_stage(m.s, config, ev_rules, item_rules, types, int(bool(st and "応援" in st)), m.rng)
     save_stage(r, {"extra_draw": 1 if st and "応援" in st else 0})
     if resumed:
-        await resume_from_trace(r, m, config, now, hud)
+        await resume_from_trace(r, m, config, now, hud, bonus=bonus)
         for card_name in getattr(r, "road_tracked_deck", None) or ():
             if card_name and card_name not in names:
                 names.append(card_name)

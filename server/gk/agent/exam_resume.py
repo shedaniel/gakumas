@@ -13,18 +13,31 @@ from gk.config import runs_dir
 from gk.exam import produce_master, resolve
 
 
-def identify(idol, schedule, remaining):
+def identify(idol, schedule, remaining, *, bonus=None):
     """Resolve a real schedule, never the preceding guessed event week."""
     heading = norm(schedule.get("heading", ""))
     if "中間試験" in heading and "最終試験" in heading:
         raise ValueError("contradictory schedule title")
     current = schedule.get("current")
-    if not remaining or (current is not None and current <= 0):
+    if not remaining or remaining < 0 or (current is not None and current <= 0):
         raise ValueError("unreadable turn count")
     kind = produce_master._rust_master().schedule_exam_kind(
         idol, heading, current, remaining,
         {int(k): road.normalise(t) for k, t in schedule["events"].items()})
     specs = [produce_master.exam_spec(k, idol=idol) for k in ("midterm", "final")]
+    if bonus is not None:
+        # An extended total alone cannot distinguish a midterm from a final.
+        saved_spec = bonus.spec
+        spec = next((s for s in specs if s and s.kind == kind), None)
+        if (not spec or not current or current + remaining - 1 != bonus.snapshot["state"]["max_turns"]
+                or not any(title in heading for title in ("中間試験", "最終試験"))
+                or any(saved_spec.get(k) != getattr(spec, k) for k in (
+                    "kind", "week", "turns", "rank_threshold", "criteria", "battle_config_id",
+                    "audition_difficulty_id"))
+                or schedule["pass_rank"] != spec.rank_threshold
+                or schedule["pct"] != {k: round(saved_spec["mults"][k] * 100) for k in spec.criteria}):
+            raise ValueError("inconsistent bonus exam schedule")
+        return spec
     possible = [s for s in specs if s and 0 < remaining <= s.turns and (not current or current+remaining == s.turns+1)]
     if kind:
         possible = [s for s in possible if s.kind == kind]
@@ -470,12 +483,21 @@ async def verify(r, data_dir, state, guard, source, *, initial: View | None = No
         r.verified_preview = other
     hud = await steady_exam(r, names)
     sched = await road.read_schedule(r, hud["turns_left"])
-    spec = identify(state.idol, sched, hud["turns_left"])
+    prior = saved.get("last_battle_spec")
+    after = await steady_exam(r, names, hud)
+    bonus = None
+    if prior and sched["current"] and sched["current"] + after["turns_left"] - 1 > prior["turns"]:
+        from gk.agent import exam_checkpoint
+
+        bonus = exam_checkpoint.verify_bonus(
+            data_dir, road.current_battle(r), (state.campaign_origin, state.campaign_sources),
+            source, state.idol, prior, sched, hud, after)
+    spec = identify(state.idol, sched, after["turns_left"], bonus=bonus)
     week = saved["week"]
     if (week not in (spec.week - 1, spec.week) or
             spec.kind == "midterm" and (state.midterm_result or state.retry_entry)):
         raise ValueError(f"schedule {spec.kind} conflicts with checkpoint week {week}")
-    after = await steady_exam(r, names, hud)
+    r.verified_exam_bonus = bonus
     state.week, state.stamina = spec.week, after["hp"]
     state.weeks_to_exam = 0
     state.weeks_remaining = state.total_weeks - spec.week

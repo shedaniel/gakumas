@@ -17,6 +17,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 
 | Wave | Date | Title | Status | Commit | Summary / CRN | Report |
 |---|---|---|---|---|---|---|
+| 76O | 2027-01-01 | Verify bonus turns and shield on exam resume | Offline replay | Report commit | W18 recovered T14 of 15 with one play. Replaying 30 actions independently confirmed 2,261 shield and search chose きらきら紙吹雪+. | [76O](wave-76o.md) |
 | 76N | 2027-01-01 | Reconcile exam counters across shield checks | Offline replay | Report commit | W18 T14 stayed at two turns across the panel. Recovered the full 2,261 shield on all three post-play frames. | [76N](wave-76n.md) |
 | 76M | 2027-01-01 | Bind AccountGuard to verified Produce controls | Offline replay | Report commit | 140 of 171 reproducible shadow denials cleared. 31 remain denied and 30 more lack exact evidence. Shadow stays enabled. | [76M](wave-76m.md) |
 | 76L | 2027-01-01 | Produce stat cap misread as yen | Verified offline | Report commit | Step 232 waits for the class reward. Both guards allow the W7 lessons. Real prices remain blocked. | [76L](wave-76l.md) |

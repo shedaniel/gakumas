@@ -1281,6 +1281,126 @@ def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_na
     return res, steps, rows
 
 
+@pytest.fixture
+def bonus_exam(tmp_path, monkeypatch):
+    """A complete local trace with a clamped dial and an independently predicted shield."""
+    import json
+    from types import SimpleNamespace
+
+    from gk.agent import exam_checkpoint, exam_resume
+
+    spec = dict(kind="final", week=18, turns=12, rank_threshold=3, criteria={"vo": 1, "da": 2, "vi": 3},
+                battle_config_id="final-stage", audition_difficulty_id="difficulty",
+                mults={"vo": 8.66, "da": 18.5, "vi": 15.03})
+    master = SimpleNamespace(schedule_exam_kind=lambda _, title, *args:
+                             "midterm" if "中間試験" in title else "final" if "最終試験" in title else None)
+    monkeypatch.setattr(exam_resume.produce_master, "_rust_master", lambda: master)
+    monkeypatch.setattr(exam_resume.produce_master, "exam_spec", lambda kind, idol:
+                        SimpleNamespace(**spec) if kind == "final" else SimpleNamespace(kind=kind, turns=10))
+    monkeypatch.setattr(road.resolve, "card_key", lambda name: name)
+    schedule = dict(current=14, heading="3位以上で最終試験突破", pass_rank=3, later={1: "da"},
+                    pct={"vo": 866, "da": 1850, "vi": 1503}, events={})
+    hud = dict(turns_left=2, hp=29, score=78350, genki=2261, skip=True, exact_slots=True,
+               type="da", mult=1850, hand=[("a", 1), ("b", 2)])
+    current = dict(idol="idol", stage_key="produce-final", trace="exam.jsonl", t=2)
+    run = dict(run_id="run", campaign_origin="run", idol="idol", dry_run=False, status="failed",
+               started_at=0, updated_at=20, last_battle_spec=spec, history=[dict(screen="lesson_or_exam")])
+    runs = tmp_path / "produce/runs"
+    runs.mkdir(parents=True)
+    (runs / "run.json").write_text(json.dumps(run))
+    path = tmp_path / "road/traces" / current["trace"]
+    path.parent.mkdir(parents=True)
+    cfg = dict(saved=1, idol="idol", stage_key="produce-final", reference={"kind": "final"},
+               from_turn=1, turns=["da"] * 12, pass_rank=3, mults=spec["mults"])
+    monkeypatch.setattr(road.traces, "compiled", lambda cfg: cfg)
+    road.traces.snapshot_path(path).write_text(json.dumps(cfg))
+    rows = [dict(t=i+2, turn=i, turns_left=max(1, 13-i), hud={"genki": 13}, play="move")
+            for i in range(1, 15)]
+    rows[-1]["sim_after"] = dict(genki=142, stamina=29, plays_left=1)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    state = dict(turn=14, max_turns=15, stamina=29, genki=142, score=78350, plays_left=1,
+                 is_lesson=False, done=False, turn_over=False, turn_types=["da"] * 15, mults=[18.5] * 15,
+                 hand=[0, 1], card_names=["a", "b"], held=[], deck=[], discard=[], removed=[])
+    snap = dict(version=1, last_row_t=16, turn=14, turns_left=1, state=state)
+    snapshot = road.traces.state_snapshot_path(path)
+    snapshot.write_text(json.dumps(snap))
+
+    def replay(actions, cfg, **kwargs):
+        assert all(r["hud"]["genki"] is None for r in actions)
+        plays = [dict(at="play", ok=True, card="move", turn=i, ended=i < 14) for i in range(1, 15)]
+        return plays + [dict(at="stop", state=SimpleNamespace(**dict(state, genki=2261)), rng=None)]
+
+    monkeypatch.setattr(road.traces, "run", replay)
+
+    def verify(first=hud, second=hud):
+        return exam_checkpoint.verify_bonus(tmp_path, current, ("run", ["run"]), "run", "idol",
+                                            spec, schedule, first, second)
+
+    return SimpleNamespace(schedule=schedule, verify=verify, hud=hud, current=current, snap=snap, snapshot=snapshot)
+
+
+def test_bonus_exam_identity_requires_matching_master_and_trace(bonus_exam):
+    from dataclasses import replace
+    from gk.agent import exam_resume
+
+    case = bonus_exam
+    bonus = case.verify()
+    assert exam_resume.identify("idol", case.schedule, 2, bonus=bonus).kind == "final"
+    with pytest.raises(ValueError):
+        exam_resume.identify("idol", case.schedule, 2)
+    for change in (dict(heading="中間試験突破"), dict(heading=""), dict(heading="最終試験 中間試験"),
+                   dict(current=13), dict(pass_rank=2), dict(pct=case.schedule["pct"] | {"da": 185})):
+        with pytest.raises(ValueError):
+            exam_resume.identify("idol", case.schedule | change, 2, bonus=bonus)
+    for change in (dict(kind="midterm"), dict(battle_config_id="other"), dict(criteria={"vo": 1}),
+                   dict(audition_difficulty_id="other"), dict(week=10), dict(turns=10)):
+        with pytest.raises(ValueError):
+            exam_resume.identify("idol", case.schedule, 2, bonus=replace(bonus, spec=bonus.spec | change))
+    case.current["stage_key"] = "produce-midterm"
+    with pytest.raises(ValueError, match="checkpoint"):
+        case.verify()
+
+
+def test_bonus_exam_rejects_stale_state_and_clipped_shield(bonus_exam):
+    import json
+
+    case = bonus_exam
+    for value in (26, 2, 226, 22610, None):
+        clipped = dict(case.hud, genki=value)
+        for before in (case.hud, clipped):
+            with pytest.raises(ValueError):
+                case.verify(before, clipped)
+    for change in (dict(turn=13), dict(max_turns=16), dict(done=True), dict(plays_left=0),
+                   dict(is_lesson=True), dict(hand=[1, 0]), dict(deck=[1]), dict(genki=26)):
+        case.snapshot.write_text(json.dumps(case.snap | {"state": case.snap["state"] | change}))
+        with pytest.raises(ValueError):
+            case.verify()
+    case.snapshot.write_text(json.dumps(case.snap | {"last_row_t": 15}))
+    with pytest.raises(ValueError):
+        case.verify()
+
+
+def test_bonus_exam_restores_only_replay_confirmed_shield(tmp_path, monkeypatch, bonus_exam):
+    import asyncio
+    from types import SimpleNamespace
+    from gk.agent.actions import Failed
+
+    case = bonus_exam
+    bonus = case.verify()
+    run = SimpleNamespace(service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+                          road_trace=case.current["trace"], step=AsyncMock())
+    monkeypatch.setattr(sim.State, "from_snapshot", lambda state, lib:
+                        SimpleNamespace(**state, lib=lib, triggers=[], delayed=[], motivation=135))
+    mirror = road.Mirror.__new__(road.Mirror)
+    mirror.s = SimpleNamespace(lib={}, max_turns=15, mults=[], turn_types=[])
+    with pytest.raises(Failed):
+        asyncio.run(road.resume_from_trace(run, mirror, {}, 14, dict(case.hud, genki=26), bonus=bonus))
+    assert mirror.s.genki == 142 and not road.plausible_genki(2261, mirror.s)
+    asyncio.run(road.resume_from_trace(run, mirror, {}, 14, case.hud, bonus=bonus))
+    mirror.sync_hud(None, case.hud)
+    assert (mirror.s.turn, mirror.s.max_turns, mirror.s.plays_left, mirror.s.genki) == (14, 15, 1, 2261)
+
+
 def test_shield_check_keeps_added_turn_extra_play(tmp_path, monkeypatch):
     """Reproduce W18's 1 scheduled turn, 2 on the physical dial, and the post-成長痛+ drop."""
     deck = ["私がスター+", "成長痛+", "きらきら紙吹雪+", "眠気", "目線の基本", "ポーズの基本"]

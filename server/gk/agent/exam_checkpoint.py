@@ -1,12 +1,9 @@
-"""Verify an interrupted Produce exam from a complete opening and linked actions.
-
-Only a battle inventory can be recovered here. Unknown draw order, unresolved
-piles, an inconsistent action or competing identities require the normal scan.
-"""
+"""Verify linked Produce exam actions. Only a strict draw replay can replace a pile scan."""
 from __future__ import annotations
 
 from collections import Counter
 from copy import deepcopy
+from dataclasses import dataclass
 import json
 from pathlib import Path
 
@@ -93,18 +90,7 @@ def verify_history(cfg, rows, marks, now, hud, live_drinks):
         elif row["play"] != "SKIP":
             require(row.get("lifts") and row["lifts"][-1][-1] == "ok", "unverified card play")
     require(remaining == live_drinks, "current drink inventory disagrees")
-    checked = deepcopy(rows)
-    traces.clean(checked, traces._hp_ceiling(checked, cfg))
-    require(checked == rows, "invalid historical HP or score")
-    events = traces.run(rows, cfg, follow=True, upto=len(rows), strict_draws=True)
-    plays = [e for e in events if e["at"] == "play"]
-    require(len(plays) == len(rows) and all(e["ok"] and e["card"] == rows[i]["play"]
-            and e["ended"] == ((rows[i+1]["turn"] if i+1 < len(rows) else now) == e["turn"]+1)
-            for i, e in enumerate(plays)), "unresolved action or turn transition")
-    s, rng = events[-1]["state"], events[-1]["rng"]
-    changed_turn = s.turn < now
-    if changed_turn:
-        sim.end_turn(s, rng)
+    s, changed_turn = _replay_actions(cfg, rows, now, strict_draws=True)
     require(not s.done and s.turn == now and not s.held and not s.turn_over
             and (s.stamina, s.genki, s.score) == (hud["hp"], hud["genki"], hud["score"])
             and [d.name for d in s.drinks if d] == remaining, "replayed exam totals disagree")
@@ -120,7 +106,23 @@ def verify_history(cfg, rows, marks, now, hud, live_drinks):
     return {"手札": len(hand), "山札": len(s.deck), "捨札": len(s.discard), "除外": len(s.removed)}
 
 
-def recover(data: Path, current, scope, source, idol, spec, verified, before, hud, live_drinks):
+def _replay_actions(cfg, rows, now, *, strict_draws):
+    checked = deepcopy(rows)
+    traces.clean(checked, traces._hp_ceiling(checked, cfg))
+    require(checked == rows, "invalid historical HP or score")
+    events = traces.run(rows, cfg, follow=True, upto=len(rows), strict_draws=strict_draws)
+    plays = [e for e in events if e["at"] == "play"]
+    require(len(plays) == len(rows) and all(e["ok"] and e["card"] == rows[i]["play"]
+            and e["ended"] == ((rows[i+1]["turn"] if i+1 < len(rows) else now) == e["turn"]+1)
+            for i, e in enumerate(plays)), "unresolved action or turn transition")
+    s, rng = events[-1]["state"], events[-1]["rng"]
+    changed_turn = s.turn < now
+    if changed_turn:
+        sim.end_turn(s, rng)
+    return s, changed_turn
+
+
+def _linked_trace(data: Path, current, scope, source, idol, spec):
     origin, segments = scope
     require(origin and source and segments and segments[-1] == source and current["idol"] == idol
             and current.get("stage") is None and current["stage_key"] == "produce-" + spec["kind"]
@@ -129,8 +131,6 @@ def recover(data: Path, current, scope, source, idol, spec, verified, before, hu
     path = data / "road" / "traces" / current["trace"]
     cfg = traces.compiled(json.loads(traces.snapshot_path(path).read_text()))
     require(cfg["idol"] == idol and cfg["stage_key"] == current["stage_key"], "wrong exam snapshot")
-    opening(cfg, spec)
-    now = validate_hud(before, hud, cfg, verified)
     windows = []
     for segment in reversed(segments):
         require(Path(segment).name == segment, "invalid segment id")
@@ -153,6 +153,69 @@ def recover(data: Path, current, scope, source, idol, spec, verified, before, hu
             and all(any(a <= event["t"] <= b for a, b in windows) for event in raw)
             and all(a < b for a, b in zip(stamps, stamps[1:])),
             "incomplete or out-of-order trace")
+    return path, cfg, rows, marks
+
+
+@dataclass(frozen=True)
+class BonusExam:
+    current: dict
+    spec: dict
+    snapshot: dict
+    genki: int
+
+    def matches_hud(self, hud):
+        state = self.snapshot["state"]
+        return (hud.get("skip") and not hud.get("select") and not hud.get("hand_partial")
+                and not hud.get("genki_conflict") and hud.get("genki") == self.genki
+                and hud.get("turns_left") == state["max_turns"] - state["turn"] + 1
+                and state["stamina"] == hud.get("hp") and state["score"] == hud.get("score")
+                and state["turn_types"][state["turn"] - 1] == hud.get("type")
+                and keys(state["card_names"][i] for i in state["hand"]) == keys(n for n, _ in hud["hand"]))
+
+
+def verify_bonus(data, current, scope, source, idol, spec, schedule, before, hud):
+    """Prove an extended schedule and shield without granting any inventory shortcut."""
+    path, cfg, rows, marks = _linked_trace(data, current, scope, source, idol, spec)
+    left = hud["turns_left"]
+    now = schedule["current"]
+    total = now + left - 1
+    base = spec["turns"]
+    require(cfg["from_turn"] == 1 and not cfg.get("is_lesson") and len(cfg["turns"]) == base
+            and cfg["pass_rank"] == spec["rank_threshold"] and cfg["mults"] == spec["mults"]
+            and rows and rows[0]["turn"] == 1 and not traces.final_mark(marks)
+            and all(1 <= row["turn"] <= now and row["turns_left"] in (
+                max(1, base - row["turn"] + 1), total - row["turn"] + 1) for row in rows),
+            "inconsistent bonus exam trace")
+    snapshot = json.loads(traces.state_snapshot_path(path).read_text())
+    state = snapshot["state"]
+    last = rows[-1]
+    require(snapshot["version"] == 1 and snapshot["last_row_t"] == last["t"]
+            and state["turn_types"][:base] == cfg["turns"]
+            and (last["turn"] != now or all(state[k] == v for k, v in last["sim_after"].items()))
+            and snapshot["turn"] == state["turn"] == now and state["max_turns"] == total > base
+            and not state["is_lesson"] and not state["done"] and not state["turn_over"]
+            and state["plays_left"] > 0 and not state["held"]
+            and snapshot["turns_left"] in (max(1, base - now + 1), left)
+            and sorted(state["hand"] + state["deck"] + state["discard"] + state["removed"])
+            == list(range(len(state["card_names"]))),
+            "stale bonus exam snapshot")
+    validate_hud(before, hud, dict(cfg, turns=state["turn_types"]), (spec["kind"], schedule, left))
+    # Old narrow shield crops can have contaminated many consecutive turns.
+    # Replay from the opening without feeding any of those values back in.
+    actions = [dict(row, hud=dict(row["hud"], genki=None)) for row in rows]
+    replay, _ = _replay_actions(cfg, actions, now, strict_draws=False)
+    bonus = BonusExam(current, spec, snapshot, replay.genki)
+    require(not replay.done and not replay.turn_over and replay.turn == now and replay.max_turns == total
+            and replay.turn_types == state["turn_types"] and replay.mults == state["mults"]
+            and replay.plays_left == state["plays_left"] and bonus.matches_hud(hud),
+            "bonus exam replay disagrees with schedule or shield")
+    return bonus
+
+
+def recover(data: Path, current, scope, source, idol, spec, verified, before, hud, live_drinks):
+    path, cfg, rows, marks = _linked_trace(data, current, scope, source, idol, spec)
+    opening(cfg, spec)
+    now = validate_hud(before, hud, cfg, verified)
     counts = verify_history(cfg, rows, marks, now, hud, live_drinks)
     # Keep the original rules/deck as the input for resume_from_trace. These
     # are opening zones only, not a new scan or a Produce inventory receipt.
