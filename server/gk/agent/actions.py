@@ -311,6 +311,32 @@ _ACHIEVEMENT_DISMISS_LABELS: frozenset[str] = frozenset({"OK", "閉じる", "次
 _TAP_ADVANCE_CUES: tuple[str, ...] = ("タップで次へ", "TAPで次へ", "タップして次へ", "TAPTONEXT")
 
 
+_ANNOUNCEMENT_FORBIDDEN_CUES: tuple[str, ...] = (
+    "引く",
+    "決定",
+    "実行",
+    "はい",
+    "OK",
+    "ガシャ詳細",
+    "提供割合",
+    "価格",
+)
+_ANNOUNCEMENT_FORBIDDEN_BUTTON_CUES: tuple[str, ...] = (
+    *_ANNOUNCEMENT_FORBIDDEN_CUES,
+    "使用",
+    "使う",
+    "回復",
+)
+_ANNOUNCEMENT_BASE_CUES: frozenset[str] = frozenset({"ガシャ"})
+_ANNOUNCEMENT_TABBED_BANNER_CUES: frozenset[str] = frozenset({"ガシャ", "ジュエル", "ショップ"})
+_ANNOUNCEMENT_BASE_DANGER: frozenset[tuple[str, str]] = frozenset({("gacha", "ガシャ")})
+_ANNOUNCEMENT_TABBED_BANNER_DANGER: frozenset[tuple[str, str]] = frozenset({
+    ("gacha", "ガシャ"),
+    ("jewel_spend", "ジュエル"),
+    ("premium_shop", "ショップ"),
+})
+
+
 def _has_announcement(v: View) -> bool:
     # A missing panel must not send a news sheet through the generic overlay closer.
     return any(norm(e.text) == "お知らせ" for e in v.all("dialog")) or (
@@ -319,8 +345,26 @@ def _has_announcement(v: View) -> bool:
     )
 
 
+def _has_announcement_tabs(v: View, d: El, close: El) -> bool:
+    """True when `v` shows the authentic お知らせ sheet tab bar (`不具合` and `PR`) inside `d` above `close`."""
+    tabs = [
+        e for e in v.elements
+        if e.kind in ("text", "button")
+        and e is not close
+        and d.x0 <= e.cx <= d.x1
+        and d.cy < e.cy < close.y0
+    ]
+    bug_tabs = [e for e in tabs if norm(e.text) == "不具合"]
+    pr_tabs = [e for e in tabs if norm(e.text).upper() == "PR"]
+    return any(
+        bug.cx < pr.cx and abs(bug.cy - pr.cy) <= d.h * 0.06
+        for bug in bug_tabs
+        for pr in pr_tabs
+    )
+
+
 def _announcement_close_button(v: View) -> El | None:
-    """Only the single bottom escape of an お知らせ sheet, even when news mentions ガシャ."""
+    """Only the single bottom escape of an お知らせ sheet, even when news banners mention ガシャ/ジュエル/ショップ."""
     d = v.dialog
     if not d or norm(d.text) != "お知らせ" or len(v.all("dialog")) != 1:
         return None
@@ -333,17 +377,42 @@ def _announcement_close_button(v: View) -> El | None:
             or not 0 < close.h < d.h or not close.y0 - close.h <= d.y1 <= close.y1
             or any(b is not close and b.cy >= close.y0 for b in v.dialog_buttons())):
         return None
+    has_tabs = _has_announcement_tabs(v, d, close)
+    allowed_danger = _ANNOUNCEMENT_TABBED_BANNER_DANGER if has_tabs else _ANNOUNCEMENT_BASE_DANGER
     report = produce_guard.classify_danger(v)
-    if report.dangerous and (not report.matches or any(
-        m.category != "gacha" or m.pattern != "ガシャ" for m in report.matches
-    )):
+    if report.dangerous and (
+        not report.matches or any((m.category, m.pattern) not in allowed_danger for m in report.matches)
+    ):
         return None
+    # Non-close buttons must never carry spend/confirm/shop/jewel/price/gacha-action cues
+    # (only the exact bare 「ガシャ」 category tag pill is tolerated on news cards).
+    for b in v.all("button"):
+        if b is close or not b.text:
+            continue
+        bt = norm(b.text).upper()
+        if bt == "ガシャ":
+            continue
+        if (ap_drink._has_currency_price(b.text) or ap_drink._has_currency_price(bt)
+                or ap_drink._has_jewel_cue(bt)
+                or any(cue.upper() in bt for cue in _RANKING_PT_FORBIDDEN_CUES)
+                or any(cue.upper() in bt for cue in _ANNOUNCEMENT_FORBIDDEN_BUTTON_CUES)):
+            return None
     labels = [norm(e.text).upper() for e in v.elements if e.text]
     joined = "".join(labels)
-    if (ap_drink._has_currency_price(" ".join(labels)) or ap_drink._has_currency_price(joined)
-            or ap_drink._has_jewel_cue(joined)
-            or any(cue in joined for cue in _RANKING_PT_FORBIDDEN_CUES if cue != "ガシャ")
-            or any(cue in joined for cue in ("引く", "決定", "実行", "はい", "OK", "ガシャ詳細", "提供割合"))):
+    raw_joined = " ".join(e.text for e in v.elements if e.text)
+    if (ap_drink._has_currency_price(raw_joined) or ap_drink._has_currency_price(" ".join(labels))
+            or ap_drink._has_currency_price(joined)):
+        return None
+    if has_tabs:
+        if any(cue.upper() in joined for cue in ap_drink._JEWEL_CUES if cue != "ジュエル"):
+            return None
+        allowed_cues = _ANNOUNCEMENT_TABBED_BANNER_CUES
+    else:
+        if ap_drink._has_jewel_cue(joined):
+            return None
+        allowed_cues = _ANNOUNCEMENT_BASE_CUES
+    if (any(cue.upper() in joined for cue in _RANKING_PT_FORBIDDEN_CUES if cue not in allowed_cues)
+            or any(cue.upper() in joined for cue in _ANNOUNCEMENT_FORBIDDEN_CUES)):
         return None
     return close
 
