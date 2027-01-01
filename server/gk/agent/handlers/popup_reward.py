@@ -1,6 +1,20 @@
 from __future__ import annotations
 
+import re
+
 from .base import HandlerContext
+
+_PASSIVE_TRIGGER_COUNT_RE = re.compile(r"^\d+回発動済み$")
+
+
+def _has_actionable_primary_button(view) -> bool:
+    """True when `view` has a primary button other than a passive P-item `N回発動済み` badge."""
+    from gk.agent import produce as p
+
+    return any(
+        e.state == "primary" and not _PASSIVE_TRIGGER_COUNT_RE.fullmatch(p._clean(e.text))
+        for e in view.all("button")
+    )
 
 
 def _is_class_header_label(text: str) -> bool:
@@ -135,7 +149,7 @@ class PopupRewardHandler:
                 and ("pitem_popup" in info.cues or acquisition_trigger)
                 and info.acquired_item is None
                 and not view.dialog
-                and not any(e.state == "primary" for e in view.all("button"))
+                and not _has_actionable_primary_button(view)
                 and (
                     _has_class_header_button(view, tiles[0])
                     or acquisition_trigger
@@ -618,7 +632,7 @@ class PopupRewardHandler:
             and not view.dialog
             and not non_toast_tiles
             and not p._is_blocked_reward_view(view)
-            and not any(e.state == "primary" for e in view.all("button"))
+            and not _has_actionable_primary_button(view)
             and not any(p._has_passive_word(e.text) for e in view.elements if e.kind in ("text", "button"))
             and not any(p._has_passive_word(t) for t in p._announcement_texts(view))
         )

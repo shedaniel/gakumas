@@ -3362,8 +3362,9 @@ def inspect_produce_screen(
         is_memory_photo_select=bool(raw.get("is_memory_photo_select", False)),
         lesson_clear_target=lesson_clear_target,
         lesson_perfect_target=lesson_perfect_target,
-        battle_turns_left=(
-            int(raw["battle_turns_left"]) if raw.get("battle_turns_left") is not None else None
+        battle_turns_left=_resolve_battle_turns_left(
+            v,
+            int(raw["battle_turns_left"]) if raw.get("battle_turns_left") is not None else None,
         ),
     )
 
@@ -5390,10 +5391,60 @@ def _resolve_lesson_dial_score(v: View, *, is_perfect: bool, rust_val: float | N
     return float(rust_val) if rust_val is not None else None
 
 
+_TURNS_INLINE_RE = re.compile(r"残り[タ夕]ーン数?\s*(\d{1,2})(?!\s*(?:st|nd|rd|th|%))", re.IGNORECASE)
+_TURNS_LABEL_RE = re.compile(r"^残り[タ夕]ーン数?$")
+
+
+def _resolve_battle_turns_left(v: View, rust_val: int | None) -> int | None:
+    """Resolve `残りターン` without cross-element ordinal grabs (e.g. `残りターン` + `4th` -> 4).
+
+    When an element carries an inline count (`残りターン数 8`, `残りターン 12`), honor `rust_val`.
+    When `残りターン` is a standalone header label, accept only a pure 1–2 digit dial value
+    horizontally overlapping and immediately below that label (never an adjacent `1st`/`4th`).
+    """
+    for e in v.elements:
+        if _TURNS_INLINE_RE.search(_clean(e.text)):
+            return int(rust_val) if rust_val is not None else None
+    standalone = [
+        e for e in v.elements
+        if e.kind in ("text", "button")
+        and _TURNS_LABEL_RE.fullmatch(_clean(e.text))
+        and e.box[2] > 0
+        and e.box[3] > 0
+    ]
+    if not standalone:
+        return int(rust_val) if rust_val is not None else None
+    lbl = standalone[0]
+    lx0, ly0, lw, lh = lbl.box
+    lx1, ly1 = lx0 + lw, ly0 + lh
+    candidates: list[tuple[float, int]] = []
+    for e in v.elements:
+        if e is lbl or e.kind not in ("text", "button"):
+            continue
+        txt = _clean(e.text)
+        if not re.fullmatch(r"\d{1,2}", txt):
+            continue
+        val = int(txt)
+        if not (1 <= val <= 20):
+            continue
+        ex0, ey0, ew, eh = e.box
+        ex1 = ex0 + ew
+        if max(lx0, ex0) > min(lx1, ex1):
+            continue
+        dy = e.centre[1] - ly1
+        if ey0 >= ly0 and 0.0 < dy <= max(4.0 * lh, 0.08):
+            candidates.append((abs(e.centre[0] - lbl.centre[0]) + dy, val))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    return candidates[0][1]
+
+
 def parse_battle_hud(scene: Any) -> dict[str, Any]:
     """Parse battle HUD targets, remaining turns, rival score, and cues via Rust `gk-produce::screen`."""
     v = _as_view(scene) if scene is not None else View([], 0.0)
     out = dict(_rust.load().parse_battle_hud(v))
+    out["turns_left"] = _resolve_battle_turns_left(v, out.get("turns_left"))
     if out.get("is_lesson_cue") and not out.get("is_exam_cue"):
         out["clear_score"] = _resolve_lesson_dial_score(v, is_perfect=False, rust_val=out.get("clear_score"))
         out["perfect_score"] = _resolve_lesson_dial_score(v, is_perfect=True, rust_val=out.get("perfect_score"))
@@ -15634,6 +15685,68 @@ def _confirmed_lesson(state: ProduceState) -> tuple[int, Mapping[str, Any]] | No
     return pick_idx, action
 
 
+def _pending_final_retry_entry(
+    history: Sequence[Mapping[str, Any]],
+    state: ProduceState,
+) -> Mapping[str, Any] | None:
+    """Return confirmed W18 final-retry metadata that has not yet handed off to battle."""
+    if state.week < state.total_weeks:
+        return None
+    end = len(history)
+    while end:
+        ev = history[end - 1]
+        if _pre_lesson_transition(ev, state.week) or (
+            ev.get("screen") == "exam_ranking"
+            and not ev.get("dry_run")
+            and not ev.get("planned_tap")
+            and ev.get("week") in (state.week, None)
+            and (ev.get("recommendation") or {}).get("action") == "wait_exam_transition"
+        ):
+            end -= 1
+        else:
+            break
+    if end < 1:
+        return None
+    last = history[end - 1]
+    tap = last.get("planned_tap")
+    if (
+        last.get("dry_run")
+        or last.get("week") not in (state.week, None)
+        or not isinstance(tap, Mapping)
+        or tap.get("final_retry") is not True
+    ):
+        return None
+    rec = last.get("recommendation") or {}
+    action = rec.get("action")
+    label = _clean(str(tap.get("label") or ""))
+    if (
+        last.get("screen") == "setup_modal"
+        and action == "confirm_final_ticket"
+        and label in final_retry._CONFIRM_LABELS
+    ):
+        return {
+            "kind": "exam",
+            "exam_kind": "final",
+            "final_retry": True,
+            "label": str(tap.get("label") or ""),
+        }
+    pay = rec.get("payment")
+    if (
+        last.get("screen") in ("exam_ranking", "setup_modal")
+        and action == "retry_final"
+        and label == "再挑戦"
+        and isinstance(pay, Mapping)
+        and (pay.get("currency") == "free" or pay.get("amount") == 0)
+    ):
+        return {
+            "kind": "exam",
+            "exam_kind": "final",
+            "final_retry": True,
+            "label": str(tap.get("label") or ""),
+        }
+    return None
+
+
 def _pending_campaign_battle_entry(
     state: ProduceState,
     *,
@@ -15641,6 +15754,8 @@ def _pending_campaign_battle_entry(
 ) -> Mapping[str, Any] | None:
     """Return confirmed lesson/oikomi/exam metadata on `state.week` that has not yet handed off to battle."""
     history = [*state.prior_history, *state.history] if include_current_history else list(state.prior_history)
+    if (retry_entry := _pending_final_retry_entry(history, state)) is not None:
+        return retry_entry
     end = len(history)
     while end and _pre_lesson_transition(history[end - 1], state.week):
         end -= 1
@@ -15736,7 +15851,11 @@ def _verify_pending_campaign_battle_entry(
     if kind == "exam":
         if hud.get("is_lesson_cue"):
             return None
-        espec = produce_master.exam_spec(_infer_exam_kind(view, state), idol=state.idol or None)
+        inferred_kind = _infer_exam_kind(view, state)
+        expected_exam_kind = pending.get("exam_kind")
+        if expected_exam_kind and inferred_kind != expected_exam_kind:
+            return None
+        espec = produce_master.exam_spec(inferred_kind, idol=state.idol or None)
         if turns_left is not None and espec is not None and espec.turns > 0 and int(turns_left) != espec.turns:
             return None
         return pending
@@ -17104,6 +17223,9 @@ def _has_cleared_final_exam(state: ProduceState) -> bool:
     """Return True when `state` has already cleared the W18 Final Exam and is not in a pending
     final-retry flow."""
     if state.week < state.total_weeks or state.retry_context or state.retry_entry:
+        return False
+    pending = _pending_campaign_battle_entry(state, include_current_history=True)
+    if pending and pending.get("final_retry"):
         return False
     if state.post_produce:
         return True
@@ -20668,6 +20790,8 @@ async def produce_play(r: Run) -> str:
                                 "sp": bool(pending_battle.get("sp")),
                                 "pre_lesson": True,
                             }
+                        elif pending_battle.get("final_retry"):
+                            state.final_retries_used = max(state.final_retries_used, 1)
                         opening = "verified_battle_entry"
             if opening == "setup_modal" and not guard.classify(first_view).dangerous:
                 opening_info = inspect_produce_screen(first_view, guard=guard)

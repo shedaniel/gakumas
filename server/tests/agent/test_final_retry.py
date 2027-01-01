@@ -7,6 +7,7 @@ import pytest
 
 from gk.agent import final_retry as retry, produce
 from gk.agent.produce_guard import GuardBlocked, ProduceGuard
+from gk.agent.scene import El
 from test_produce import FakeProduceRun, _el, _view
 
 
@@ -2438,3 +2439,401 @@ def test_linked_opening_resume_chain_bonus_turns_tracked_deck_and_stamina_delta(
     missing_t13 = [r for r in build_rows() if r.get("turn") != 13]
     trace_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in missing_t13) + "\n")
     assert retry.linked_opening(tmp_path, state, trace_name, current_cfg, scope) is None
+
+
+def _wave77g_retry_intro_views(base_ts: float = 1000.0):
+    """Build hermetic views mirroring the Wave 77G W18 post-retry intro & Turn-1 deal."""
+    pitem_toast_badge = _view(
+        _el("button", "5回発動済み", 0.352, 0.339, 0.20, 0.031, state="primary"),
+        _el("button", "以降の試験開始時のみ、 やる気 +1 スコア上昇量増加3%", 0.204, 0.39, 0.593, 0.093, state="secondary"),
+        _el("text", "残りターン", 0.009, 0.004, 0.15, 0.022),
+        _el("text", "1st", 0.306, 0.005, 0.111, 0.04),
+        _el("text", "12", 0.033, 0.054, 0.128, 0.034),
+        _el("text", "1583%", 0.143, 0.058, 0.174, 0.037),
+        _el("text", "初星名刺ケース (白)", 0.344, 0.305, 0.326, 0.027),
+        ts=base_ts,
+    )
+    intro_frames = [
+        _view(
+            _el("button", "残りターン", 0.0, 0.0, 0.313, 0.031, state="secondary"),
+            _el("button", "ダンス", 0.109, 0.033, 0.198, 0.038, state="dim"),
+            _el("text", "12", 0.03, 0.049, 0.118, 0.041),
+            _el("text", "1583%", 0.146, 0.06, 0.167, 0.033),
+            _el("text", "スキルカード追加発動", 0.13, 0.282, 0.382, 0.033),
+            ts=base_ts + 1.0,
+        ),
+        _view(
+            _el("text", "残りターン", 0.011, 0.003, 0.148, 0.025),
+            _el("text", "1st", 0.311, 0.009, 0.104, 0.034),
+            _el("text", "Znd", 0.496, 0.015, 0.057, 0.015),
+            _el("text", "12", 0.037, 0.053, 0.106, 0.035),
+            _el("text", "32", 0.794, 0.164, 0.069, 0.028),
+            _el("text", "スキルカード追加発動", 0.156, 0.286, 0.378, 0.028),
+            ts=base_ts + 2.0,
+        ),
+        _view(
+            _el("button", "1st", 0.278, 0.002, 0.204, 0.129, state="primary"),
+            _el("button", "伝われ~~~っ！", 0.37, 0.844, 0.259, 0.041, state="secondary"),
+            _el("button", "+", 0.713, 0.903, 0.122, 0.069, state="dim"),
+            _el("text", "残りターン", 0.011, 0.003, 0.148, 0.025),
+            _el("text", "Znd", 0.5, 0.015, 0.054, 0.015),
+            ts=base_ts + 3.0,
+        ),
+    ]
+    ready_t1 = _view(
+        _el("button", "1st", 0.278, 0.002, 0.204, 0.129, state="primary"),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058, state="secondary"),
+        _el("button", "眠気", 0.069, 0.844, 0.265, 0.042, state="dim"),
+        _el("button", "伝われ~~~っ!", 0.37, 0.844, 0.259, 0.041, state="secondary"),
+        _el("text", "残りターン", 0.011, 0.003, 0.148, 0.025),
+        _el("text", "4th", 0.702, 0.007, 0.069, 0.023),
+        _el("text", "ダンス", 0.148, 0.043, 0.089, 0.023),
+        _el("text", "12", 0.037, 0.053, 0.106, 0.034),
+        _el("text", "1583%", 0.143, 0.058, 0.172, 0.037),
+        _el("text", "32", 0.793, 0.164, 0.072, 0.028),
+        _el("text", "きらきら紙吹雪", 0.7, 0.859, 0.202, 0.024),
+        El("tile", (0.067, 0.691, 0.267, 0.171), "", tile_class="card"),
+        El("tile", (0.367, 0.69, 0.267, 0.168), "", tile_class="card"),
+        El("tile", (0.667, 0.691, 0.269, 0.166), "", tile_class="card"),
+        ts=base_ts + 4.0,
+    )
+    return pitem_toast_badge, intro_frames, ready_t1
+
+
+def test_wave77g_post_final_retry_battle_intro_transition_and_fail_closed():
+    """Wave 77G: confirmed W18 final retries (ticket modal or direct free) unlock the bounded
+    `in-produce transition` budget on battle-intro/Turn-1-deal frames while keeping unconfirmed,
+    non-retry, post-handoff, dialog, and unrelated unknown screens strictly fail-closed."""
+    guard = ProduceGuard()
+    _, intro_frames, _ = _wave77g_retry_intro_views()
+    confirm_history = [
+        {
+            "step": 118, "week": 18, "screen": "lesson_or_exam", "dry_run": False,
+            "recommendation": {"action": "handoff_battle"}, "planned_tap": None,
+        },
+        {
+            "step": 119, "week": 18, "screen": "exam_ranking", "dry_run": False,
+            "recommendation": {"action": "retry_final", "payment": {"currency": "retry_allowance", "amount": 1}},
+            "planned_tap": {"label": "再挑戦", "point": [0.16, 0.88], "final_retry": True},
+        },
+        {
+            "step": 120, "week": 18, "screen": "exam_ranking", "dry_run": False,
+            "recommendation": {"action": "wait_exam_transition"}, "planned_tap": None,
+        },
+        {
+            "step": 121, "week": 18, "screen": "setup_modal", "dry_run": False,
+            "recommendation": {"action": "confirm_final_ticket", "payment": {"currency": "item-produce_continue-1", "amount": 1}},
+            "planned_tap": {"label": "決定", "point": [0.70, 0.91], "final_retry": True},
+        },
+        {
+            "step": 122, "week": 18, "screen": "exam_ranking", "dry_run": False,
+            "recommendation": {"action": "wait_exam_transition"}, "planned_tap": None,
+        },
+        {
+            "step": 123, "week": 18, "screen": "unknown", "dry_run": False,
+            "wait_kind": "loading/transition", "recommendation": None, "planned_tap": None,
+        },
+        {
+            "step": 124, "week": 18, "screen": "popup_reward", "dry_run": False,
+            "recommendation": {"action": "wait_reward_transition", "cues": ["pitem_popup"]}, "planned_tap": None,
+        },
+    ]
+    st_ticket = produce.ProduceState(run_id="w77g-ticket", idol=IDOL, week=18, dry_run=False, history=list(confirm_history))
+    pending = produce._pending_campaign_battle_entry(st_ticket, include_current_history=True)
+    assert pending == {"kind": "exam", "exam_kind": "final", "final_retry": True, "label": "決定"}
+    assert produce._has_cleared_final_exam(st_ticket) is False
+    for frame in intro_frames:
+        assert produce._is_battle_entry_transition(frame, st_ticket, danger=guard.classify(frame)) is True
+
+    # Direct one-step free retry (no confirm modal) also matches.
+    st_free = produce.ProduceState(
+        run_id="w77g-free", idol=IDOL, week=18, dry_run=False,
+        history=[
+            {
+                "step": 1, "week": 18, "screen": "exam_ranking", "dry_run": False,
+                "recommendation": {"action": "retry_final", "payment": {"currency": "free", "amount": 0}},
+                "planned_tap": {"label": "再挑戦", "point": [0.16, 0.88], "final_retry": True},
+            },
+            {
+                "step": 2, "week": 18, "screen": "exam_ranking", "dry_run": False,
+                "recommendation": {"action": "wait_exam_transition"}, "planned_tap": None,
+            },
+        ],
+    )
+    assert produce._pending_campaign_battle_entry(st_free, include_current_history=True) == {
+        "kind": "exam", "exam_kind": "final", "final_retry": True, "label": "再挑戦",
+    }
+    assert produce._is_battle_entry_transition(intro_frames[2], st_free, danger=guard.classify(intro_frames[2])) is True
+
+    # Fail-closed: unconfirmed non-free retry, keep_final, post-handoff, dry_run, wrong week, dialog, unrelated unknown.
+    st_unconfirmed = produce.ProduceState(run_id="w77g-unconf", idol=IDOL, week=18, dry_run=False, history=confirm_history[:3])
+    assert produce._pending_campaign_battle_entry(st_unconfirmed, include_current_history=True) is None
+    assert produce._is_battle_entry_transition(intro_frames[0], st_unconfirmed, danger=guard.classify(intro_frames[0])) is False
+
+    st_keep = produce.ProduceState(
+        run_id="w77g-keep", idol=IDOL, week=18, dry_run=False,
+        history=[{
+            "step": 1, "week": 18, "screen": "exam_ranking", "dry_run": False,
+            "recommendation": {"action": "keep_final"}, "planned_tap": {"label": "次へ", "point": [0.5, 0.88]},
+        }],
+    )
+    assert produce._pending_campaign_battle_entry(st_keep, include_current_history=True) is None
+    assert produce._has_cleared_final_exam(st_keep) is True
+
+    st_handed_off = produce.ProduceState(
+        run_id="w77g-done", idol=IDOL, week=18, dry_run=False,
+        history=[*confirm_history, {"step": 125, "week": 18, "screen": "lesson_or_exam", "dry_run": False,
+                                    "recommendation": {"action": "handoff_battle"}, "planned_tap": None}],
+    )
+    assert produce._pending_campaign_battle_entry(st_handed_off, include_current_history=True) is None
+
+    st_dry = produce.ProduceState(
+        run_id="w77g-dry", idol=IDOL, week=18, dry_run=True,
+        history=[{**confirm_history[3], "dry_run": True}],
+    )
+    assert produce._pending_campaign_battle_entry(st_dry, include_current_history=True) is None
+
+    st_midterm = produce.ProduceState(run_id="w77g-w10", idol=IDOL, week=10, dry_run=False, history=list(confirm_history))
+    assert produce._pending_campaign_battle_entry(st_midterm, include_current_history=True) is None
+
+    v_dialog = _view(
+        _el("dialog", "確認", 0.1, 0.3, 0.8, 0.4),
+        _el("text", "残りターン", 0.011, 0.003, 0.148, 0.025),
+    )
+    assert produce._is_battle_entry_transition(v_dialog, st_ticket, danger=guard.classify(v_dialog)) is False
+
+    v_unrelated = _view(_el("text", "謎の画面", 0.2, 0.4, 0.4, 0.05))
+    assert produce._is_battle_entry_transition(v_unrelated, st_ticket, danger=guard.classify(v_unrelated)) is False
+
+
+def test_wave77g_passive_pitem_toast_primary_trigger_count_badge():
+    """Wave 77G: passive P-item toasts carrying a blue `N回発動済み` primary pill badge wait as
+    `wait_reward_transition` rather than burning `no_tap_streak`, while any actionable primary
+    button (`OK`/`閉じる`) keeps the toast fail-closed."""
+    pitem_toast_badge, _, _ = _wave77g_retry_intro_views()
+    st = produce.ProduceState(run_id="w77g-toast", idol=IDOL, week=18, dry_run=False)
+    rep = produce.scout_scene(pitem_toast_badge, st)
+    assert rep["screen"] == "popup_reward"
+    assert rep["planned_tap"] is None
+    assert rep["recommendation"]["action"] == "wait_reward_transition"
+    assert rep["recommendation"]["reason"] == "passive P-item trigger toast"
+
+    with_action_primary = _view(
+        *pitem_toast_badge.elements,
+        _el("button", "OK", 0.4, 0.88, 0.2, 0.05, state="primary"),
+        ts=pitem_toast_badge.ts + 1.0,
+    )
+    rep_action = produce.scout_scene(with_action_primary, st)
+    assert rep_action["recommendation"]["action"] != "wait_reward_transition"
+
+
+def test_wave77g_in_session_retry_battle_intro_reaches_attempt2_handoff(tmp_path, monkeypatch):
+    """Wave 77G: in-session post-`再挑戦`→`決定` battle intro with >4 consecutive `unknown`
+    frames waits via `in-produce transition` (never stopping at 4/4) and enters Attempt 2,
+    while 4 genuinely unrelated unknown frames still stop safely at 4/4."""
+    calls = []
+
+    def start(_dir, state, _screen):
+        state.campaign_origin = "w77g-in-session"
+        state.week = state.total_weeks
+        state.stats = {"vo": 1361, "da": 928, "vi": 2422}
+
+    async def battle(r, think, **kw):
+        calls.append((kw["drinks"], kw["battle_spec"]["kind"]))
+        r.battle_result = {
+            "outcome": "合格", "stamina": 9, "is_lesson": False, "drinks": [],
+            "entry": {
+                "mults": {"vo": 11.3, "da": 9.24, "vi": 19.85}, "stage_key": "produce-final",
+                "idol": IDOL, "from_turn": 1, "turns": ["vo", "da", "vi"] * 4,
+                "deck": ["存在感+"], "rules": {"items": []}, "stamina": 42,
+                "drinks": ["初星水"], "saved": time.time(),
+            },
+        }
+        return "合格"
+
+    monkeypatch.setattr(produce, "_resume_challenge", start)
+    monkeypatch.setattr(produce.road, "play_battle", battle)
+    monkeypatch.setattr(retry, "_evaluate", forecast)
+
+    pitem_toast, intro_frames, ready_t1 = _wave77g_retry_intro_views()
+    def make_confirm_modal():
+        return _view(
+            _el("dialog", "再挑戦確認", 0.1, 0.45),
+            _el("text", "再挑戦チケットを1枚消費して再挑戦しますか？", 0.2, 0.58),
+            _el("button", "キャンセル", 0.12, 0.88, state="secondary"),
+            _el("button", "決定", 0.55, 0.88, state="primary"),
+            ts=time.time(),
+        )
+    blank_loading = _view(ts=time.time())
+    # 6 consecutive battle-intro / Turn-1-deal frames (> UNKNOWN_STRICT_MAX_RETRIES = 4).
+    six_intro = [
+        _view(*intro_frames[i % len(intro_frames)].elements, ts=2000.0 + i)
+        for i in range(6)
+    ]
+    r = Fresh(
+        [
+            ready_t1,
+            ranking(TICKET),
+            ranking(TICKET, shift=0.05),
+            make_confirm_modal(),
+            make_confirm_modal(),
+            ranking(TICKET),
+            blank_loading,
+            pitem_toast,
+            *six_intro,
+            ready_t1,
+            ranking(TICKET),
+        ],
+        args={"dry_run": "0", "idol": IDOL, "max_steps": "20"},
+        data_dir=tmp_path,
+    )
+    asyncio.run(produce.produce_play(r))
+    assert [a[0] for a in r.taps] == ["再挑戦", "決定", "次へ"]
+    assert calls == [([], "final"), (["初星水"], "final")]
+    saved = json.loads(next((tmp_path / "produce/runs").glob("*.json")).read_text())
+    intro_rows = [h for h in saved["history"] if h.get("wait_kind") == "in-produce transition"]
+    assert len(intro_rows) == 6
+    toast_rows = [h for h in saved["history"] if (h.get("recommendation") or {}).get("reason") == "passive P-item trigger toast"]
+    assert len(toast_rows) == 1
+
+    # Negative (fail-closed): 4 unrelated unknown screens (no battle intro markers) after confirm still stop at 4/4.
+    d_bad = tmp_path / "unrelated_stop"
+    calls.clear()
+    unrelated = [_view(_el("text", f"不明な画面{i}", 0.2, 0.4, 0.4, 0.05), ts=3000.0 + i) for i in range(5)]
+    r_bad = Fresh(
+        [
+            ready_t1,
+            ranking(TICKET),
+            ranking(TICKET, shift=0.05),
+            make_confirm_modal(),
+            make_confirm_modal(),
+            *unrelated,
+        ],
+        args={"dry_run": "0", "idol": IDOL, "max_steps": "15"},
+        data_dir=d_bad,
+    )
+    out_bad = asyncio.run(produce.produce_play(r_bad))
+    assert "stopped safely on unknown screen" in out_bad
+    assert calls == [([], "final")]
+
+
+def test_wave77g_resume_campaign_after_confirmed_final_retry_enters_attempt2(tmp_path, monkeypatch):
+    """Wave 77G: `resume_campaign` on a run stopped during post-`再挑戦`→`決定` intro enters
+    W18 Final Attempt 2 Turn 1 cleanly (with `final_retries_used=1`), while lesson/midterm/Turn-2+
+    screens and `resume_exam` fail closed."""
+    _, _, ready_t1 = _wave77g_retry_intro_views()
+    origin_id = "20270101-095402-初-legend-retry-parent"
+    kotone = "藤田ことね【ガラクタロード】"
+    parent = produce.ProduceState(
+        run_id=origin_id,
+        campaign_origin=origin_id,
+        idol=kotone,
+        plan="ロジック",
+        known_plan="ロジック",
+        specialty="やる気",
+        family="card_play_aggressive",
+        dry_run=False,
+        status="stopped",
+        week=18,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=12,
+        max_stamina=33,
+        p_points=363,
+        stats={"vo": 1103, "da": 1647, "vi": 1869},
+        deck=["存在感+"],
+        items=["夢中にさせる輝き"],
+        drinks=["センブリソーダ"],
+        final_retries_used=1,
+        last_battle_spec={"kind": "final", "week": 18, "turns": 12},
+        history=[
+            {
+                "step": 118, "week": 18, "screen": "lesson_or_exam", "dry_run": False,
+                "recommendation": {"action": "handoff_battle"}, "planned_tap": None,
+            },
+            {
+                "step": 119, "week": 18, "screen": "exam_ranking", "dry_run": False,
+                "recommendation": {"action": "retry_final", "payment": {"currency": "retry_allowance", "amount": 1}},
+                "planned_tap": {"label": "再挑戦", "point": [0.16, 0.88], "final_retry": True},
+            },
+            {
+                "step": 121, "week": 18, "screen": "setup_modal", "dry_run": False,
+                "recommendation": {"action": "confirm_final_ticket", "payment": {"currency": "item-produce_continue-1", "amount": 1}},
+                "planned_tap": {"label": "決定", "point": [0.70, 0.91], "final_retry": True},
+            },
+            {
+                "step": 122, "week": 18, "screen": "exam_ranking", "dry_run": False,
+                "recommendation": {"action": "wait_exam_transition"}, "planned_tap": None,
+            },
+            {
+                "step": 124, "week": 18, "screen": "popup_reward", "dry_run": False,
+                "recommendation": {"action": "wait_reward_transition", "cues": ["pitem_popup"]}, "planned_tap": None,
+            },
+            {
+                "step": 130, "week": 18, "screen": "unknown", "dry_run": False,
+                "wait_kind": "unknown screen", "recommendation": None, "planned_tap": None,
+            },
+        ],
+    )
+    produce.save_run(tmp_path, parent)
+
+    # 1. Dry-run preflight matches cleanly.
+    r_dry = Fresh(
+        [ready_t1],
+        args={"dry_run": "1", "idol": kotone, "plan": "ロジック", "resume_campaign": origin_id, "max_steps": "1"},
+        data_dir=tmp_path,
+    )
+    assert asyncio.run(produce.produce_play(r_dry)) == "dry_run: matching campaign checkpoint"
+
+    # 2. Fail-closed: lesson HUD, midterm HUD, Turn-2+ exam, and resume_exam are rejected.
+    lesson_hud = _view(
+        _el("button", "残りターン数 8", 0.028, 0.022, 0.222, 0.073, state="dim"),
+        _el("button", "SKIP", 0.87, 0.581, 0.104, 0.058, state="secondary"),
+        _el("text", "CLEARまで", 0.422, 0.073, 0.157, 0.021),
+        El("tile", (0.065, 0.69, 0.267, 0.17), "存在感+", tile_class="card"),
+        ts=time.time(),
+    )
+    turn11_hud = _view(
+        _el("text", "最終試験", 0.2, 0.12),
+        _el("text", "残りターン 11", 0.05, 0.04),
+        _el("button", "SKIP", 0.85, 0.58, state="secondary"),
+        ts=time.time(),
+    )
+    for bad_view in (lesson_hud, turn11_hud):
+        r_bad = Fresh(
+            [bad_view],
+            args={"dry_run": "0", "idol": kotone, "plan": "ロジック", "resume_campaign": origin_id, "max_steps": "1"},
+            data_dir=tmp_path,
+        )
+        assert asyncio.run(produce.produce_play(r_bad)) == "stopped safely: expected an in-Produce map or reward"
+
+    r_exam = Fresh(
+        [ready_t1],
+        args={"dry_run": "0", "idol": kotone, "plan": "ロジック", "resume_exam": origin_id, "max_steps": "1"},
+        data_dir=tmp_path,
+    )
+    assert "exam verification failed" in asyncio.run(produce.produce_play(r_exam))
+
+    # 3. Live resume_campaign enters Attempt 2 Turn 1 and preserves final_retries_used=1.
+    handoffs = []
+
+    async def fake_battle(r, think, **kw):
+        handoffs.append(kw)
+        r.battle_result = {"outcome": "合格", "is_lesson": False, "stamina": 20, "drinks": []}
+        return "合格"
+
+    monkeypatch.setattr(produce.road, "play_battle", fake_battle)
+    r_live = Fresh(
+        [ready_t1],
+        args={"dry_run": "0", "idol": kotone, "plan": "ロジック", "resume_campaign": origin_id, "max_steps": "1"},
+        data_dir=tmp_path,
+    )
+    asyncio.run(produce.produce_play(r_live))
+    assert len(handoffs) == 1
+    assert handoffs[0]["is_lesson"] is False
+    assert handoffs[0]["battle_spec"]["kind"] == "final"
+    assert handoffs[0]["battle_spec"]["week"] == 18
+    new_files = sorted((tmp_path / "produce/runs").glob("*.json"), key=lambda p: p.stat().st_mtime)
+    resumed_saved = json.loads(new_files[-1].read_text())
+    assert resumed_saved["campaign_parent"] == origin_id
+    assert resumed_saved["final_retries_used"] == 1
