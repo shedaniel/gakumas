@@ -1426,6 +1426,9 @@ def test_shield_check_keeps_added_turn_extra_play(tmp_path, monkeypatch):
     opening = hud(1, 13, deck[:4])
     before = hud(2, 13, deck[1:4])
     after = hud(2, 26, deck[2:4])
+    # Wave 76R: 142 -> 26 is a >50% drop, so `_verify_shield` requires multi-frame corroboration.
+    monkeypatch.setattr(road, "_read_shield_once", AsyncMock(return_value=26))
+    monkeypatch.setattr(road, "nap", AsyncMock())
     _, _, rows = _run_scripted_battle(
         tmp_path, monkeypatch, deck=deck, statuses={"好印象": {"n": 29}, "やる気": {"n": 130}},
         huds=[opening, opening, opening, before, after, after.copy(), None], later={},
@@ -7414,3 +7417,101 @@ def test_wave72g_paused4_resume_lesson_ready(tmp_path, monkeypatch):
     assert lesson_hud.lesson_boxes(frame) is not None
     assert road.lesson_position(7, 8) == 2
     assert road.lesson_trace_fits(trace_file, now=2, total=8, spec=saved["last_battle_spec"]) is True
+
+
+def test_sharp_genki_drop_requires_corroboration_before_mirror_overwrite(monkeypatch):
+    """Wave 76R: an uncorroborated single-frame >50% downward HUD `genki` drop (such as W18
+    `1,227 -> 22` or non-substring `213 -> 42`) must never overwrite `sim.genki` or launch
+    a corrupted lookahead guess, while multi-frame corroboration, authoritative status-panel
+    confirmation, ordinary shield consumption, and already-simulated shield spend stay allowed."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import numpy as np
+    from gk.exam.effects import load_cards
+
+    m = road.Mirror(["私がスター", "届いて！+"], [10.0] * 12, 40, load_cards())
+
+    # 1. Single-frame uncorroborated >50% drops (substring and non-substring) are rejected.
+    for before, dropped in ((1227, 22), (213, 42), (341, 92), (92, 13), (100, 0)):
+        m.s.genki = before
+        assert road.plausible_genki(dropped, m.s) is True
+        m.sync_hud(None, {"hp": 23, "genki": dropped})
+        assert m.s.genki == before
+        # A status panel without an authoritative `元気` count does NOT corroborate the drop.
+        m.sync_hud({"やる気": {"n": 118}}, {"hp": 23, "genki": dropped})
+        assert m.s.genki == before
+
+    # 2. Lookahead `turn_change_guess` also ignores uncorroborated >50% drops.
+    m.s.genki = 1227
+    guess = road.turn_change_guess(
+        m.s, {"hp": 23, "genki": 22, "score": 41781, "turns_left": 3, "hand": []}, 12, False
+    )
+    assert guess is not None and guess.genki == 1227
+
+    # 3. `_verify_shield` multi-frame checks on `1227 -> 22`.
+    frame = np.zeros((80, 100, 3), np.uint8)
+    box = (10, 12, 28, 22)
+    monkeypatch.setattr(road, "_hud_roi_boxes", lambda r, h, f: {"genki": box})
+    monkeypatch.setattr(road, "shield_digits", lambda f, b: None)
+
+    async def fake_nap(_r, _secs):
+        return None
+
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    def crops(val):
+        if val is None:
+            return {"genki": [], "genki_inv": []}
+        return {"genki": [{"text": str(val)}], "genki_inv": [{"text": str(val)}]}
+
+    # 3a. Transient glitch: fresh frame 1 recovers true `1227` -> 1 frame suffices, mirror stays 1227.
+    run_recover = SimpleNamespace(frame=AsyncMock(return_value=frame))
+    monkeypatch.setattr(road, "ocr_regions", AsyncMock(return_value=crops(1227)))
+    checked = asyncio.run(road._verify_shield(run_recover, {"hp": 23, "genki": 22, "frame": frame}, 1227))
+    assert run_recover.frame.await_count == 1
+    assert checked["genki"] == 1227 and checked["genki_verified"] is True and not checked["genki_conflict"]
+    m.s.genki = 1227
+    m.sync_hud(None, checked)
+    assert m.s.genki == 1227
+
+    # 3b. Uncorroborated 1-frame sharp drop: frame 1 reads `22`, frame 2 disagrees (`1227` or unreadable) -> fail closed.
+    for second_val in (1227, None):
+        run_disagree = SimpleNamespace(frame=AsyncMock(return_value=frame))
+        monkeypatch.setattr(road, "ocr_regions", AsyncMock(side_effect=[crops(22), crops(second_val)]))
+        checked = asyncio.run(road._verify_shield(run_disagree, {"hp": 23, "genki": 22, "frame": frame}, 1227))
+        assert run_disagree.frame.await_count == 2
+        assert checked["genki"] is None and checked["genki_conflict"] is True and checked["genki_verified"] is False
+        m.s.genki = 1227
+        m.sync_hud(None, checked)
+        assert m.s.genki == 1227
+        assert road.status_check_due(m.s, checked, 10, set(), 9, None) == "元気 unresolved"
+
+    # 3c. Multi-frame corroboration: two independent fresh frames agree on `22` (or `0`) -> accepted.
+    for confirmed in (22, 0):
+        run_confirm = SimpleNamespace(frame=AsyncMock(return_value=frame))
+        monkeypatch.setattr(road, "ocr_regions", AsyncMock(side_effect=[crops(confirmed), crops(confirmed)]))
+        checked = asyncio.run(road._verify_shield(run_confirm, {"hp": 23, "genki": confirmed, "frame": frame}, 1227))
+        assert run_confirm.frame.await_count == 2
+        assert checked["genki"] == confirmed and checked["genki_verified"] is True and not checked["genki_conflict"]
+        m.s.genki = 1227
+        m.sync_hud(None, checked)
+        assert m.s.genki == confirmed
+
+    # 4. Authoritative status-panel confirmation updates `m.s.genki`; mismatched status does not.
+    m.s.genki = 1227
+    m.sync_status({"元気": {"n": 1227}}, 23, 22)
+    assert m.s.genki == 1227
+    m.sync_status({"元気": {"n": 22}}, 23, 22)
+    assert m.s.genki == 22
+
+    # 5. Legitimate ordinary shield consumption (<=50% or low shield) and already-simulated drops stay immediate.
+    run_unused = SimpleNamespace(frame=AsyncMock())
+    for before, after in ((100, 80), (100, 50), (30, 26), (12, 4), (0, 0)):
+        m.s.genki = before
+        hud = {"hp": 23, "genki": after}
+        checked = asyncio.run(road._verify_shield(run_unused, hud, m.s.genki))
+        assert checked is hud
+        m.sync_hud(None, checked)
+        assert m.s.genki == after
+    run_unused.frame.assert_not_awaited()

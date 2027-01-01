@@ -2253,3 +2253,188 @@ def test_farm_mode_keeps_ticket_and_rechecks_on_authorization(tmp_path, monkeypa
     st.run_mode = "farm"
     report, fresh = plan(st, tmp_path, ranking())
     assert authorize(st, tmp_path, report, fresh)["payment"]["currency"] == "free"
+
+
+def test_linked_opening_resume_chain_bonus_turns_tracked_deck_and_stamina_delta(tmp_path):
+    """Wave 76R: `linked_opening` recovers the verified T1 `pile_scan` opening across a
+    multi-segment `resume_exam` chain (`S2 -> S2b -> S3`) when:
+    - S3 resumes on an added bonus turn (`from_turn=14`, 15 turns total, same-turn dial jump `1 -> 2`),
+    - Produce's tracked deck length drifted from the verified T1 `pile_scan` deck, and
+    - a battle-start fixed-stamina item shifted opening stamina by ±1,
+    while failing closed on wrong campaign, mismatched idol/drinks/mults/customs, >±1 stamina,
+    unverified/unrelated deck divergence, or corrupted bonus-turn schedules."""
+    from gk.exam import traces
+
+    origin = "20270101-004030-初-legend-test"
+    s2_id = "20270101-010957-初-legend-auto"
+    s2b_id = "20270101-023231-初-legend-test"
+    s3_id = "20270101-025408-初-legend-test"
+    idol = "藤田ことね【ガラクタロード】"
+    trace_name = f"{idol}-produce-final-1798768397.jsonl"
+    turns = ["da", "vo", "da", "vi", "da", "vi", "vo", "da", "da", "vo", "vi", "da"]
+    mults = {"vo": 8.66, "da": 18.5, "vi": 15.03}
+    drinks = ["パワフル漢方ドリンク", "ミックススムージー", "リカバリドリンク"]
+    scanned_deck = [
+        "がむしゃら", "ワクワクが止まらない+", "気まぐれハート+",
+        "届いて！+", "きらきら紙吹雪+", "ゆめみごこち+",
+        "成長痛+", "イメトレ", "伝われ～～～っ！+",
+    ]
+    tracked_deck = [
+        "がむしゃら", "ワクワクが止まらない+", "気まぐれハート+",
+        "届いて！+", "きらきら紙吹雪+", "ゆめみごこち+",
+        "成長痛+", "イメトレ", "眠気", "おアツイ視線+",
+    ]
+    variant = {"effects": [{"kind": "value", "line": "やる気消費2", "to": "やる気消費1"}], "source": "master"}
+    custom_receipts = {"きらきら紙吹雪+": {"variant": variant, "slot": [2, 7], "copies": 1}}
+    custom_instances = {"5": {"name": "きらきら紙吹雪+", "record": variant, "slot": [2, 7], "basis": "pile_text"}}
+
+    opening_cfg = {
+        "stage_key": "produce-final",
+        "idol": idol,
+        "from_turn": 1,
+        "saved": 1798768393.0,
+        "stamina": 32,
+        "drinks": drinks,
+        "deck": scanned_deck,
+        "mults": mults,
+        "turns": turns,
+        "challenge": {"items": ["メイクアップミラー"], "counts": {"cards_acquired": 21}},
+        "custom_instances": custom_instances,
+        "deck_read": {
+            "opening": True,
+            "complete": True,
+            "source": "piles",
+            "turn_at_scan": 1,
+            "tab_count": len(scanned_deck),
+            "observed_count": len(scanned_deck),
+            "permanent_inventory": {"status": "unknown", "reason": "inconsistent_opening",
+                                    "tracked_count": len(tracked_deck)},
+        },
+    }
+    current_cfg = dict(
+        opening_cfg,
+        saved=1798772111.0,
+        from_turn=14,
+        turns=["?"] * 13 + ["da", "da"],
+        stamina=29,
+        drinks=[],
+        deck_read=dict(opening_cfg["deck_read"], opening=False, turn_at_scan=14),
+    )
+
+    runs_path = tmp_path / "produce" / "runs"
+    runs_path.mkdir(parents=True)
+    s2_run = {
+        "run_id": s2_id, "campaign_origin": origin, "campaign_parent": origin,
+        "campaign_sources": [origin], "idol": idol, "dry_run": False, "status": "failed",
+        "started_at": 1798765797.0, "updated_at": 1798768789.0,
+        "stamina": 33, "drinks": drinks, "deck": tracked_deck,
+        "last_battle_spec": {"kind": "final"},
+        "history": [{"screen": "lesson_or_exam"}],
+    }
+    s2b_run = {
+        "run_id": s2b_id, "campaign_origin": origin, "campaign_parent": s2_id,
+        "campaign_sources": [origin, s2_id], "idol": idol, "dry_run": False, "status": "failed",
+        "started_at": 1798770751.0, "updated_at": 1798770823.0,
+        "stamina": 29, "drinks": [], "deck": tracked_deck,
+        "last_battle_spec": {"kind": "final"},
+        "history": [{"screen": "lesson_or_exam"}],
+    }
+    (runs_path / f"{s2_id}.json").write_text(json.dumps(s2_run, ensure_ascii=False))
+    (runs_path / f"{s2b_id}.json").write_text(json.dumps(s2b_run, ensure_ascii=False))
+
+    traces_dir = tmp_path / "road" / "traces"
+    traces_dir.mkdir(parents=True)
+    trace_path = traces_dir / trace_name
+    snap_path = traces.snapshot_path(trace_path)
+    snap_path.write_text(json.dumps(opening_cfg, ensure_ascii=False))
+
+    def build_rows():
+        out = [
+            {"t": 1798768400.0 + t * 20, "turn": t, "turns_left": 13 - t,
+             "type": turns[t - 1], "mult": round(100 * mults[turns[t - 1]]),
+             "hud": {"hp": 32, "score": t * 1000}, "play": "イメトレ"}
+            for t in range(1, 13)
+        ]
+        out.extend([
+            {"t": 1798768758.0, "turn": 13, "turns_left": 1, "type": "da", "mult": 1850,
+             "hud": {"hp": 27, "score": 76148}, "play": "眠気"},
+            {"t": 1798768773.0, "turn": 14, "turns_left": 1, "type": "da", "mult": 1850,
+             "hud": {"hp": 29, "score": 78350}, "play": "成長痛+"},
+            {"kind": "resume", "t": 1798772117.0, "turn": 14, "turns_left": 2},
+            {"t": 1798772121.0, "turn": 14, "turns_left": 2, "type": "da", "mult": 1850,
+             "hud": {"hp": 29, "score": 78350}, "play": "きらきら紙吹雪+"},
+            {"t": 1798772145.0, "turn": 15, "turns_left": 1, "type": "da", "mult": 1850,
+             "hud": {"hp": 29, "score": 143267}, "play": "届いて！+"},
+        ])
+        return out
+
+    trace_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in build_rows()) + "\n")
+
+    state = produce.ProduceState(
+        run_id=s3_id, idol=idol, started_at=1798772048.0,
+        campaign_origin=origin, campaign_parent=s2b_id,
+        campaign_sources=[origin, s2_id, s2b_id],
+        custom_receipts=custom_receipts,
+    )
+    scope = (origin, (origin, s2_id, s2b_id))
+
+    # Positive: S2 -> S2b -> S3 recovers authentic T1 opening with ±1 stamina and tracked/scanned deck delta.
+    recovered = retry.linked_opening(tmp_path, state, trace_name, current_cfg, scope)
+    assert recovered is not None
+    entry, started = recovered
+    assert entry["from_turn"] == 1 and entry["stamina"] == 32
+    assert len(entry["deck"]) == len(scanned_deck) and entry["drinks"] == drinks
+    assert started == s2_run["started_at"]
+
+    # Positive: +1 battle-start stamina delta is also accepted.
+    snap_path.write_text(json.dumps(dict(opening_cfg, stamina=34), ensure_ascii=False))
+    assert retry.linked_opening(tmp_path, state, trace_name, current_cfg, scope) is not None
+    snap_path.write_text(json.dumps(opening_cfg, ensure_ascii=False))
+
+    # Negative (fail-closed): wrong campaign, idol, drinks, custom receipts, or mults.
+    assert retry.linked_opening(tmp_path, state, trace_name, current_cfg, ("wrong-origin", scope[1])) is None
+    assert retry.linked_opening(tmp_path, state, trace_name, dict(current_cfg, idol="other"), scope) is None
+    assert retry.linked_opening(tmp_path, state, trace_name, dict(current_cfg, mults={"vo": 1, "da": 1, "vi": 1}), scope) is None
+    state_no_custom = produce.ProduceState(
+        run_id=s3_id, idol=idol, started_at=1798772048.0,
+        campaign_origin=origin, campaign_parent=s2b_id, campaign_sources=[origin, s2_id, s2b_id],
+    )
+    assert retry.linked_opening(tmp_path, state_no_custom, trace_name, current_cfg, scope) is None
+
+    # Negative: stamina delta > 1 fails closed.
+    for bad_hp in (31, 35, 0):
+        snap_path.write_text(json.dumps(dict(opening_cfg, stamina=bad_hp), ensure_ascii=False))
+        assert retry.linked_opening(tmp_path, state, trace_name, current_cfg, scope) is None
+    snap_path.write_text(json.dumps(opening_cfg, ensure_ascii=False))
+
+    # Negative: mismatched drinks fails closed.
+    snap_path.write_text(json.dumps(dict(opening_cfg, drinks=drinks[:2]), ensure_ascii=False))
+    assert retry.linked_opening(tmp_path, state, trace_name, current_cfg, scope) is None
+    snap_path.write_text(json.dumps(opening_cfg, ensure_ascii=False))
+
+    # Negative: divergent deck length without verified T1 piles scan, wrong tracked_count, or low overlap fails closed.
+    for bad_opening in (
+        dict(opening_cfg, deck_read=dict(opening_cfg["deck_read"], source="tracked")),
+        dict(opening_cfg, deck_read=dict(opening_cfg["deck_read"], permanent_inventory={"tracked_count": 99})),
+        dict(opening_cfg, deck=[f"別カード{i}" for i in range(9)],
+             deck_read=dict(opening_cfg["deck_read"], tab_count=9, observed_count=9)),
+    ):
+        snap_path.write_text(json.dumps(bad_opening, ensure_ascii=False))
+        assert retry.linked_opening(tmp_path, state, trace_name, current_cfg, scope) is None
+    snap_path.write_text(json.dumps(opening_cfg, ensure_ascii=False))
+
+    # Negative: corrupted bonus-turn schedule (unproved extra turn, wrong bonus type, or early same-turn jump).
+    assert retry.linked_opening(
+        tmp_path, state, trace_name, dict(current_cfg, turns=["?"] * 13 + ["da", "da", "da"]), scope
+    ) is None
+    assert retry.linked_opening(
+        tmp_path, state, trace_name, dict(current_cfg, turns=["?"] * 13 + ["vo", "da"]), scope
+    ) is None
+    early_rows = [r for r in build_rows() if not r.get("kind")]
+    bad_early_jump = early_rows[:3] + [
+        {"t": 1798768470.0, "turn": 3, "turns_left": 11, "type": "da", "mult": 1850, "play": "イメトレ"},
+    ] + early_rows[3:]
+    assert retry._verified_final_schedule(opening_cfg, current_cfg, bad_early_jump) is False
+    missing_t13 = [r for r in build_rows() if r.get("turn") != 13]
+    trace_path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in missing_t13) + "\n")
+    assert retry.linked_opening(tmp_path, state, trace_name, current_cfg, scope) is None

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import copy
 import hashlib
 import json
@@ -977,12 +978,13 @@ def _verified_final_schedule(opening, current, plays):
     original, now = opening["turns"], current["turns"]
     first = current["from_turn"]
     if (not isinstance(original, list) or not isinstance(now, list)
-            or len(original) != 12 or len(now) != len(original)
-            or type(first) is not int or not 1 <= first <= len(original)
+            or len(original) != 12 or not len(original) <= len(now) <= len(original) + 4
+            or type(first) is not int or not 1 <= first <= len(now)
             or any(t not in ("vo", "da", "vi") for t in original)):
         return False
     missing = set()
-    for turn, (before, observed) in enumerate(zip(original, now), 1):
+    for turn, observed in enumerate(now, 1):
+        before = original[min(turn - 1, len(original) - 1)]
         if observed == "?" and turn < first:
             missing.add(turn)
         elif observed != before:
@@ -998,7 +1000,10 @@ def _verified_final_schedule(opening, current, plays):
         if (type(turn) is not int or not 1 <= turn <= len(original) + 4 or turn < last
                 or play.get("turn_agent", turn) != turn or type(turns_left) is not int):
             return False
-        if last and turn > last and prev_left is not None and turns_left >= prev_left:
+        if last and prev_left is not None and (
+            (turn > last and turns_left >= prev_left)
+            or (turn == last and turn >= len(original) and turns_left > prev_left)
+        ):
             extra += turns_left - (prev_left - (turn - last))
             if extra > 4:
                 return False
@@ -1021,7 +1026,49 @@ def _verified_final_schedule(opening, current, plays):
                 or not mult_ok):
             return False
         missing.discard(turn)
-    return not missing and missing_mult_kinds.issubset(verified_mult_kinds)
+    return not missing and missing_mult_kinds.issubset(verified_mult_kinds) and len(now) <= len(original) + extra
+
+
+def _opening_stamina_matches_parent(row_stamina, opening_stamina) -> bool:
+    """Allow at most a ±1 battle-start stamina delta (e.g. stage-start fixed stamina cost
+    P-items applied before Turn-1 HUD capture)."""
+    return (
+        type(row_stamina) is int
+        and type(opening_stamina) is int
+        and row_stamina > 0
+        and opening_stamina > 0
+        and abs(row_stamina - opening_stamina) <= 1
+    )
+
+
+def _opening_deck_matches_parent(row_deck, opening_deck, report) -> bool:
+    """Verify the Turn-1 opening deck against the parent checkpoint's deck.
+
+    Exact length always matches. When Produce's tracked deck drifted from the scanned
+    in-battle deck, tolerate the length difference only for a verified Turn-1 `piles`
+    scan whose recorded `tracked_count` (when present) matches `len(row_deck)` and
+    whose canonical base-card multiset substantially overlaps `row_deck`.
+    """
+    if (not isinstance(row_deck, list) or not isinstance(opening_deck, list)
+            or not row_deck or not opening_deck):
+        return False
+    if len(row_deck) == len(opening_deck):
+        return True
+    if not isinstance(report, dict) or report.get("source") != "piles" or report.get("turn_at_scan") != 1:
+        return False
+    perm = report.get("permanent_inventory")
+    if isinstance(perm, dict) and "tracked_count" in perm:
+        if type(perm["tracked_count"]) is not int or perm["tracked_count"] != len(row_deck):
+            return False
+
+    def _base(name: str) -> str:
+        canon = resolve.rules_canonical("card", name) or name
+        return canon.removesuffix("+")
+
+    tracked = Counter(_base(str(c)) for c in row_deck)
+    scanned = Counter(_base(str(c)) for c in opening_deck)
+    overlap = sum((tracked & scanned).values())
+    return overlap * 10 >= 7 * max(len(row_deck), len(opening_deck))
 
 
 def linked_opening(data, state, trace, current, scope):
@@ -1079,8 +1126,9 @@ def linked_opening(data, state, trace, current, scope):
                     and state.started_at <= rows[0]["t"]
                 )
                 if row0_in_parent or row0_in_resumed_t1:
-                    if (row["stamina"] != opening["stamina"] or row["drinks"] != opening["drinks"]
-                            or len(row["deck"]) != len(opening["deck"])):
+                    if (not _opening_stamina_matches_parent(row["stamina"], opening["stamina"])
+                            or row["drinks"] != opening["drinks"]
+                            or not _opening_deck_matches_parent(row["deck"], opening["deck"], report)):
                         return None
                     return opening, row["started_at"]
                 return None

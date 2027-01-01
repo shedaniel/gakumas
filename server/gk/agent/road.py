@@ -1914,30 +1914,85 @@ def _shield_fields(got, count):
     return {"genki": value}
 
 
+_SHARP_GENKI_DROP_MIN = 20
+
+
 def _short_shield(value: int | None, expected: int) -> bool:
-    if value is None:
+    if value is None or value < 0:
         return False
     digits, full = str(value), str(expected)
-    return len(digits) < len(full) and (full.startswith(digits) or full.endswith(digits))
+    return len(digits) < len(full) and digits in full
 
 
-async def _verify_shield(r, hud, expected):
-    """A possible clipped digit needs two fresh observations before any mirror write."""
-    if not hud.get("genki_conflict") and not _short_shield(hud.get("genki"), expected):
-        return hud
+def _sharp_genki_drop(value: int | None, expected: int) -> bool:
+    """Whether a HUD 元気 read drops >50% below a high mirror prediction."""
+    return (
+        value is not None
+        and value >= 0
+        and expected >= _SHARP_GENKI_DROP_MIN
+        and value < expected / 2
+    )
+
+
+def _needs_shield_verify(value: int | None, expected: int) -> bool:
+    """A clipped-digit read or >50% downward drop from high shield requires corroboration."""
+    return _short_shield(value, expected) or _sharp_genki_drop(value, expected)
+
+
+def _status_corroborates_genki(st: dict[str, dict] | None, genki: int | None) -> bool:
+    """Whether an authoritative status-panel reading explicitly confirms `genki`."""
+    if not isinstance(st, dict) or genki is None:
+        return False
+    entry = st.get("元気")
+    return isinstance(entry, dict) and type(entry.get("n")) is int and entry.get("n") == genki
+
+
+def _accept_genki_sync(genki: int | None, s: sim.State, *, genki_verified: bool = False,
+                       st: dict[str, dict] | None = None) -> bool:
+    """Whether HUD `genki` may overwrite `s.genki`.
+
+    Allows plausible gains, ordinary shield consumption (<=50% or low shield), and drops
+    already simulated in `s.genki`; requires multi-frame verification (`genki_verified`)
+    or authoritative status-panel corroboration for clipped digits or >50% drops from high shield.
+    """
+    if not plausible_genki(genki, s):
+        return False
+    if not _needs_shield_verify(genki, s.genki):
+        return True
+    return genki_verified or _status_corroborates_genki(st, genki)
+
+
+async def _read_shield_once(r, hud):
+    """Grab one fresh frame and read the shield via two agreeing OCR crops (raw + masked)."""
+    if not hasattr(r, "frame"):
+        return None
     frame = await r.frame()
     boxes = _hud_roi_boxes(r, hud, frame)
     box = (boxes or {}).get("genki")
-    value = None
-    if box and not battle_targets.tooltip(frame):
-        # One OCR batch, two renderings of the newly located shield.
-        if getattr(r, "road_produce", False) and not hud.get("lesson_dial"):
-            box, count = _exam_shield_region(frame, box)
-        else:
-            count = shield_digits(frame, box)
-        if count is not _SHIELD_COUNT_CONFLICT:
-            got = await ocr_regions(r, frame, {"genki": (*box, 5), "genki_inv": (*box, 5, 2)})
-            value = shield_value(got, count, min_reads=2)
+    if not box or battle_targets.tooltip(frame):
+        return None
+    # One OCR batch, two renderings of the newly located shield.
+    if getattr(r, "road_produce", False) and not hud.get("lesson_dial"):
+        box, count = _exam_shield_region(frame, box)
+    else:
+        count = shield_digits(frame, box)
+    if count is _SHIELD_COUNT_CONFLICT:
+        return None
+    got = await ocr_regions(r, frame, {"genki": (*box, 5), "genki_inv": (*box, 5, 2)})
+    return shield_value(got, count, min_reads=2)
+
+
+async def _verify_shield(r, hud, expected):
+    """Clipped digits need a fresh two-crop check; >50% downward drops from high shield
+    require two agreeing fresh frames (multi-frame corroboration) before any mirror write."""
+    if not hud.get("genki_conflict") and not _needs_shield_verify(hud.get("genki"), expected):
+        return hud
+    value = await _read_shield_once(r, hud)
+    if value is not None and _sharp_genki_drop(value, expected):
+        await nap(r, 0.15)
+        second = await _read_shield_once(r, hud)
+        if second != value:
+            value = None
     return {**hud, "genki": value, "genki_conflict": value is None, "genki_verified": value is not None}
 
 
@@ -4125,7 +4180,7 @@ class Mirror:
         s = self.s
         if plausible_hp(hp, s):
             s.stamina = hp
-        if plausible_genki(genki, s) and (genki_verified or not _short_shield(genki, s.genki)):
+        if _accept_genki_sync(genki, s, genki_verified=genki_verified, st=st):
             s.genki = genki
         if st is None:
             return
@@ -4330,7 +4385,7 @@ def turn_change_guess(s: sim.State, hud: dict, total: int, statuses: bool,
     g = s.copy()
     if plausible_hp(hud.get("hp"), g):
         g.stamina = hud["hp"]
-    if plausible_genki(hud.get("genki"), g):
+    if _accept_genki_sync(hud.get("genki"), g, genki_verified=hud.get("genki_verified", False)):
         g.genki = hud["genki"]
     if statuses:
         g.plays_left = 1
