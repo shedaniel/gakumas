@@ -5947,6 +5947,225 @@ def test_run21_w6_class_card_receipt_with_icon_prefix_and_pitem_banner():
     assert p.scout_scene(v_danger, st, guard=guard)["planned_tap"] is None
 
 
+def test_wave76u_class_card_receipt_icon_header_and_icon_banner():
+    """Wave 76U (W2 steps 128-132, 葛城リーリヤ【白線】): confirmed `励まし` card reveal under
+    fading `【高難易度】授業終了時、` banner where top-left `授業` pill OCR includes trailing
+    whiteboard icon noise (`授業 三`, `授業 。三`, `授業 0三`) and card title strip carries a
+    leading icon glyph (`button: "因 励まし"`).
+    """
+    from gk.agent import account_guard
+    from gk.agent.handlers.base import HandlerContext, empty_report
+    from gk.agent.handlers.popup_reward import (
+        PopupRewardHandler,
+        _has_class_header_button,
+        _is_class_header_label,
+    )
+    from gk.agent.produce_guard import ProduceGuard
+
+    # Unit checks on `_is_class_header_label`.
+    for ok in ("授業", "授業 三", "授業 。三", "授業 0三", "授業　三"):
+        assert _is_class_header_label(ok), ok
+    for bad in ("", "授業終了時、", "授業終了時", "授業 終了", "授業 確認", "授業 購入", "授業 を", "授業 レス", "授業 123"):
+        assert not _is_class_header_label(bad), bad
+
+    def _w2_view(
+        *,
+        header_text: str = "授業 三",
+        header_box: tuple[float, float, float, float] = (0.0444, 0.0292, 0.2222, 0.0917),
+        header_state: str = "secondary",
+        upper_kind: str = "text",
+        upper_text: str = "励まし",
+        lower_text: str = "因 励まし",
+        tile_text: str = "励まし",
+        class_end_kind: str = "text",
+        extra: tuple = (),
+        scale: float = 1.0,
+        shift_x: float = 0.0,
+        shift_y: float = 0.0,
+        ts: float = 1798774547.8981278,
+    ) -> p.View:
+        def _b(box: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+            return (
+                box[0] * scale + shift_x,
+                box[1] * scale + shift_y,
+                box[2] * scale,
+                box[3] * scale,
+            )
+
+        return p.View(
+            [
+                _el("button", header_text, _b(header_box), header_state),
+                _el("button", "審查基准 300", _b((0.7333, 0.0292, 0.2222, 0.0917)), "secondary"),
+                _el("button", lower_text, _b((0.1056, 0.6594, 0.7889, 0.0448)), "secondary"),
+                _el("text", "26/36", _b((0.4481, 0.0510, 0.1500, 0.0281))),
+                _el("text", "100", _b((0.5130, 0.0844, 0.0963, 0.0271))),
+                _el("text", "【高難易度】", _b((0.2389, 0.3406, 0.1204, 0.0208))),
+                _el(
+                    class_end_kind,
+                    "授業終了時、",
+                    _b((0.0333, 0.3396, 0.9352, 0.0990) if class_end_kind == "button" else (0.2278, 0.3583, 0.1241, 0.0208)),
+                    "secondary" if class_end_kind == "button" else "",
+                ),
+                _el("text", "好印", _b((0.2778, 0.3802, 0.0500, 0.0146))),
+                _el(
+                    upper_kind,
+                    upper_text,
+                    _b((0.3630, 0.5729, 0.2741, 0.0656) if upper_kind == "button" else (0.4519, 0.6073, 0.0963, 0.0229)),
+                    "secondary" if upper_kind == "button" else "",
+                ),
+                _el("text", "やる気+3", _b((0.2481, 0.7135, 0.1537, 0.0250))),
+                _el("text", "やる気が6以上の場合、", _b((0.2444, 0.7396, 0.3500, 0.0292))),
+                _el("text", "好印象+4", _b((0.6685, 0.7417, 0.1556, 0.0250))),
+                _el("text", "二人三脚で、頑張ってください。", _b((0.1074, 0.7906, 0.5333, 0.0292))),
+                _el("tile", tile_text, _b((0.3648, 0.4365, 0.2722, 0.1708)), tile_class="card"),
+                *extra,
+            ],
+            ts=ts,
+        )
+
+    offer_deck = ["笑顔の基本+", "笑顔の基本", "手拍子+", "思い出し笑い"]
+    prior_history = [
+        {
+            "week": 2,
+            "ts": 1798774485.9610088,
+            "screen": "card_pick",
+            "offer_deck": list(offer_deck),
+            "recommendation": {"action": "confirm_card", "pick": "励まし"},
+            "planned_tap": {"label": "受け取る", "point": [0.5, 0.8547]},
+        },
+        {
+            "week": 2,
+            "ts": 1798774487.485368,
+            "screen": "popup_reward",
+            "recommendation": {
+                "action": "wait_reward_transition",
+                "cues": ["pitem_popup"],
+                "reason": "passive P-item trigger toast",
+            },
+            "planned_tap": None,
+        },
+    ]
+
+    def _state(
+        *,
+        deck: list[str] | None = None,
+        history: list[dict] | None = None,
+    ) -> p.ProduceState:
+        return p.ProduceState(
+            "wave76u-class-card-receipt",
+            week=2,
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            dry_run=False,
+            deck=list(deck if deck is not None else [*offer_deck, "励まし"]),
+            prior_history=list(history if history is not None else prior_history),
+        )
+
+    guard = ProduceGuard()
+
+    # 1. Positive replays across observed header OCR variants, banner/upper element kinds, and scale/shift.
+    for kwargs in (
+        {"header_text": "授業 三"},
+        {"header_text": "授業 。三"},
+        {"header_text": "授業 0三"},
+        {"header_text": "授業 三", "class_end_kind": "button"},
+        {"header_text": "授業 三", "upper_kind": "button"},
+        {"header_text": "授業 三", "scale": 0.85, "shift_x": 0.05, "shift_y": 0.04},
+    ):
+        v = _w2_view(**kwargs)
+        st = _state()
+        rep = p.scout_scene(v, st, guard=guard)
+        assert rep["screen"] == "popup_reward", kwargs
+        assert rep["recommendation"] == {
+            "action": "dismiss_popup",
+            "receipt_only": True,
+            "acquired_card": "励まし",
+        }, kwargs
+        tap = rep["planned_tap"]
+        assert tap is not None and tap["label"] == "因 励まし", (kwargs, tap)
+        assert p._anchored_tap(v, tap), kwargs
+        assert st.deck.count("励まし") == 1
+        assert guard.check_tap(v, tap["label"], tap["reason"])["decision"] == "allow"
+        cap = account_guard.capability_for(rep, st)
+        lease = account_guard.lease_for(st, rep["screen"])
+        assert cap == {"kind": "advance_reward"} and lease == "in_produce"
+        el = p._el_for_planned_tap(v, tap)
+        assert account_guard.authorize(v, el, tap["point"], tap.get("drag_to"), cap, lease)["allowed"] is True
+
+    # 2. Step 128 pre-reveal passive P-item toast (no card tile yet) must still wait.
+    v_toast = p.View(
+        [
+            _el("button", "授業", (0.0444, 0.0292, 0.2222, 0.0917), "secondary"),
+            _el("button", "審查基准 300", (0.7333, 0.0292, 0.2222, 0.0917), "secondary"),
+            _el("button", "あさり先生", (0.0556, 0.7083, 0.6778, 0.0344), "dim"),
+            _el("text", "【高難易度】", (0.2389, 0.3406, 0.1204, 0.0208)),
+            _el("text", "授業終了時、", (0.2278, 0.3583, 0.1241, 0.0208)),
+            _el("text", "好印象関係のスキルカードを選択して獲得", (0.24, 0.38, 0.55, 0.022)),
+            _el("text", "26/36", (0.4481, 0.0510, 0.1500, 0.0281)),
+            _el("text", "100", (0.5130, 0.0844, 0.0963, 0.0271)),
+        ],
+        ts=1798774487.2229486,
+    )
+    rep_toast = p.scout_scene(v_toast, _state(), guard=guard)
+    assert rep_toast["screen"] == "popup_reward"
+    assert rep_toast["recommendation"]["action"] == "wait_reward_transition"
+    assert rep_toast["planned_tap"] is None
+
+    # 3. Fail-closed negatives:
+    v = _w2_view()
+    # 3a. No prior confirm_card history, missing deck increment, wrong pick, or stale timestamp.
+    assert p.scout_scene(v, _state(history=[]), guard=guard)["planned_tap"] is None
+    assert p.scout_scene(v, _state(deck=offer_deck), guard=guard)["planned_tap"] is None
+    wrong_pick = [{**prior_history[0], "recommendation": {"action": "confirm_card", "pick": "深呼吸"}}]
+    assert p.scout_scene(v, _state(history=wrong_pick), guard=guard)["planned_tap"] is None
+    assert p.scout_scene(_w2_view(ts=1798774485.0), _state(), guard=guard)["planned_tap"] is None
+
+    # 3b. Upgrade `+` mismatch or tile/title mismatch must never tap.
+    assert p.scout_scene(_w2_view(lower_text="因 励まし+"), _state(), guard=guard)["planned_tap"] is None
+    assert p.scout_scene(_w2_view(tile_text="深呼吸"), _state(), guard=guard)["planned_tap"] is None
+
+    # 3c. Non-header `授業` text, dim/primary header state, or off-header geometry must never match
+    #     `_has_class_header_button` or produce a `popup_reward` planned tap.
+    base_info = p.inspect_produce_screen(v, guard=guard)
+    for bad_kwargs in (
+        {"header_text": "授業 終了"},
+        {"header_text": "授業 確認"},
+        {"header_text": "授業 を受ける"},
+        {"header_state": "dim"},
+        {"header_box": (0.0444, 0.2500, 0.2222, 0.0917)},  # misaligned vertically with 審査基準
+        {"header_box": (0.0444, 0.4500, 0.2222, 0.0917)},  # below card tile top & misaligned with 審査基準
+        {"header_box": (0.4000, 0.0292, 0.2222, 0.0917)},  # not left of centered card tile
+    ):
+        v_bad = _w2_view(**bad_kwargs)
+        tile_bad = next(e for e in v_bad.all("tile") if e.tile_class == "card")
+        assert not _has_class_header_button(v_bad, tile_bad), bad_kwargs
+        rep_handler = PopupRewardHandler().plan(
+            v_bad, base_info, _state(), empty_report(base_info), HandlerContext(persist=False, deals=4, guard=guard)
+        )
+        assert rep_handler["planned_tap"] is None, bad_kwargs
+        if p.inspect_produce_screen(v_bad, guard=guard).kind == "popup_reward":
+            assert p.scout_scene(v_bad, _state(), guard=guard)["planned_tap"] is None, bad_kwargs
+
+    # 3d. Picker button (`受け取る`) must not classify as `popup_reward` or plan a popup tap;
+    #     real modal / confirm / purchase / delete / follow / blocked controls must stay fail-closed.
+    v_picker = _w2_view(extra=(_el("button", "受け取る", (0.30, 0.84, 0.40, 0.05), "secondary"),))
+    assert p.inspect_produce_screen(v_picker, guard=guard).kind != "popup_reward"
+    assert PopupRewardHandler().plan(
+        v_picker, base_info, _state(), empty_report(base_info), HandlerContext(persist=False, deals=4, guard=guard)
+    )["planned_tap"] is None
+    for extra_el in (
+        _el("dialog", "確認", (0.10, 0.25, 0.80, 0.50)),
+        _el("dialog", "ジュエル購入確認", (0.10, 0.25, 0.80, 0.50)),
+        _el("button", "決定", (0.30, 0.84, 0.40, 0.05), "primary"),
+        _el("button", "キャンセル", (0.10, 0.84, 0.35, 0.05), "secondary"),
+        _el("button", "購入する", (0.30, 0.84, 0.40, 0.05), "secondary"),
+        _el("button", "削除する", (0.30, 0.84, 0.40, 0.05), "secondary"),
+        _el("button", "フォローする", (0.30, 0.84, 0.40, 0.05), "secondary"),
+        _el("text", "確認", (0.30, 0.84, 0.40, 0.05)),
+    ):
+        assert p.scout_scene(_w2_view(extra=(extra_el,)), _state(), guard=guard)["planned_tap"] is None, extra_el
+
+
 def test_w7_card_pick_drink_reveal_support_toast_icon_run21_smoothie(tmp_path):
     """Exact Run #21 W7 (`20261228-114021-初-legend-葛城リーリヤ_Agitato_`, seq=27488, step 68):
     P-drink acquisition reveal (`ミックススムージー`, OCR `ミックススムージ` + `手札をすべて入れ替える 体力回復2`)

@@ -3,6 +3,45 @@ from __future__ import annotations
 from .base import HandlerContext
 
 
+def _is_class_header_label(text: str) -> bool:
+    """True for the top-left `授業` header pill, allowing 1-2 trailing OCR icon-glyph tokens."""
+    from gk.agent import produce as p
+
+    if p._clean(text) == "授業":
+        return True
+    parts = (text or "").strip().split()
+    if len(parts) < 2 or p._clean(parts[0]) != "授業":
+        return False
+    tail = p._clean("".join(parts[1:]))
+    if not (1 <= len(tail) <= 2) or any("\u3040" <= ch <= "\u30ff" for ch in tail):
+        return False
+    cjk_count = sum("\u4e00" <= ch <= "\u9fff" for ch in tail)
+    return len(tail) == 1 or cjk_count <= 1
+
+
+def _has_class_header_button(view, tile) -> bool:
+    """True when a top-left `授業` HUD pill sits above/left of `tile` and aligns with `審査基準`."""
+    from gk.agent import produce as p
+
+    criteria = [
+        e for e in view.all("button")
+        if "審査基準" in p.ocr_norm.fold_jp_ocr(e.text)
+    ]
+    for e in view.all("button"):
+        if e.state in ("primary", "dim", "disabled") or not _is_class_header_label(e.text):
+            continue
+        if not (e.box[1] + e.box[3] < tile.box[1] and e.centre[0] < tile.box[0]):
+            continue
+        if criteria and not any(
+            e.box[0] + e.box[2] < c.box[0]
+            and abs(e.centre[1] - c.centre[1]) <= max(e.box[3], c.box[3]) / 2
+            for c in criteria
+        ):
+            continue
+        return True
+    return False
+
+
 class PopupRewardHandler:
     screen = "popup_reward"
 
@@ -53,7 +92,7 @@ class PopupRewardHandler:
                     lower for lower in below[i + 1:]
                     if lower.centre[1] > upper.centre[1]
                     and (
-                        p.resolve.rules_canonical("card", lower.text) == cand
+                        p._resolve_card_from_banner_text(lower.text) == cand
                         or p._matches_banner_title(lower.text, cand)
                     )
                 ]
@@ -90,13 +129,15 @@ class PopupRewardHandler:
                 if len(titles) == 2 and titles[0].centre[1] != titles[1].centre[1]:
                     titles = [max(titles, key=lambda e: e.centre[1])]
                 return (name, titles, True)
+            tiles = [e for e in view.all("tile") if e.tile_class == "card"]
             if (
-                ("pitem_popup" in info.cues or acquisition_trigger)
+                len(tiles) == 1
+                and ("pitem_popup" in info.cues or acquisition_trigger)
                 and info.acquired_item is None
                 and not view.dialog
                 and not any(e.state == "primary" for e in view.all("button"))
                 and (
-                    any(e.kind == "button" and p._clean(e.text) == "授業" for e in view.elements)
+                    _has_class_header_button(view, tiles[0])
                     or acquisition_trigger
                 )
                 and (
@@ -121,9 +162,6 @@ class PopupRewardHandler:
                     for e in view.elements
                 )
             ):
-                tiles = [e for e in view.all("tile") if e.tile_class == "card"]
-                if len(tiles) != 1:
-                    return None
                 if (pair := _centered_class_card_pair(tiles[0], require_tile_text=True)) is not None:
                     return (pair[0], [pair[1]], trigger_target)
             return None

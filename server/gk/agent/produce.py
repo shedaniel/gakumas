@@ -8997,7 +8997,7 @@ _PASSIVE_REWARD_WORDS: tuple[str, ...] = (
 _PASSIVE_GAIN_PPOINT_RE = re.compile(r"(?<!を)獲得Pポイント")
 _REWARD_BLOCKED_WORDS: tuple[str, ...] = (
     "選択", "決定", "受け取", "購入", "交換", "キャンセル", "使う", "捨てる",
-    "削除する", "除去", "更新", "支払", "確認", "ジュエル", "再挑戦", "SELECT",
+    "削除する", "除去", "更新", "支払", "確認", "ジュエル", "フォロー", "再挑戦", "SELECT",
 )
 _CARD_UPGRADE_ANNOUNCE_RE = re.compile(r"^(.+?)(?:を強化しました|が強化されました)[!。]?$")
 _CARD_DELETE_ANNOUNCE_RE = re.compile(r"^(.+?)(?:を削除しました|が削除されました)[!。]?$")
