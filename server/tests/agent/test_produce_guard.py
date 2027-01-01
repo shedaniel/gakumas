@@ -2262,7 +2262,7 @@ def test_wave76c_step1_carousel_replay(step1_carousel):
     assert row.text == "￥380.F3.080"
 
 
-def _assert_step1_price_blocked(view, expected):
+def _assert_price_blocked(view, expected):
     from gk.agent.produce import inspect_produce_screen
 
     for report in (classify_danger(view), inspect_produce_screen(view).danger):
@@ -2280,14 +2280,14 @@ def _assert_step1_price_blocked(view, expected):
 def test_wave76c_step1_price(step1_carousel, price):
     view, row = step1_carousel
     row.text = price
-    _assert_step1_price_blocked(view, price)
+    _assert_price_blocked(view, price)
 
 
 @pytest.mark.parametrize("kind", ["icon", "button", "title"])
 def test_wave76c_step1_clean_price_outside_single_portrait(step1_carousel, kind):
     view, row = step1_carousel
     row.kind, row.text = kind, "￥380"
-    _assert_step1_price_blocked(view, row.text)
+    _assert_price_blocked(view, row.text)
 
 
 @pytest.mark.parametrize("kind,cue", [
@@ -2299,27 +2299,27 @@ def test_wave76c_step1_clean_price_outside_single_portrait(step1_carousel, kind)
 def test_wave76c_step1_disqualifiers(step1_carousel, kind, cue):
     view, row = step1_carousel
     view.elements.append(El(kind, row.box, cue))
-    _assert_step1_price_blocked(view, row.text)
+    _assert_price_blocked(view, row.text)
 
 
 @pytest.mark.parametrize("kind", ["button", "dialog", "icon", "title", "tile"])
 def test_wave76c_step1_only_passive_text(step1_carousel, kind):
     view, row = step1_carousel
     row.kind = kind
-    _assert_step1_price_blocked(view, row.text)
+    _assert_price_blocked(view, row.text)
 
 
 @pytest.mark.parametrize("anchor", ["1.アイドル選択", "特訓段階", "次へ"])
 def test_wave76c_step1_unverified_screen(step1_carousel, anchor):
     view, row = step1_carousel
     next(e for e in view.elements if e.text == anchor).text = "2.サポート選択"
-    _assert_step1_price_blocked(view, row.text)
+    _assert_price_blocked(view, row.text)
 
 
 def test_wave76c_step1_outside_carousel(step1_carousel):
     view, row = step1_carousel
     row.box = next(e.box for e in view.elements if e.text == "親愛度")
-    _assert_step1_price_blocked(view, row.text)
+    _assert_price_blocked(view, row.text)
 
 
 @pytest.mark.parametrize("extra", [{"dialog": "確認"}, {"texts": ["購入"]}, {"title": "ショップ"}, {}])
@@ -2328,7 +2328,113 @@ def test_wave76c_step1_mapping_evidence(step1_carousel, extra):
     elements = [vars(e).copy() for e in view.elements]
     if not extra:
         del elements[view.elements.index(row)]["kind"]
-    _assert_step1_price_blocked({"elements": elements, **extra}, row.text)
+    _assert_price_blocked({"elements": elements, **extra}, row.text)
+
+
+@pytest.fixture
+def cap_scene(tmp_path, monkeypatch, no_masterdata_snapping):
+    """Run 20270101-004030, evidence 2026 and the later W7 paused read."""
+    monkeypatch.setenv("GK_DATA", str(tmp_path))
+
+    def load(key="76l-class"):
+        view = pause(key)
+        cap = next(e for e in view.elements if e.text in ("￥3000", "石3000"))
+        return view, cap
+
+    return load
+
+
+def test_wave76l_class_end_wait(cap_scene):
+    from gk.agent.produce import scout_scene
+    from gk.agent.produce_guard import _scene_to_items
+    from gk.exam import _rust
+
+    view, cap = cap_scene()
+    raw = _rust.load().guard_classify_danger(_scene_to_items(view))
+    assert raw["matches"][0]["pattern"] == "price_jpy"
+    assert not ProduceGuard().classify(view).dangerous
+    report = scout_scene(view)
+    assert report["screen"] == "popup_reward"
+    assert report["recommendation"]["action"] == "wait_reward_transition"
+    assert report["planned_tap"] is None
+    assert cap.text == "￥3000"
+
+
+@pytest.mark.parametrize("reading", ["石3000", "￥3000"])
+def test_wave76l_schedule(cap_scene, reading):
+    from gk.agent import account_guard
+    from gk.agent.produce import inspect_produce_screen, parse_week_status
+
+    view, cap = cap_scene("76l-week")
+    cap.text = reading
+    assert not classify_danger(view).dangerous
+    assert inspect_produce_screen(view).kind == "week_schedule"
+    week = parse_week_status(view)
+    assert week.week == 7 and week.stats == {"vo": 259, "da": 482, "vi": 635}
+    lesson = next(o for o in week.options if o.stat == "vi")
+    assert check_tap(view, lesson.label)["decision"] == "allow"
+    assert account_guard.authorize(view, lesson.el, lesson.point, None,
+                                   {"kind": "select_schedule"}, "in_produce")["allowed"]
+    assert cap.text == reading
+
+
+@pytest.mark.parametrize("cap", ["1500", "2000", "2500", "2800", "3000"])
+def test_wave76l_matching_sibling_caps(cap_scene, cap):
+    view, _ = cap_scene()
+    for e in view.elements:
+        if e.text in ("13000", "/3000", "￥3000"):
+            e.text = e.text[0] + cap
+    assert not classify_danger(view).dangerous
+
+
+@pytest.mark.parametrize("price", [
+    "¥3000", "￥3,000", "3000円", "3,000円", "￥ 3000", "￥3000.00", "￥3100", "￥2500",
+])
+def test_wave76l_real_price_in_cap_slot(cap_scene, price):
+    view, cap = cap_scene()
+    cap.text = price
+    _assert_price_blocked(view, price)
+
+
+@pytest.mark.parametrize("scene", ["76l-class", "76l-week"])
+@pytest.mark.parametrize("kind,cue", [
+    ("button", "購入"), ("text", "確認"), ("button", "課金"), ("text", "ショップ"),
+    ("dialog", ""), ("modal", ""), ("overlay", ""), ("button", "キャンセル"), ("button", ""),
+    ("text", "ジュエル"), ("text", "相談"), ("text", "¥120"), ("text", "￥3000"),
+])
+def test_wave76l_conflicting_evidence(cap_scene, scene, kind, cue):
+    view, cap = cap_scene(scene)
+    cap.text = "￥3000"
+    view.elements.append(El(kind, cap.box, cue))
+    _assert_price_blocked(view, cap.text)
+
+
+@pytest.mark.parametrize("anchor", ["授業", "審查基准 300", "27/33", "20", "13000", "/3000", "571", "482", "259"])
+def test_wave76l_missing_anchor(cap_scene, anchor):
+    view, cap = cap_scene()
+    view.elements.remove(next(e for e in view.elements if e.text == anchor))
+    _assert_price_blocked(view, cap.text)
+
+
+@pytest.mark.parametrize("change", ["wrong_row", "overlap", "button", "state", "missing_kind", "modal"])
+def test_wave76l_unverified_cap(cap_scene, change):
+    view, cap = cap_scene()
+    if change == "wrong_row":
+        cap.box = next(e.box for e in view.elements if e.text == "体力回復2")
+    elif change == "overlap":
+        cap.box = next(e.box for e in view.elements if e.text == "/3000")
+    elif change == "button":
+        cap.kind = "button"
+    elif change == "state":
+        cap.state = "primary"
+    else:
+        scene = {"elements": [vars(e).copy() for e in view.elements]}
+        if change == "missing_kind":
+            del scene["elements"][view.elements.index(cap)]["kind"]
+        else:
+            scene["modal"] = True
+        view = scene
+    _assert_price_blocked(view, cap.text)
 
 
 def test_training_opening_wait_then_two_verified_receipts(tmp_path, monkeypatch):

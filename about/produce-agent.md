@@ -196,6 +196,8 @@ The [offline replay](../docs/waves/wave-75i.md) checks archived plans against th
 
 On the first idol selection screen, OCR can merge several portrait badges into a string that starts with a yen sign. The [carousel check](../docs/waves/wave-76c.md) recognizes that pattern only between the training filter and Next. A clean price label, a dialog or a purchase cue still stops navigation.
 
+OCR can also mistake the slash under a stat for a yen sign. The [stat cap check](../docs/waves/wave-76l.md) requires all three matching limits, the values above them and a verified class reward or weekly schedule. A price elsewhere or a purchase prompt still stops the run.
+
 | Always blocked (`GuardBlocked` → immediate abort) | Explicitly permitted |
 |---|---|
 | Paid currency / jewel (ジュエル / 石) spends | Verified in-produce **相談** / **特別指導** actions using **Pポイント** (including `交換確認`, `相談終了確認`, and in-produce `強化`/`削除` card pickers) |

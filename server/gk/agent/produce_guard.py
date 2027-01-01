@@ -700,17 +700,123 @@ def _horiz_overlap(
     return min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
 
 
-def _step1_yen_items(items: list[_SceneTuple], source: Any) -> list[_SceneTuple]:
-    """Keep bare price labels out of Rust's position-based icon exemption.
+def _passive_yen_index(items: list[_SceneTuple], labels: list[str], source: Any) -> int | None:
+    """Only consider one yen read, with explicit detector kinds and no conflicting cues."""
+    if any(kind == "dialog" for _, kind, _, _ in items):
+        return None
+    joined = "".join(labels).upper()
+    if any(cue in joined for cue in _PASSIVE_OCR_SCREEN_DISQUALIFIERS):
+        return None
+    if any(cue in joined for cue in (
+        "価格", "料金", "販売", "確認", "キャンセル", "円", "$", "JPY", "USD",
+        "PRICE", "SHOP", "PURCHASE", "JEWEL",
+    )):
+        return None
+    if joined.count("¥") != 1:
+        return None
+    # The generic adapters default missing kinds to text and may omit
+    # top-level metadata when a mapping also has elements. Require explicit
+    # detector evidence before treating a price-like read as passive.
+    if isinstance(source, Mapping):
+        if any(source.get(key) for key in ("dialog", "title", "texts", "modal", "overlay")):
+            return None
+        source = source.get("elements")
+    if isinstance(source, Sequence) and any(
+        isinstance(e, Mapping) and (not e.get("kind") or not _is_valid_box(_parse_box(e.get("box"))))
+        for e in source
+    ):
+        return None
 
-    Only a merged badge strip between the training filter and Next can use
-    the existing Rust colon-separated badge rule. Never modify the raw view.
-    """
+    return next(i for i, t in enumerate(labels) if "¥" in t)
+
+
+def _hud_cap_items(items: list[_SceneTuple], labels: list[str], idx: int) -> list[_SceneTuple]:
+    """Prove the full three-column HUD before correcting one full-width slash misread."""
+    text, kind, state, box = items[idx]
+    if kind != "text" or state or not re.fullmatch(r"￥(1500|2000|2500|2800|3000)", text):
+        return items
+    cap = text[1:]
+    joined = "".join(labels).upper()
+    if any(cue in joined for cue in (
+        "相談", "特別指導", "決定", "はい", "いいえ", "閉じる", "消費", "パック", "ストア",
+        "OK", "STORE", "BUY", "CONFIRM", "CANCEL",
+    )):
+        return items
+
+    els = []
+    for raw, k, st, bounds in items:
+        if k not in ("text", "icon", "button", "timer", "tile") or bounds is None:
+            return items
+        el = El(k, bounds, raw, st)
+        if not (0 <= el.x0 < el.x1 <= 1 and 0 <= el.y0 < el.y1 <= 1):
+            return items
+        els.append(el)
+
+    # Both neighboring denominators must agree. OCR also reads the slash as 1.
+    row = sorted((e for e in els if e.text in (text, "/" + cap, "1" + cap)), key=lambda e: e.cx)
+    if len(row) != 3 or any(e.kind != "text" or e.state for e in row):
+        return items
+    left, mid, right = row
+    if not (left.x1 < mid.x0 and mid.x1 < right.x0
+            and abs(left.cx + right.cx - 2 * mid.cx) < mid.w / 2
+            and all(abs(e.cy - mid.cy) < min(e.h, mid.h) / 2
+                    and 0.7 * mid.w <= e.w <= 1.4 * mid.w
+                    and 0.7 * mid.h <= e.h <= 1.4 * mid.h for e in row)):
+        return items
+
+    out = list(items)
+    out[idx] = ("/" + cap, kind, state, box)
+    rust = _rust.load()
+    info = rust.inspect_produce_screen(out)
+    if info["dangerous"] or info["modal_title"]:
+        return items
+    hud = rust.parse_week_status(out)
+    # The class-end P-item animation retains the HUD but has no week counter.
+    # It has no actionable buttons below the header. A schedule has lesson tiles.
+    buttons = [e for e in els if e.kind == "button"]
+    if info["kind"] == "popup_reward" and info["cues"] == ["pitem_popup"]:
+        if "授業終了時" not in joined or not any(e.text == "授業" for e in buttons):
+            return items
+        if any(e.state == "primary" or e.y1 >= left.y0 for e in buttons):
+            return items
+    elif info["kind"] == "week_schedule" and hud["week"] and hud["options"]:
+        # The detector may box one small stat glyph as a button. Reject any
+        # other control in or below the stat row, including unlabeled controls.
+        if not any("行動を選択" in norm(e.text) and e.y0 > mid.y1 for e in els):
+            return items
+        if any(e.y1 >= min(c.y0 for c in row) and not (
+            e.w < left.w and e.h <= 1.5 * left.h and e.cy < left.y0
+            and any(abs(e.cx - c.cx) < c.w for c in row)
+        ) for e in buttons):
+            return items
+    else:
+        return items
+    if hud["stamina"] is None or hud["p_points"] is None or not any(
+        e.kind == "button" and re.fullmatch(r"審[査查]基[準准][0-9]+", norm(e.text))
+        and e.y1 < mid.y0 and e.cx > right.cx for e in els
+    ):
+        return items
+    # Rust must independently read exactly the three values sitting on this row.
+    for denom, axis in zip(row, ("vo", "da", "vi")):
+        value = hud["stats"][axis]
+        if value is None or value > int(cap) or sum(
+            e.kind in ("text", "icon") and not e.state and e.text == str(value)
+            and abs(e.cx - denom.cx) < denom.w / 3 and e.cy < denom.y0
+            and abs(e.y1 - denom.y0) < denom.h / 2
+            for e in els
+        ) != 1:
+            return items
+    return out
+
+
+def _yen_guard_items(items: list[_SceneTuple], source: Any) -> list[_SceneTuple]:
+    """Apply the same passive yen checks to scene inspection and both tap guards."""
     if not any("￥" in t or "¥" in t for t, _, _, _ in items):
         return items
     labels = [norm(t) for t, _, _, _ in items]
+    idx = _passive_yen_index(items, labels, source)
     if not any("1.アイドル選択" in t for t in labels):
-        return items
+        return items if idx is None else _hud_cap_items(items, labels, idx)
 
     def anchor(label: str, kind: str, *, suffix: bool = False) -> tuple[float, float, float, float] | None:
         hits = [
@@ -730,32 +836,11 @@ def _step1_yen_items(items: list[_SceneTuple], source: Any) -> list[_SceneTuple]
         if re.fullmatch(r"¥[1-9][0-9]*", labels[i]):
             out[i] = (text, kind, state, None)
 
-    if any(kind == "dialog" for _, kind, _, _ in items):
+    if idx is None:
         return out
-    joined = "".join(labels).upper()
-    if any(cue in joined for cue in _PASSIVE_OCR_SCREEN_DISQUALIFIERS):
-        return out
-    if any(cue in joined for cue in (
-        "価格", "料金", "販売", "確認", "キャンセル", "円", "$", "JPY", "USD",
-        "PRICE", "SHOP", "PURCHASE", "JEWEL",
-    )):
-        return out
-    if joined.count("¥") != 1:
-        return out
-    idx = next(i for i, t in enumerate(labels) if "¥" in t)
     text, kind, state, row = items[idx]
     match = _STEP1_BADGE_ROW_RE.fullmatch(unicodedata.normalize("NFKC", text))
     if kind != "text" or state or not match or row is None or not _is_valid_box(row):
-        return out
-
-    # The generic adapters default missing kinds to text and may omit
-    # top-level metadata when a mapping also has elements. Require explicit
-    # detector evidence before treating a price-like read as passive.
-    if isinstance(source, Mapping):
-        if any(source.get(key) for key in ("dialog", "title", "texts")):
-            return out
-        source = source.get("elements")
-    if isinstance(source, Sequence) and any(isinstance(e, Mapping) and not e.get("kind") for e in source):
         return out
 
     header = anchor("1.アイドル選択", "text")
@@ -777,12 +862,12 @@ def _step1_yen_items(items: list[_SceneTuple], source: Any) -> list[_SceneTuple]
     return out
 
 
-def step1_guard_scene(v: View, source: Any) -> View | list[tuple]:
-    """Pass the same badge and price evidence to Rust's independent screen guard."""
+def yen_guard_scene(v: View, source: Any) -> View | list[tuple]:
+    """Pass the same passive OCR and price evidence to Rust's independent screen guard."""
     if not any(e.text and ("￥" in e.text or "¥" in e.text) for e in v.elements):
         return v
     items = _scene_to_items(v)
-    guarded = _step1_yen_items(items, source)
+    guarded = _yen_guard_items(items, source)
     if guarded == items:
         return v
     return [(*item, el.tile_class) for item, el in zip(guarded, v.elements)]
@@ -922,7 +1007,7 @@ def _guard_items(scene: Any) -> list[_SceneTuple]:
         for text, kind, _state, _box in items
     ):
         items = sanitize_passive_stat_toast_yen_items(items)
-    return _step1_yen_items(items, scene)
+    return _yen_guard_items(items, scene)
 
 
 # ───────────────────────────── public API ─────────────────────────────

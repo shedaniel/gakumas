@@ -2,6 +2,10 @@
 
 The game needs an X server with DRI3 and Present, and a real GPU behind it. This page records what works and every dead end found so far, so nobody has to bisect it again.
 
+## Yen glyph in the Produce stat row
+
+Run `20270101-004030`, event 2026, shows three `/3000` denominators on the class reward animation. OCR read them as `13000`, `/3000` and `￥3000`. The later W7 schedule had already moved the row down and changed the last read to `石3000`. Replaying only the paused schedule missed the original price veto. [Wave 76L](waves/wave-76l.md) checks the archived event and the later read against their own stat and HUD anchors.
+
 ## Support selection after rental
 
 In run `20270101-002647`, step 24 (`scene-053.jpg`) and the later paused frame both show six cards and an orange 次へ. Whole-screen OCR omitted the button in both scenes while retaining 育成情報 and 編成詳細. The recorded `next_disabled` covered missing and dim controls, so it could not establish an animation delay. Waiting for the same OCR alone would have missed both reads. The [Wave 76I replay](waves/wave-76i.md) recovered 次へ in both frames by reading the unique orange button separately.

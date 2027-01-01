@@ -51,7 +51,7 @@ from gk.agent.produce_guard import (
     sanitize_passive_stat_toast_yen_view,
     sanitize_passive_yaruki_ishi_view,
     sanitize_rental_picker_passive_gacha_view,
-    step1_guard_scene,
+    yen_guard_scene,
 )
 from gk.agent.scene import El, View, fix_ocr, like, norm
 from gk.agent.setup_targets import next_control, setup_target
@@ -3107,7 +3107,7 @@ def inspect_produce_screen(
         )
     )
     raw = _rust.load().inspect_produce_screen(
-        step1_guard_scene(v_guard, scene),
+        yen_guard_scene(v_guard, scene),
         lib=_rust.library(),
         post_produce=bool(post_produce),
         in_consult=bool(in_consult),
