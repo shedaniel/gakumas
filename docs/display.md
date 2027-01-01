@@ -838,3 +838,7 @@ In the archived H.I.F. and N.I.A. selectors, the previous-scenario chevron sits 
 ### Produce exam schedule during bonus turns (2027-01-01)
 
 The W18 final popup in [Wave 76O](waves/wave-76o.md) displayed 現在14ターン目 and one later ダンス row. The dial showed two, while the original schedule had 12 turns and recent trace rows had held the counter at one. Inferring the current turn by subtracting two from the original schedule would place the run on T11. The popup and the independently replayed 15-turn state both place it on T14. The live badge read 2,261. Keeping the old shield prediction would preserve the effect of clipped badge reads from T10 onward.
+
+### Four-digit shield mask over warm sunset backgrounds (Wave 76P)
+
+When a 4-digit shield (`2261`) extends past the cyan gauge over a warm golden sunset sky (`R ≈ 205`, `B ≈ 130`), thresholding only the Red channel (`> 195`) bridges the rightmost digit into the border-connected background. That caused `_shield_digit_counts` to disagree across levels (`[3, 4]` → `_SHIELD_COUNT_CONFLICT`) on `/tmp/live_paused10.jpg` and W18 frames `hud-256`/`258`/`264`, and caused `ocr_regions` (`reg[5] == 2`) to drop the border-connected digit. Using shared achromatic `min(B, G, R)` masking (`_shield_bright_mask`) rejects both the cyan bar and warm stage lighting while preserving fail-closed rejection on genuine achromatic ambiguity.

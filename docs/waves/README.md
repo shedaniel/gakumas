@@ -17,6 +17,7 @@ Master reverse-chronological log of engineering waves, CRN experiments, live-par
 
 | Wave | Date | Title | Status | Commit | Summary / CRN | Report |
 |---|---|---|---|---|---|---|
+| 76P | 2027-01-01 | Fix bonus exam resume setup guard and sunset shield mask | Offline replay | Report commit | Preserved exam score/shield in `_wait_ready`, switched shield masking to shared achromatic `min(B,G,R)` (`[4,4]` on `/tmp/live_paused10.jpg`), and logged exact `BonusExam` mismatch sub-reasons. | [76P](wave-76p.md) |
 | 76O | 2027-01-01 | Verify bonus turns and shield on exam resume | Offline replay | Report commit | W18 recovered T14 of 15 with one play. Replaying 30 actions independently confirmed 2,261 shield and search chose きらきら紙吹雪+. | [76O](wave-76o.md) |
 | 76N | 2027-01-01 | Reconcile exam counters across shield checks | Offline replay | Report commit | W18 T14 stayed at two turns across the panel. Recovered the full 2,261 shield on all three post-play frames. | [76N](wave-76n.md) |
 | 76M | 2027-01-01 | Bind AccountGuard to verified Produce controls | Offline replay | Report commit | 140 of 171 reproducible shadow denials cleared. 31 remain denied and 30 more lack exact evidence. Shadow stays enabled. | [76M](wave-76m.md) |

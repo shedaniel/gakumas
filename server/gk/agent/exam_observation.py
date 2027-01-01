@@ -128,6 +128,9 @@ def stable_subset(reads):
     Use the one-bucket uncertainty already used when counting distinct slots.
     """
     reference = max((h["hand"] for h in reversed(reads)), key=len)
+    if any(h.get("genki_conflict") for h in reads) and any(
+            not h.get("genki_conflict") and h.get("genki") is not None for h in reads):
+        return False
     for field in ("turns_left", "hp", "genki", "score", "type", "mult"):
         if len({h[field] for h in reads if h.get(field) is not None}) > 1:
             return False

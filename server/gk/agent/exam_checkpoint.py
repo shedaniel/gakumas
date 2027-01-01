@@ -163,14 +163,36 @@ class BonusExam:
     snapshot: dict
     genki: int
 
-    def matches_hud(self, hud):
+    def mismatch_reason(self, hud) -> str | None:
         state = self.snapshot["state"]
-        return (hud.get("skip") and not hud.get("select") and not hud.get("hand_partial")
-                and not hud.get("genki_conflict") and hud.get("genki") == self.genki
-                and hud.get("turns_left") == state["max_turns"] - state["turn"] + 1
-                and state["stamina"] == hud.get("hp") and state["score"] == hud.get("score")
-                and state["turn_types"][state["turn"] - 1] == hud.get("type")
-                and keys(state["card_names"][i] for i in state["hand"]) == keys(n for n, _ in hud["hand"]))
+        if not hud.get("skip"):
+            return "skip missing"
+        if hud.get("select"):
+            return "card selected"
+        if hud.get("hand_partial"):
+            return "partial hand"
+        if hud.get("genki_conflict"):
+            return "genki conflict"
+        if hud.get("genki") != self.genki:
+            return f"genki {hud.get('genki')} != {self.genki}"
+        expected_left = state["max_turns"] - state["turn"] + 1
+        if hud.get("turns_left") != expected_left:
+            return f"turns_left {hud.get('turns_left')} != {expected_left}"
+        if state["stamina"] != hud.get("hp"):
+            return f"hp {hud.get('hp')} != {state['stamina']}"
+        if state["score"] != hud.get("score"):
+            return f"score {hud.get('score')} != {state['score']}"
+        expected_type = state["turn_types"][state["turn"] - 1]
+        if expected_type != hud.get("type"):
+            return f"type {hud.get('type')!r} != {expected_type!r}"
+        expected_hand = keys(state["card_names"][i] for i in state["hand"])
+        got_hand = keys(n for n, _ in hud.get("hand") or ())
+        if expected_hand != got_hand:
+            return f"hand {got_hand} != {expected_hand}"
+        return None
+
+    def matches_hud(self, hud) -> bool:
+        return self.mismatch_reason(hud) is None
 
 
 def verify_bonus(data, current, scope, source, idol, spec, schedule, before, hud):

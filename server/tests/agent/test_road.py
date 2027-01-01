@@ -1393,12 +1393,24 @@ def test_bonus_exam_restores_only_replay_confirmed_shield(tmp_path, monkeypatch,
                         SimpleNamespace(**state, lib=lib, triggers=[], delayed=[], motivation=135))
     mirror = road.Mirror.__new__(road.Mirror)
     mirror.s = SimpleNamespace(lib={}, max_turns=15, mults=[], turn_types=[])
-    with pytest.raises(Failed):
+    with pytest.raises(Failed, match=r"hud genki 26 != 2261"):
         asyncio.run(road.resume_from_trace(run, mirror, {}, 14, dict(case.hud, genki=26), bonus=bonus))
+    with pytest.raises(Failed, match=r"hud score None != 78350"):
+        asyncio.run(road.resume_from_trace(run, mirror, {}, 14, dict(case.hud, score=None), bonus=bonus))
+    with pytest.raises(Failed, match=r"hud genki conflict"):
+        asyncio.run(road.resume_from_trace(run, mirror, {}, 14, dict(case.hud, genki=None, genki_conflict=True), bonus=bonus))
     assert mirror.s.genki == 142 and not road.plausible_genki(2261, mirror.s)
     asyncio.run(road.resume_from_trace(run, mirror, {}, 14, case.hud, bonus=bonus))
     mirror.sync_hud(None, case.hud)
     assert (mirror.s.turn, mirror.s.max_turns, mirror.s.plays_left, mirror.s.genki) == (14, 15, 1, 2261)
+    # A snapshot mutation on disk or trace mismatch must still fail closed with an explicit sub-reason.
+    import json
+    case.snapshot.write_text(json.dumps(case.snap | {"state": case.snap["state"] | {"score": 1}}))
+    with pytest.raises(Failed, match=r"state snapshot changed"):
+        asyncio.run(road.resume_from_trace(run, mirror, {}, 14, case.hud, bonus=bonus))
+    run.road_trace = "other.jsonl"
+    with pytest.raises(Failed, match=r"trace 'other.jsonl' != 'exam.jsonl'"):
+        asyncio.run(road.resume_from_trace(run, mirror, {}, 14, case.hud, bonus=bonus))
 
 
 def test_shield_check_keeps_added_turn_extra_play(tmp_path, monkeypatch):
@@ -1501,6 +1513,83 @@ def test_exam_shield_digits_extend_beyond_badge():
     frame[12:28, 57:65] = 200
     _, disputed = road._exam_shield_region(frame, box)
     assert road._shield_fields(clipped, disputed)["genki_conflict"]
+
+
+def test_exam_shield_mask_rejects_warm_sunset_background():
+    """White shield digits over a warm golden sunset (high R, low B) must stay separated from the
+    border in both `_exam_shield_region` and `ocr_regions` inverse masking (`reg[5] == 2`), while
+    genuine achromatic ambiguity still fails closed."""
+    import numpy as np
+
+    frame = np.zeros((40, 80, 3), np.uint8)
+    # Cyan badge on the left (high B/G, low R) and warm sunset sky on the right (high R=205, low B=130).
+    frame[8:34, 8:42] = (230, 210, 60)
+    frame[:, 42:] = (130, 180, 205)
+    box = (24, 6, 32, 28)
+    for x in (15, 29, 43, 57):
+        frame[12:28, x:x+8] = (255, 255, 255)
+    wide, count = road._exam_shield_region(frame, box)
+    assert count == 4 and wide[2] > box[2]
+    # Shared achromatic mask keeps all 4 digits disconnected from the bright sunset border.
+    wx, wy, ww, wh = wide
+    bright = road._shield_bright_mask(frame[wy:wy+wh, wx:wx+ww], 195)
+    import cv2
+    n_labels, labels = cv2.connectedComponents(bright)
+    border = np.unique(np.concatenate([labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]]))
+    interior = [lbl for lbl in range(1, n_labels) if lbl not in border]
+    assert len(interior) == 4
+    # Genuine achromatic (gray-white) ambiguity on one digit still triggers _SHIELD_COUNT_CONFLICT.
+    frame[12:28, 57:65] = (200, 200, 200)
+    _, disputed = road._exam_shield_region(frame, box)
+    assert road._shield_fields({"genki": [{"text": "26"}]}, disputed)["genki_conflict"]
+
+
+def test_wait_ready_produce_exam_does_not_settle_on_transient_score_drop_or_genki_conflict(monkeypatch):
+    """Wave 76P regression: a transient `score=None` (live seq 242 -> 244) or `genki_conflict=True`
+    on read 2 of a Produce exam must not match `sig == last` and discard the valid read 1 scalars,
+    while a persistent `genki_conflict=True` still settles fail-closed without timing out."""
+    import asyncio
+    from types import SimpleNamespace
+
+    hand = [("きらきら紙吹雪+", 188.0), ("眠気", 351.0)]
+    good = dict(turns_left=2, mult=1850, type="da", hp=29, genki=2261, score=78350,
+                hand=hand, select=False, skip=True, exact_slots=True, rivals=[], frame=None)
+    dropped_score = dict(good, score=None)
+    conflict = dict(good, genki=None, genki_conflict=True)
+
+    async def fake_nap(_r, _secs):
+        return None
+
+    monkeypatch.setattr(road, "nap", fake_nap)
+
+    def run_seq(seq):
+        calls = 0
+
+        async def fake_read_hud(_r, _names):
+            nonlocal calls
+            out = dict(seq[min(calls, len(seq) - 1)])
+            calls += 1
+            return out
+
+        monkeypatch.setattr(road, "read_hud", fake_read_hud)
+        got = asyncio.run(road._wait_ready(SimpleNamespace(road_produce=True), ["きらきら紙吹雪+", "眠気"], timeout=10))
+        return got, calls
+
+    # 1. Exact live sequence (good -> transient score=None -> good -> good) recovers score=78350.
+    got, calls = run_seq([good, dropped_score, good, good])
+    assert got["score"] == 78350 and got["genki"] == 2261 and calls == 4
+
+    # 2. Alternating score=None still settles via loose and preserves score=78350.
+    got_alt, calls_alt = run_seq([good, dropped_score, good, dropped_score])
+    assert got_alt["score"] == 78350 and got_alt["genki"] == 2261 and calls_alt == 4
+
+    # 3. Transient genki_conflict on read 2 is rejected until two consecutive clean reads agree.
+    got_gc, calls_gc = run_seq([good, conflict, good, good])
+    assert got_gc["genki"] == 2261 and not got_gc.get("genki_conflict") and calls_gc == 4
+
+    # 4. Persistent genki_conflict still settles fail-closed so downstream verification stops cleanly.
+    got_bad, calls_bad = run_seq([conflict, conflict])
+    assert got_bad["genki"] is None and got_bad.get("genki_conflict") and calls_bad == 2
 
 
 def test_play_battle_added_turn_same_hand_after_skip(tmp_path, monkeypatch):

@@ -331,6 +331,13 @@ async def _ocr_single_region(
     return out
 
 
+def _shield_bright_mask(crop: np.ndarray, level: int = 195) -> np.ndarray:
+    """Foreground mask for white shield digits using achromatic min(B, G, R),
+    rejecting both the cyan gauge and warm/sunset stage backgrounds."""
+    luminance = crop.min(axis=2) if crop.ndim == 3 else crop
+    return (luminance > level).astype(np.uint8)
+
+
 async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, ...]]) -> dict[str, list[dict]]:
     """OCR several regions of `frame` in one read: crops are 2D shelf-packed onto a compact white canvas
     (padded between cells so neighbours never merge, without inflating to 540x960). A fifth number in a
@@ -347,7 +354,7 @@ async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, .
             continue
         if len(reg) > 5 and reg[5]:  # white digits on colour: make them black on white
             if reg[5] == 2:  # white digits inside cyan shield (drop border-connected bright background)
-                bright = (c[:, :, 2] > 195).astype(np.uint8)
+                bright = _shield_bright_mask(c, 195)
                 _, labels = cv2.connectedComponents(bright)
                 border = np.unique(np.concatenate([labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]]))
                 mask = (labels > 0) & ~np.isin(labels, border)
@@ -1853,12 +1860,12 @@ def _shield_digit_counts(frame, box):
     if not box:
         return ()
     x, y, w, h = box[:4]
-    region = frame[y:y+h, x:x+w, 2]
-    if region.shape != (h, w):
+    crop = frame[y:y+h, x:x+w]
+    if crop.shape[:2] != (h, w):
         return ()
     counts = []
     for level in (195, 210):
-        _, _, parts, _ = cv2.connectedComponentsWithStats((region > level).astype(np.uint8))
+        _, _, parts, _ = cv2.connectedComponentsWithStats(_shield_bright_mask(crop, level))
         glyphs = sorted((a, width) for a, b, width, height, area in parts[1:]
                         if 0 < a and a+width < w and 0 < b and b+height < h
                         and .4*h < height < .8*h and area > .025*h*w)
@@ -4415,7 +4422,7 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
     (`<trace>.state.json`) when aligned with the trace, falling back to replaying its rows into the mirror
     (`resume_mirror`, from `<trace>.config.json` or `config`), and write the trace's resume mark."""
     p = r.service.cfg.data / "road" / "traces" / r.road_trace
-    rows, n, source, note = [], 0, None, None
+    rows, n, source, note, snap_meta = [], 0, None, None, None
     restored = False
     read = m.s
     try:
@@ -4468,9 +4475,19 @@ async def resume_from_trace(r: Run, m: Mirror, config: dict, now: int, hud: dict
     if bonus is not None:
         from gk.agent.actions import Failed
 
-        if (not restored or source != "state_snapshot" or p.name != bonus.current["trace"]
-                or snap_meta != bonus.snapshot or not bonus.matches_hud(hud)):
-            raise Failed("bonus exam checkpoint or shield changed during setup")
+        reasons = []
+        if not restored:
+            reasons.append(f"snapshot not restored ({note or 'no matching rows'})")
+        elif source != "state_snapshot":
+            reasons.append(f"source={source!r}")
+        if p.name != bonus.current["trace"]:
+            reasons.append(f"trace {p.name!r} != {bonus.current['trace']!r}")
+        if snap_meta != bonus.snapshot:
+            reasons.append("state snapshot changed")
+        if hud_reason := bonus.mismatch_reason(hud):
+            reasons.append(f"hud {hud_reason}")
+        if reasons:
+            raise Failed("bonus exam checkpoint or shield changed during setup: " + "; ".join(reasons))
         # The entire action replay, independent of historical shield OCR, and
         # the settled HUDs on both sides of the schedule agree on this value.
         m.s.genki = bonus.genki
@@ -6454,10 +6471,14 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                 # positions too: right after a draw the cards still slide into place, and a tap at a read taken
                 # mid-slide lands on the neighbour (stage 24: 覚醒 tapped for スリリング+, the turn looped)
                 sig = (hud["turns_left"], tuple((resolve.card_key(n), round(x / 12)) for n, x in hud["hand"]), hud["hp"])
+                produce = getattr(r, "road_produce", False)
                 if hud.get("lesson_dial"):
                     sig += (hud["score"],)
-                produce = getattr(r, "road_produce", False)
-                if sig == last and (not produce or exam_observation.stable_subset([previous, hud])):
+                elif produce:
+                    sig += (hud["score"], hud.get("genki"), bool(hud.get("genki_conflict")))
+                if (sig == last and (not produce or exam_observation.stable_subset([previous, hud]))
+                        and (not produce or hud.get("lesson_dial") or hud.get("score") is not None
+                             or not any(h.get("score") is not None for h in loose))):
                     if (previous and corroborated_hud(previous, hud)) or not produce:
                         hud["double_checked"] = True
                     return counted(hud, [hud])
@@ -6466,7 +6487,7 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                 # both reads saw sit still and non-None scalars agree, three times running.
                 turns_ok = last is not None and (last[0] == sig[0] or last[0] is None or sig[0] is None)
                 if hud.get("lesson_dial"):
-                    turns_ok = turns_ok and last[-1] == sig[-1]
+                    turns_ok = turns_ok and len(last) > 3 and last[3] == sig[3]
                 hp_ok = last is not None and (last[2] == sig[2] or last[2] is None or sig[2] is None)
                 if last:
                     for key, changed in (("turn_changed", last[0] != sig[0]), ("hp_changed", last[2] != sig[2]),
@@ -6475,11 +6496,22 @@ async def _wait_ready(r: Run, names: list[str], timeout: float = 30, allow_empty
                             checks[key] += 1
                 if (last and turns_ok and hp_ok and exam_observation.compatible_slots(last[1], sig[1])
                         and (not produce or exam_observation.stable_subset([*loose, previous, hud]))):
+                    if not loose and previous is not None:
+                        loose.append(previous)
                     loose.append(hud)
-                    if len(loose) >= 3:
-                        best = dict(max(loose, key=lambda h: (len(h["hand"]), h.get("turns_left") is not None, h.get("hp") is not None)))
+                    if len(loose) >= 4:
+                        best = dict(max(
+                            loose,
+                            key=lambda h: (
+                                len(h["hand"]),
+                                h.get("turns_left") is not None,
+                                h.get("hp") is not None,
+                                h.get("score") is not None,
+                                not h.get("genki_conflict") and h.get("genki") is not None,
+                            ),
+                        ))
                         for field in ("turns_left", "hp", "genki", "score", "mult", "type"):
-                            if best.get(field) is None:
+                            if best.get(field) is None and (field != "genki" or not best.get("genki_conflict")):
                                 for prev in reversed(loose):
                                     if prev.get(field) is not None:
                                         best[field] = prev[field]
