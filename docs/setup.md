@@ -645,6 +645,40 @@ For interrupted battles, run `cd server && uv run --no-sync --with pytest --with
 
 **Combined Produce release verification.** From repo root, `nice -n 10 cargo build --release --locked -j 2 -p gk-py -p gk-produce --lib --bin produce_sim` builds the shared Python extension and simulator together. If the calling shell has a shorter timeout than the build, the same finite build can run as a transient user service via `systemd-run --user --unit=gk-produce-release-$(date +%H%M%S) --property="WorkingDirectory=$PWD" --property=Nice=10 --property=CPUQuota=190% --property=CPUWeight=30 --setenv="PATH=$PATH" --setenv="PYO3_PYTHON=$PWD/server/.venv/bin/python" "$(command -v cargo)" build --release --locked -j 2 -p gk-py -p gk-produce --lib --bin produce_sim`. Use `journalctl --user -u <printed unit> -o cat` to confirm success. Use one build at a time. A single-seed integration check is `GK_DATA="$PWD/data" nice -n 15 target/release/produce_sim --runs 1 --seed 12080001 --deals 2 --workers 1 --preset agitato-live --exam-rollouts 128 --midterm-item 'ガラスはつみ（橙）' --dump /tmp/produce-smoke.jsonl`. Inspect the file for the week and exam traces. A single seed cannot establish grade odds.
 
+### Compare late lesson rollouts offline
+
+Use the [Wave 76J experiment](waves/wave-76j.md) from a checkout with a synced server environment and `GK_DATA` pointing to the archived master, loadouts and trace. Build both revisions with the same release settings. The example keeps all outputs under `target` and leaves the running installation alone. Set `baseline` and `candidate` to the two source revisions before starting. Wave 76J rejected the candidate, so its report commit has the baseline Rust code. The report describes how to reconstruct the experimental candidate in a separate source tree.
+
+```bash
+export RAYON_NUM_THREADS=4 GK_RUST_WORKERS=4 GK_DISTILL_POLICY=none PYTHONPATH="$PWD/server"
+out="$PWD/target/lesson-rollout"
+mkdir -p "$out"/{base,candidate}
+cp "$GK_DATA"/produce/loadout_{kotone_sekaiichi,hakusen,kotone_garakuta,metamorphose}.json "$out/"
+for arm in base candidate; do
+  rev=$baseline
+  if [ "$arm" = candidate ]; then rev=$candidate; fi
+  git archive "$rev" Cargo.lock Cargo.toml crates | tar -x -C "$out/$arm"
+  nice -n 10 cargo build --manifest-path "$out/$arm/Cargo.toml" --locked --release -j 2 -p gk-py -p gk-produce --lib --bin produce_sim
+  cp "$out/$arm/target/release/produce_sim" "$out/$arm/"
+  export GK_PY_SO="$out/$arm/target/release/libgk_py.so"
+  nice -n 10 server/.venv/bin/python tools/exam/lesson_rollout.py "$GK_DATA"/road/traces/*1798761668.jsonl replay
+done
+for name in kotone_sekaiichi hakusen kotone_garakuta metamorphose; do
+  case "$name" in
+    hakusen|metamorphose) arms="candidate base" ;;
+    *) arms="base candidate" ;;
+  esac
+  for arm in $arms; do
+    nice -n 10 server/.venv/bin/python tools/exam/lesson_rollout.py "$out" "$arm" --only "$name" --exams 256
+  done
+done
+GK_PY_SO="$out/base/target/release/libgk_py.so" nice -n 10 server/.venv/bin/python tools/exam/lesson_rollout.py "$out" summary
+```
+
+The replay uses each logged decision independently with the original prior actions. Wave 76J used `taskset -c 4-7` from util-linux on this host to share four CPUs with concurrent tests. Choose CPUs available on your host if reproducing this constraint. The campaign saves per-seed dumps and elapsed wall and child CPU seconds. Use `--only kotone_sekaiichi --seed 76099900 --runs 1 --exams 256` for a separate timing pilot, then run the complete command to replace the pilot rows. The summary checks seed order and settings, compares the pre-Final inventory using a common forecast model and averages paired differences across loadouts within each seed before computing joint SE.
+
+For the Wave 76J checks, use the same environment and set `GK_PY_SO` to the build under test. Run `nice -n 10 cargo test --locked --no-fail-fast -j 2 -p gk-exam`, then `CARGO_PROFILE_TEST_OPT_LEVEL=2 CARGO_PROFILE_TEST_CODEGEN_UNITS=32 CARGO_PROFILE_TEST_DEBUG=0 RUST_TEST_THREADS=2 nice -n 10 cargo test --locked --no-fail-fast -j 4 -p gk-produce --lib --tests`. Optimizing the test build shortens the campaign simulations. For Python run `nice -n 10 uv run --project server --frozen --with pytest --with httpx2 python -m pytest -q server/tests/agent/{test_road,test_training_instances}.py server/tests/exam/{test_traces,test_search,test_rust_search}.py`. The report lists known failures on the base revision.
+
 ### Replay exam criteria and turn order
 
 Use the [Agitato fidelity audit](../tools/exam/produce_fidelity.py) inputs plus the earlier Agitato trace ending 1796990358 and the distilled `data/models/q_v2.npz`. Build `gk-py` in release mode and `cargo build --locked -j 1 -p gk-produce --example grade_observation` once. Run `GK_DATA="$PWD/data" nice -n 15 server/.venv/bin/python tools/exam/archive/agitato/agitato_criteria.py` from the repo root. This uses one worker, 256 paired final deals starting at 12161000 and 128 paired lessons per assumption with independent final draws. Use `--deals`, `--week-deals` and `--seed` for other sample sizes. Add `--orders` to run only the profile and early schedule check. This varies unknown early slots under two hypothetical distributions and always retains the final three types. The [results and assumptions](../about/agitato-criteria.md) apply to master pin `1d29cc81`. The scripts leave recorded data untouched.

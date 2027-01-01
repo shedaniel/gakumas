@@ -4268,6 +4268,18 @@ def trace_ranked(s: sim.State, ranked: list[tuple[int, tuple]], spread: dict, li
             for x, st in ranked[:limit]]
 
 
+def _trace_rankings(s: sim.State, ranked: list[tuple[int, tuple]], spread: dict, stats: dict) -> dict:
+    """Keep utility and counts aligned by rank, even for identically named cards or drinks."""
+    rows = trace_ranked(s, ranked, spread)
+    values = getattr(stats, "value", None) or {}
+    details = []
+    for action, result in ranked[:len(rows)]:
+        value = values.get(action)
+        details.append({"objective_value": value if value is not None and math.isfinite(value) else None,
+                        "rollouts": result[1]})
+    return {"ranked": rows, "ranked_stats": details}
+
+
 def ocr_remote(r: Run) -> bool:
     """gk-actions' own reads (the HUD digits, the status list) go to the Mac helper: with local OCR they share
     the CPU with a search ahead, which then gets fewer rollouts than the loop's search would (ahead.py)."""
@@ -9429,7 +9441,7 @@ async def play_battle(
                       **({"hand_instances": proof, "ranked_slots": _ranked_slots(pre_state, ranked)} if proof else {}),
                       "drink_slot": sim.drink_slot(a),
                       "drink_slots": [d.name if d else None for d in pre_state.drinks],
-                      "ranked": trace_ranked(pre_state, ranked, spread),
+                      **_trace_rankings(pre_state, ranked, spread, stats),
                       "prev_landed": prev_landed,
                       "best_final": round(max(finals)) if finals else None, "target": target,
                       "sim_before": before, "sim_after": trace_state(m.s),
@@ -9710,7 +9722,7 @@ async def play_battle(
                   **({"hand_instances": proof, "play_slot": check[0].hand.index(a) if a != sim.REST else None,
                       "ranked_slots": _ranked_slots(check[0], ranked)}
                      if proof else {}),
-                  "ranked": trace_ranked(m.s, ranked, spread),
+                  **_trace_rankings(check[0], ranked, spread, stats),
                   "prev_landed": prev_landed, **({"lifts": lifts} if lifts else {}),
                   "best_final": round(max(finals)) if finals else None, "target": target,
                   "sim_before": before, "sim_after": trace_state(m.s), **({"misplay": misplay} if misplay else {}),

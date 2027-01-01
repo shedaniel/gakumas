@@ -920,6 +920,8 @@ def test_play_battle_runs_with_target_and_other_objectives(tmp_path, monkeypatch
         trace_lines = (tmp_path / "road" / "traces" / f"test-{objective}.jsonl").read_text().splitlines()
         play_row = json.loads(trace_lines[0])
         assert play_row["ranked"] and all(len(row) == 4 for row in play_row["ranked"])
+        assert len(play_row["ranked_stats"]) == len(play_row["ranked"])
+        assert all(row["objective_value"] is not None and row["rollouts"] > 0 for row in play_row["ranked_stats"])
         decide_msgs = [json.loads(m)["payload"] for m in sent if json.loads(m)["payload"].get("event") == "decide"]
         assert len(decide_msgs) == 1 and decide_msgs[0]["recommend"]["ranked"]
         if objective == "target":
@@ -1650,6 +1652,27 @@ def test_play_battle_stale_dial_same_type_rivals_advance(tmp_path, monkeypatch):
     assert any("rival scores advanced: a turn change" in s for s in steps)
     play_turns = [row["turn"] for row in rows if row.get("kind") != "final"]
     assert play_turns == [1, 2]
+
+
+def test_trace_rankings_preserve_objective_gaps_and_counts():
+    from gk.exam import search
+    from gk.exam.effects import load_cards
+
+    m = road.Mirror(["表情の基本"], [1.0], 30, load_cards(), drinks=["初星水", "初星水"])
+    first, second = sim.drink_action(0), sim.drink_action(1)
+    stats = search.Stats({first: (515.0, 7), second: (515.0, 11), sim.REST: (420.0, 2, 0.5)})
+    stats.value = {first: 880.0625, second: 1161.9025, sim.REST: float("-inf")}
+    fields = road._trace_rankings(m.s, road.rank_stats(stats), {}, stats)
+    assert [row[0] for row in fields["ranked"]] == ["drink:初星水", "drink:初星水", "SKIP"]
+    assert fields["ranked_stats"] == [
+        {"objective_value": 1161.9025, "rollouts": 11},
+        {"objective_value": 880.0625, "rollouts": 7},
+        {"objective_value": None, "rollouts": 2},
+    ]
+    scripted = {sim.REST: (100, 0)}
+    assert road._trace_rankings(m.s, list(scripted.items()), {}, scripted)["ranked_stats"] == [
+        {"objective_value": None, "rollouts": 0},
+    ]
 
 
 def test_format_and_trace_ranked_with_p_drinks():
