@@ -10554,6 +10554,15 @@ def _is_consult_receipt_screen(
     return not info.danger.dangerous and (info.danger.in_consult_shop or _has_consult_header(v))
 
 
+def _tile_card_text(tile: El) -> str:
+    """Return cleaned card-template text for a card tile, ignoring cross-kind (`drink`/`item`) mismatches."""
+    if isinstance(tile.ref, Mapping):
+        ref_kind = str(tile.ref.get("kind") or "").strip().lower()
+        if ref_kind and ref_kind != "card":
+            return ""
+    return _clean(tile.text)
+
+
 def _card_receipt_overlay_layout(
     v: View,
     *,
@@ -10636,40 +10645,39 @@ def _card_receipt_overlay_layout(
         and t.box[2] >= 0.22
         and (
             expected_name is None
-            or not _clean(t.text)
-            or _matches_targets(t.text, match_targets)
+            or not _tile_card_text(t)
+            or _matches_targets(_tile_card_text(t), match_targets)
         )
     ]
     if len(reveal_tiles) != 1:
         return None
     reveal_tile = reveal_tiles[0]
+    tile_clean = _tile_card_text(reveal_tile)
+    tile_bottom = reveal_tile.box[1] + reveal_tile.box[3]
+    nameplate_cards = {
+        card.removesuffix("+")
+        for e in v.all("text")
+        if tile_bottom - 0.04 <= e.centre[1] <= tile_bottom + 0.05
+        and abs(e.centre[0] - reveal_tile.centre[0]) <= reveal_tile.box[2] / 2
+        and (card := resolve.rules_canonical("card", _clean(e.text)))
+    }
 
     if expected_name is None:
-        tile_clean = _clean(reveal_tile.text)
         if tile_clean:
             tile_card = resolve.rules_canonical("card", tile_clean)
-        else:
-            tile_bottom = reveal_tile.box[1] + reveal_tile.box[3]
-            nameplate_cards = {
+        elif len(nameplate_cards) == 1:
+            tile_card = next(iter(nameplate_cards))
+        elif not nameplate_cards:
+            banner_cards = {
                 card.removesuffix("+")
-                for e in v.all("text")
-                if tile_bottom - 0.04 <= e.centre[1] <= tile_bottom + 0.05
-                and abs(e.centre[0] - reveal_tile.centre[0]) <= reveal_tile.box[2] / 2
-                and (card := resolve.rules_canonical("card", _clean(e.text)))
+                for e in v.all("button")
+                if e.box[2] >= 0.45
+                and 0.55 <= e.centre[1] <= 0.75
+                and (card := _resolve_card_from_banner_text(e.text))
             }
-            if len(nameplate_cards) == 1:
-                tile_card = next(iter(nameplate_cards))
-            elif not nameplate_cards:
-                banner_cards = {
-                    card.removesuffix("+")
-                    for e in v.all("button")
-                    if e.box[2] >= 0.45
-                    and 0.55 <= e.centre[1] <= 0.75
-                    and (card := _resolve_card_from_banner_text(e.text))
-                }
-                tile_card = next(iter(banner_cards)) if len(banner_cards) == 1 else None
-            else:
-                tile_card = None
+            tile_card = next(iter(banner_cards)) if len(banner_cards) == 1 else None
+        else:
+            tile_card = None
         if not tile_card:
             return None
         base_name = tile_card.removesuffix("+")
@@ -10677,6 +10685,8 @@ def _card_receipt_overlay_layout(
         match_targets = tuple(n for n in (plus_name, base_name) if n in card_db)
         if not match_targets:
             return None
+    elif not tile_clean and nameplate_cards and nameplate_cards != {base_name}:
+        return None
 
     banners = [
         e for e in v.all("button")
@@ -10685,7 +10695,6 @@ def _card_receipt_overlay_layout(
         and _matches_targets(e.text, match_targets)
     ]
     if not banners:
-        tile_bottom = reveal_tile.box[1] + reveal_tile.box[3]
         banners = [
             e for e in v.all("text")
             if e.box[1] > tile_bottom + 0.015
@@ -12917,7 +12926,7 @@ def scout_scene(
 
         if (consult_res := _consult_purchase_receipt_result(v, st, result, cs)) is not None:
             return consult_res
-        if "card_receipt" in info.cues:
+        if "card_receipt" in info.cues or _consult_card_receipt_layout(v, cs=cs) is not None:
             result["recommendation"] = {
                 "action": "wait_shop",
                 "reason": "unverified 相談 card receipt overlay",
