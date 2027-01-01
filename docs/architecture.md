@@ -3039,6 +3039,8 @@ While the training confirmation slides in, `training_debit.transition_wait` can 
 
 The ordinary consultation upgrade keeps the recommended card and price from the original plan through picker and payment. A mismatched optional action cancels through observed controls. A different card must never be substituted inside an existing purchase. Free post-shop upgrade announcements use distinct receipt handling.
 
+`consult_upgrade_count` and `consult_delete_count` count paid 相談 services independently. Only `upgrade_receipt.record` on `pay_upgrade` advances the upgrade count. A free `confirm_upgrade` reconciles the deck even if the base card was missing. The deletion modal removes one verified copy and advances the deletion count only for a positive verified `delete_cost`. Both counters persist across campaign and shop resumes and feed the price checks and terminal forecasts. Existing checkpoints retain their recorded counts.
+
 The durable `custom_card_slots` field records the observed training grid slot per customized card name. A repeated level on one verified slot does not count as another card. This grid identity cannot authorize interaction with a later reordered battle hand.
 
 ### Retained-effect training debit

@@ -58,11 +58,14 @@ def _picker(case, selected=None, *, names=None, price=100):
                                      if e.text in ("区削除", "キャンセル", "削除", "P 100")]
     header.text = confirm.text = title
     confirm.state = "primary" if selected else "dim"
-    cost.text = f"P {price}"
+    controls = [header, cancel, confirm]
+    if price is not None:
+        cost.text = f"P {price}"
+        controls.append(cost)
     label = source.find("ステージングの基本", ("text",))
     label.text = selected or "スキルカードが選択されていません"
     assert len(names) <= len(tiles)
-    return _view(header, cancel, confirm, cost, label, *tiles[:len(names)])
+    return _view(*controls, label, *tiles[:len(names)])
 
 
 def _payment(case):
@@ -94,7 +97,7 @@ def _ledger(state):
 def play(tmp_path, monkeypatch):
     original_scout = p._scout_live_scene
 
-    def replay(case, *views, budget=None, deck=None, paid_upgrades=0):
+    def replay(case, *views, budget=None, deck=None, paid_upgrades=0, weeks=None):
         start = _start(case)
         request = start["best"]
         before = []
@@ -109,6 +112,8 @@ def play(tmp_path, monkeypatch):
         async def observe(r, view, state, deals, guard):
             if not before:
                 seed(state)
+            if weeks is not None:
+                state.week = weeks[len(before)]
             before.append(_ledger(state))
             return await original_scout(r, view, state, deals, guard)
 
@@ -166,6 +171,39 @@ def test_exact_purchase_once_even_if_dialog_lingers(play, case):
     else:
         expected.remove(target)
     assert final == (expected, budget - 100, int(case != UPGRADE), int(case == UPGRADE))
+    if case == UPGRADE:
+        assert p.produce_master.consult_cost("upgrade", count=final[3]) == 125
+
+
+@pytest.mark.parametrize("debit", [125, 150])
+def test_free_w10_upgrade_preserves_w17_shop_price(play, debit):
+    free = EVENTS[UPGRADE]["8"]["tap"]
+    target = _start(UPGRADE)["best"]["target"]
+    deck = _deck(UPGRADE)
+    deck[deck.index(free + "+")] = free
+    reward = _picker(UPGRADE, free, names=[free], price=None)
+    shop = _shop(UPGRADE, budget=480)
+    shop.find("強化 100").text = "強化 125"
+    payment = _payment(UPGRADE)
+    payment.find("320").text = "480"
+    payment.find("220").text = str(480 - debit)
+
+    taps, before, final = play(
+        UPGRADE, reward, shop, _picker(UPGRADE, price=125), _picker(UPGRADE, target, price=125), payment,
+        budget=480, deck=deck, paid_upgrades=1, weeks=[10, 17, 17, 17, 17],
+    )
+    assert before[0] == (deck, 480, 0, 1)
+    assert before[1:] == [(_deck(UPGRADE), 480, 0, 1)] * 4
+    assert taps[:4] == ["強化", "強化 125", target, "強化"]
+    if debit == 125:
+        assert taps[4:] == ["強化"]
+        expected = _deck(UPGRADE)
+        expected[expected.index(target)] = target + "+"
+        assert final == (expected, 355, 0, 2)
+        assert p.produce_master.consult_cost("upgrade", count=final[3]) == 150
+    else:
+        assert taps[4:] == ["キャンセル"]
+        assert final == before[-1]
 
 
 def test_archive_distinguishes_cancellation_charge_and_free_reward():

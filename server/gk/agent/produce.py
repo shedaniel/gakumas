@@ -7124,9 +7124,8 @@ _choose_event_option = choose_event_option
 
 
 def _reconcile_confirmed_upgrade(state: ProduceState, up_target: str) -> bool:
-    """Apply a confirmed `upgrade_pick` to `state.deck` and increment `consult_upgrade_count`."""
+    """Reconcile a free picker upgrade. Only upgrade_receipt.record counts paid upgrades."""
     if state.upgrade_card(up_target):
-        state.consult_upgrade_count += 1
         return True
     base_key = resolve.card_key(up_target).removesuffix("+")
     up_key = f"{base_key}+"
@@ -7138,9 +7137,7 @@ def _reconcile_confirmed_upgrade(state: ProduceState, up_target: str) -> bool:
         and state._deck_index(up_key) is None
     ):
         state.add_card(up_key)
-        if state._deck_index(up_key) is not None:
-            state.consult_upgrade_count += 1
-            return True
+        return state._deck_index(up_key) is not None
     return False
 
 
@@ -21819,7 +21816,8 @@ async def produce_play(r: Run) -> str:
                                 state.consult_skip_actions.add("delete")
                     elif screen == "setup_modal" and rec.get("modal") == "スキルカード削除確認" and rec.get("delete"):
                         state.consult_delete_request = None
-                        if state.delete_card(str(rec["delete"])):
+                        deleted = state.delete_card(str(rec["delete"]))
+                        if deleted and rec["delete_cost"] > 0:
                             state.consult_delete_count += 1
                             state.p_points -= rec["delete_cost"]
                     elif screen == "change_pick":

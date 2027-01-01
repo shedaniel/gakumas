@@ -691,7 +691,7 @@ After separate authorization and deployment of `server/gk/agent/shop_resume.py` 
 
 ### Replay the W5 and W13 shop decisions offline
 
-With the release extension and master data installed, run the following from the repository root. The test uses an in-memory controller transport and writes run records only under pytest's temporary directory. The committed fixtures work without the original campaign.
+With the release extension and master data installed, run the following from the repository root. The test uses an in-memory controller transport and writes run records only under pytest's temporary directory. The committed fixtures work without the original campaign. The [Wave 76H](waves/wave-76h.md) replay also uses these fixtures to check a free W10 upgrade followed by a 125 P W17 confirmation and a conflicting 150 P debit.
 
 ```sh
 (cd server && OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=1 nice -n 15 uv run --no-project --with pytest -- python -m pytest -q tests/agent/test_shop_journey.py)

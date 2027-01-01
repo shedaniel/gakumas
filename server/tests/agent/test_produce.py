@@ -9648,7 +9648,12 @@ def test_delete_requires_matching_preview_and_immediate_confirmation(tmp_path, m
         asyncio.run(produce.produce_play(run))
         assert [tap[0] for tap in run.taps] == expected, i
         saved = json.loads(next((tmp_path / str(i) / "produce/runs").glob("*.json")).read_text())
-        assert saved["consult_delete_count"] == (1 if i == 0 else 0)
+        assert saved["consult_delete_count"] == 0
+        if i == 0:
+            assert saved["history"][-1]["recommendation"]["delete_cost"] == 0
+            remaining = produce._starter_deck_for(run.args["plan"])
+            remaining.remove(expected[0])
+            assert saved["deck"] == remaining
 
     # Safety: when both `ステップの基本` and `ステップの基本+` exist in deck, `ステップの基本+` preview must still reject.
     st_both = produce.ProduceState(
@@ -25190,7 +25195,7 @@ def test_wave70d_confirm_upgrade_reconciles_missing_card_and_scouting_preserves_
     1. Read-only `upgrade_pick` scouting with `campaign_parent=None` passes `filtered=True` and
        never overwrites tracked `+` cards in `st.deck` with base tile names.
     2. `confirm_upgrade` on a verified plan-legal card missing from `state.deck` adds `base+`
-       and increments `consult_upgrade_count` (never dead-coded by `add_card`'s `None` return),
+       without advancing the paid consultation price,
        while rejecting off-plan/unknown/duplicate cards fail-closed.
     """
     st = produce.ProduceState(
@@ -25223,7 +25228,7 @@ def test_wave70d_confirm_upgrade_reconciles_missing_card_and_scouting_preserves_
     assert st.deck == deck_before
 
     # 2. confirm_upgrade for a verified missing card (`大声援`) reconciles `大声援+` into `st.deck`
-    #    and increments `st.consult_upgrade_count == 1`.
+    #    without charging a paid upgrade.
     v_confirm = View(
         [
             _el("button", "強化", 0.0, 0.0219, 0.3944, 0.0437, state="secondary"),
@@ -25241,7 +25246,7 @@ def test_wave70d_confirm_upgrade_reconciles_missing_card_and_scouting_preserves_
     assert rep_confirm["recommendation"] == {"action": "confirm_upgrade", "upgrade": "大声援"}
     assert produce._reconcile_confirmed_upgrade(st, str(rep_confirm["recommendation"]["upgrade"])) is True
     assert "大声援+" in st.deck
-    assert st.consult_upgrade_count == 1
+    assert st.consult_upgrade_count == 0
 
     # 3. Fail-closed: duplicate, off-plan (`挨拶の基本`), and unknown (`謎のカード名`) never reconcile.
     deck_after = list(st.deck)
@@ -25249,7 +25254,7 @@ def test_wave70d_confirm_upgrade_reconciles_missing_card_and_scouting_preserves_
     assert produce._reconcile_confirmed_upgrade(st, "挨拶の基本") is False
     assert produce._reconcile_confirmed_upgrade(st, "謎のカード名") is False
     assert st.deck == deck_after
-    assert st.consult_upgrade_count == 1
+    assert st.consult_upgrade_count == 0
 
 
 def test_wave70f_pitem_popup_with_schedule_keyword_name_classifies_and_dismisses():

@@ -231,6 +231,8 @@ An explicit shop receipt can restore the parked shop’s recorded week, deck, dr
 
 ### Checking what the shop actually changed
 
+The shop raises upgrade and deletion prices separately after each paid service. A free upgrade or deletion changes the deck and leaves both prices alone. For example, after a 100 P upgrade and a free upgrade, the next paid upgrade still costs 125 P. The agent checks the card, price and balance before paying.
+
 In Week 5 the shop recommended removing 楽観的+ and then showed ステージングの基本. In Week 13 it recommended removing 眠気 and showed タイミングの基本. Both deletions were canceled. A separate 100 P upgrade went to タイミングの基本. The intended card, 成功への道筋, received a free upgrade after the shop closed. The [offline replay](../docs/setup.md#replay-the-w5-and-w13-shop-decisions-offline) checks each decision, payment and reward separately so a later reward cannot hide an earlier wrong purchase.
 
 ### What the next run records
