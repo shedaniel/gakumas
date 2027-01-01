@@ -1,7 +1,7 @@
 """アイドルへの道 readers: the pure parsing parts, on OCR elements shaped like the live screens'."""
 import random
 from itertools import chain, repeat
-from unittest.mock import create_autospec
+from unittest.mock import AsyncMock, create_autospec
 
 import pytest
 
@@ -1191,7 +1191,8 @@ def test_battle_skip_requires_unambiguous_current_button():
         assert road.battle_skip_button(View([button], 1.0)) is None
 
 
-def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_name, extra_args=None):
+def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_name, extra_args=None,
+                         deck=None, statuses=None):
     import asyncio
     import json
     from types import SimpleNamespace
@@ -1204,7 +1205,7 @@ def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_na
     (tmp_path / "road" / "traces").mkdir(parents=True, exist_ok=True)
     (tmp_path / "logs").mkdir(exist_ok=True)
 
-    deck = ["表情の基本", "目線の基本", "ラブリーウインク", "表現の基本", "アピールの基本", "ポーズの基本"]
+    deck = deck or ["表情の基本", "目線の基本", "ラブリーウインク", "表現の基本", "アピールの基本", "ポーズの基本"]
     hand_names = deck[:4]
 
     async def fake_read_piles(r, cat, items):
@@ -1218,7 +1219,7 @@ def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_na
                 "pass_rank": 3}
 
     async def fake_read_statuses(r):
-        return {}
+        return statuses or {}
 
     async def fake_master_check(r, config):
         return config
@@ -1278,6 +1279,108 @@ def _run_scripted_battle(tmp_path, monkeypatch, *, huds, later, script, trace_na
     res = asyncio.run(road.play_battle(r, budget=0.1))
     rows = [json.loads(line) for line in (tmp_path / "road" / "traces" / trace_name).read_text().splitlines()]
     return res, steps, rows
+
+
+def test_shield_check_keeps_added_turn_extra_play(tmp_path, monkeypatch):
+    """Reproduce W18's 1 scheduled turn, 2 on the physical dial, and the post-成長痛+ drop."""
+    deck = ["私がスター+", "成長痛+", "きらきら紙吹雪+", "眠気", "目線の基本", "ポーズの基本"]
+
+    def hud(left, shield, names):
+        return dict(turns_left=left, hp=29, score=78350, genki=shield, type="da", mult=1850,
+                    hand=[(n, i) for i, n in enumerate(names)], rivals=[], frame=None, skip=True)
+
+    opening = hud(1, 13, deck[:4])
+    before = hud(2, 13, deck[1:4])
+    after = hud(2, 26, deck[2:4])
+    _, _, rows = _run_scripted_battle(
+        tmp_path, monkeypatch, deck=deck, statuses={"好印象": {"n": 29}, "やる気": {"n": 130}},
+        huds=[opening, opening, opening, before, after, after.copy(), None], later={},
+        script="私がスター+,成長痛+,SKIP", trace_name="extra-shield.jsonl",
+    )
+    plays = [r for r in rows if "play" in r]
+    assert [r["play"] for r in plays] == ["私がスター+", "成長痛+", "SKIP"]
+    assert plays[1]["sim_after"]["genki"] > after["genki"]
+    assert plays[2]["statuses"] and plays[2]["prev_landed"]
+    assert all(r["turn"] == 1 and r["turns_left"] == 1 for r in plays)
+    assert after["turns_left"] == 2
+
+
+@pytest.mark.parametrize("settled", [2, 1])
+def test_shield_counter_resettles_before_deciding(tmp_path, monkeypatch, settled):
+    opening = dict(turns_left=2, hp=29, score=78350, genki=40, type="da", mult=1000, skip=True,
+                   hand=[("成長痛+", 0), ("眠気", 1)], rivals=[], frame=None)
+    after = dict(opening, genki=26, hand=opening["hand"][1:])
+    fresh = dict(after, turns_left=settled, genki=35)
+    late = AsyncMock(return_value=fresh)
+    monkeypatch.setattr(road, "observe_late_hud", late)
+    _, _, rows = _run_scripted_battle(
+        tmp_path, monkeypatch, deck=["成長痛+", "眠気", "目線の基本", "ポーズの基本"],
+        huds=[opening, opening, opening, after, dict(after, turns_left=None), *([fresh] if settled == 1 else []), None],
+        later={1: "da"}, script="成長痛+,SKIP;SKIP", trace_name="moved-shield.jsonl",
+    )
+    late.assert_awaited_once()
+    plays = [r for r in rows if "play" in r]
+    assert [r["play"] for r in plays] == ["成長痛+", "SKIP"]
+    assert plays[-1]["turn"] == 3 - settled
+    assert plays[-1]["sim_before"]["genki"] == fresh["genki"]
+
+
+@pytest.mark.parametrize("dials", [[None] * 6, [1, 2] * 3, [3] * 6])
+def test_shield_counter_unresolved_blocks_input(monkeypatch, dials):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from gk.agent.actions import Failed
+    from gk.agent.scene import View
+
+    first = dict(turns_left=2, hp=29, score=78350, genki=26, skip=True, hand=[("眠気", 0)])
+    monkeypatch.setattr(road, "wait_ready", scripted_wait_ready([dict(first, turns_left=None)]))
+    reader = AsyncMock(side_effect=[dict(first, turns_left=n) for n in dials])
+    monkeypatch.setattr(road, "read_hud", reader)
+    run = SimpleNamespace(scene=AsyncMock(side_effect=[View([], time.time()+i) for i in range(1, 7)]))
+    with pytest.raises(Failed, match="unresolved"):
+        asyncio.run(road._post_shield_hud(run, [], first, 2, SimpleNamespace(is_lesson=False, genki=142)))
+    assert 2 <= reader.await_count <= 6
+
+
+def test_shield_counter_retry_cannot_sync_clipped_digit(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from gk.agent.actions import Failed
+
+    first = dict(turns_left=2, hp=29, genki=None, genki_conflict=True)
+    monkeypatch.setattr(road, "wait_ready", scripted_wait_ready([dict(first, turns_left=1)]))
+    monkeypatch.setattr(road, "observe_late_hud", AsyncMock(return_value=dict(turns_left=2, hp=29, genki=5)))
+    run = SimpleNamespace(frame=AsyncMock(return_value=np.zeros((80, 100, 3), np.uint8)))
+    mirror = road.Mirror(["眠気"], [10.] * 2, 29, road.load_cards())
+    mirror.s.genki = 15
+    with pytest.raises(Failed, match="元気 unresolved"):
+        asyncio.run(road._post_shield_hud(run, [], first, 2, mirror.s))
+    run.frame.assert_awaited_once()
+    mirror.sync_hud({}, dict(hp=29, genki=5))
+    assert mirror.s.genki == 15
+
+
+def test_exam_shield_digits_extend_beyond_badge():
+    import numpy as np
+
+    frame = np.zeros((40, 80, 3), np.uint8)
+    box = (24, 6, 32, 28)
+    for x in (15, 29, 43, 57):
+        frame[12:28, x:x+8] = 255
+    assert road.shield_digits(frame, box) == 2
+    wide, count = road._exam_shield_region(frame, box)
+    assert count == 4 and wide[2] > box[2]
+    clipped = {"genki": [{"text": "26"}]}
+    assert road._shield_fields(clipped, count)["genki_conflict"]
+    assert road.shield_value({"genki": [{"text": "2261"}]}, count) == 2261
+    frame[12:28, 57:65] = 200
+    _, disputed = road._exam_shield_region(frame, box)
+    assert road._shield_fields(clipped, disputed)["genki_conflict"]
 
 
 def test_play_battle_added_turn_same_hand_after_skip(tmp_path, monkeypatch):

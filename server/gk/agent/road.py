@@ -1848,24 +1848,43 @@ def _remember_hud_rois(r, frame: np.ndarray, regions: dict[str, tuple[int, ...]]
         pass
 
 
-def shield_digits(frame, box):
-    """Count complete, separated foreground digits inside the detected shield."""
+def _shield_digit_counts(frame, box):
+    """Count complete, separated foreground digits at both brightness thresholds."""
     if not box:
-        return None
-    x,y,w,h = box[:4]
-    region=frame[y:y+h,x:x+w,2]
-    if region.shape!=(h,w):
-        return None
-    counts=[]
-    for level in (195,210):
-        _,_,parts,_=cv2.connectedComponentsWithStats((region>level).astype(np.uint8))
-        glyphs=sorted((a,b,width,height) for a,b,width,height,area in parts[1:]
-                      if 0<a and a+width<w and 0<b and b+height<h
-                      and .4*h<height<.8*h and area>.025*h*w)
-        if not glyphs or any(a[0]+a[2]>b[0] for a,b in zip(glyphs,glyphs[1:])):
-            return None
-        counts.append(len(glyphs))
-    return counts[0] if counts[0]==counts[1] else None
+        return ()
+    x, y, w, h = box[:4]
+    region = frame[y:y+h, x:x+w, 2]
+    if region.shape != (h, w):
+        return ()
+    counts = []
+    for level in (195, 210):
+        _, _, parts, _ = cv2.connectedComponentsWithStats((region > level).astype(np.uint8))
+        glyphs = sorted((a, width) for a, b, width, height, area in parts[1:]
+                        if 0 < a and a+width < w and 0 < b and b+height < h
+                        and .4*h < height < .8*h and area > .025*h*w)
+        counts.append(0 if any(a+width > b for (a, width), (b, _) in zip(glyphs, glyphs[1:])) else len(glyphs))
+    return counts
+
+
+def shield_digits(frame, box):
+    counts = _shield_digit_counts(frame, box)
+    return counts[0] if counts and counts[0] and counts[0] == counts[1] else None
+
+
+_SHIELD_COUNT_CONFLICT = object()
+
+
+def _exam_shield_region(frame, box):
+    """Large values extend past the cyan badge. Never fall back to just the middle digits."""
+    if not box:
+        return None, None
+    x, y, w, h = box[:4]
+    pad = min(w // 2, x, frame.shape[1] - x - w)
+    wide = (x - pad, y, w + 2 * pad, h)
+    counts = _shield_digit_counts(frame, wide)
+    if max(counts, default=0) > 2:
+        return wide, counts[0] if counts[0] == counts[1] else _SHIELD_COUNT_CONFLICT
+    return box[:4], shield_digits(frame, box)
 
 
 _SHIELD_KEYS = ("genki", "genki_inv", "genki_alt")
@@ -1882,7 +1901,8 @@ def shield_value(got, count, *, min_reads=1):
 
 def _shield_fields(got, count):
     value = shield_value(got, count)
-    if value is None and any(number(got.get(k, ())) is not None for k in _SHIELD_KEYS):
+    if count is _SHIELD_COUNT_CONFLICT or (
+            value is None and any(number(got.get(k, ())) is not None for k in _SHIELD_KEYS)):
         return {"genki": None, "genki_conflict": True}
     return {"genki": value}
 
@@ -1904,8 +1924,13 @@ async def _verify_shield(r, hud, expected):
     value = None
     if box and not battle_targets.tooltip(frame):
         # One OCR batch, two renderings of the newly located shield.
-        got = await ocr_regions(r, frame, {"genki": (*box, 5), "genki_inv": (*box, 5, 2)})
-        value = shield_value(got, shield_digits(frame, box), min_reads=2)
+        if getattr(r, "road_produce", False) and not hud.get("lesson_dial"):
+            box, count = _exam_shield_region(frame, box)
+        else:
+            count = shield_digits(frame, box)
+        if count is not _SHIELD_COUNT_CONFLICT:
+            got = await ocr_regions(r, frame, {"genki": (*box, 5), "genki_inv": (*box, 5, 2)})
+            value = shield_value(got, count, min_reads=2)
     return {**hud, "genki": value, "genki_conflict": value is None, "genki_verified": value is not None}
 
 
@@ -1958,9 +1983,9 @@ async def read_hud(r: Run, names: list[str]) -> dict:
             return dict(turns_left=None, mult=None, type=None, hp=None, genki=None, score=None,
                         hand=[], select=False, skip=False, rivals=[], frame=f)
         regions, digit_regions = layout
-        shield_count=shield_digits(f,digit_regions.get("genki"))
-        if shield_count and shield_count>1:
-            digit_regions["genki_alt"]=(*digit_regions["genki"][:4], 4, 2)
+        shield, shield_count = _exam_shield_region(f, digit_regions.get("genki"))
+        if shield and isinstance(shield_count, int) and shield_count > 1:
+            digit_regions.update(genki=(*shield, 3), genki_inv=(*shield, 3, 2), genki_alt=(*shield, 4, 2))
         col = "score" in regions
         if col:
             # The ranking portrait behind an opening zero can add a bogus extra digit.
@@ -2372,10 +2397,16 @@ def parse_statuses(pages: list[list[dict]]) -> dict[str, dict]:
     return found
 
 
+def _scheduled_hud(hud, turn_seen):
+    """Preserve the physical dial when projecting a missing, high or bonus count onto the schedule."""
+    left = hud.get("turns_left")
+    return hud if left and left <= turn_seen else {**hud, "turns_left": turn_seen}
+
+
 def held_dial_is_added_turn(turn_seen: int, left: int) -> bool:
-    """Whether a new hand under a dial (turns left) that did not drop is a turn added by ターン追加. The game's
-    dial counts the schedule's turns only: an added turn never raises it, and the added turns are played after
-    the last scheduled one with the dial at 1 (docs/architecture.md, Added turns). So only a held 1 is an
+    """Whether a new hand under the same scheduled count is a turn added by ターン追加. The scheduled
+    count stays at one during bonus turns, even when a Produce exam displays the remaining bonus
+    turns on its physical dial (docs/architecture.md, Added turns). So only a held 1 is an
     added turn; a held dial above 1 is the same turn (a missed tap, a redraw, an extra play) or a dial read
     that missed the drop, never a turn the schedule does not count. Before 2026-12-10 any held dial counted,
     and the mirror's turn ran one ahead of the game's from there (stage events a turn early)."""
@@ -6219,6 +6250,39 @@ async def _post_status_hud(r, names, first, raw_left, *, observed_status, uncert
     return await wait_ready(r, names)
 
 
+async def _post_shield_hud(r, names, first, raw_left, state):
+    """Compare physical dials across the panel before committing any status or shield changes."""
+    from gk.agent.actions import Failed
+
+    turn_seen = first["turns_left"]
+    valid = {turn_seen}
+    # Produce can count down the remaining bonus turns while the schedule stays at one.
+    if turn_seen == 1 and not state.is_lesson and state.turns_left > 1:
+        valid.add(state.turns_left)
+    hud = await wait_ready(r, names, allow_empty=True)
+    if hud is None:
+        return None
+    if raw_left in valid and hud.get("turns_left") == raw_left:
+        hud = await _verify_shield(r, hud, state.genki)
+        if hud.get("genki") is not None:
+            return hud
+
+    log.info("shield check: dial %s → %s (schedule %s), 元気 %s, observing again",
+             raw_left, hud.get("turns_left"), turn_seen, hud.get("genki"))
+    hud = await observe_late_hud(r, names, prior=hud)
+    if hud is None:
+        return None
+    left = hud.get("turns_left")
+    if not state.is_lesson and turn_seen > 1 and left == turn_seen - 1:
+        return hud  # verify the shield against the next turn's prediction
+    if left not in valid:
+        raise Failed(f"battle counter unresolved after shield check: {turn_seen} → {left}")
+    hud = await _verify_shield(r, hud, state.genki)
+    if hud.get("genki") is None:
+        raise Failed("元気 unresolved after shield check")
+    return hud
+
+
 def _play_expects_battle_end(pre_state, post_state, turns_left: int | None, total: int, *,
                              has_partial: bool = False) -> bool:
     """Whether a final-turn play is expected to end the battle (`turns_left == 1`, `plays_left <= 1`,
@@ -8847,7 +8911,7 @@ async def play_battle(
             raise Failed(f"battle observation still unstable after two refreshes: {reason}")
 
     prev_rivals: list[int | None] | None = None
-    opening_ready_hud = (
+    pending_hud = (
         hud if (is_lesson and st is None and hud and hud.get("skip") and hud.get("hand")
                 and (getattr(r, "tapped_at", 0) or 0) == tapped_after_setup_hud)
         else None
@@ -8855,8 +8919,8 @@ async def play_battle(
     has_partial = bool((config.get("rules") or {}).get("partial"))
     next_expect_end = False
     while True:
-        if opening_ready_hud is not None:
-            hud, opening_ready_hud = opening_ready_hud, None
+        if pending_hud is not None:
+            hud, pending_hud = pending_hud, None
         else:
             hud = await wait_ready(r, names, timeout=60, allow_empty=played, expect_end=next_expect_end)
             next_expect_end = False
@@ -8870,8 +8934,7 @@ async def play_battle(
         raw_turns_left = hud["turns_left"]
         if hud.get("lesson_dial"):
             lesson_position(raw_turns_left, total, turn_seen)
-        if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # a missed (or misread) dial: keep the last
-            hud["turns_left"] = turn_seen
+        hud = _scheduled_hud(hud, turn_seen)
         added = 0
         skip_rolled_back = False
         if hud["turns_left"] == turn_seen and not fresh and m.s.turn_over:
@@ -9012,7 +9075,7 @@ async def play_battle(
                 from gk.agent.actions import Failed
 
                 raise Failed(f"lesson counter moved during status read: {turn_seen} to {hud['turns_left']}")
-            tl = hud["turns_left"] if hud["turns_left"] and hud["turns_left"] <= turn_seen else turn_seen
+            tl = _scheduled_hud(hud, turn_seen)["turns_left"]
             log.info("second read T%d%s: %s", total - tl + 1, "" if st is not None else " (no list)", "; ".join(
                 f"{k} {first.get(k)} → {hud.get(k)}" for k in ("score", "hp", "genki", "turns_left")
                 if first.get(k) != hud.get(k)) or "as the first")
@@ -9033,21 +9096,24 @@ async def play_battle(
                 prev_landed = tap_landed(tapped, misplay, [n for n, _ in hud["hand"]])
             hud = await _verify_shield(r, hud, m.s.genki)
             checked_status, observed = await _same_turn_status(r, hud, m.s.genki)
-            m.sync_hud(observed, hud)
             if checked_status:
                 status_reads += 1
+                hud = await _post_shield_hud(r, names, hud, raw_turns_left, m.s)
+                if hud is None:
+                    await ahead.drop()
+                    break
+                if hud["turns_left"] < turn_seen:
+                    # The play was reconciled above. Let the normal turn boundary handle
+                    # the confirmed new hand, without applying the old panel to either turn.
+                    check = tapped = None
+                    pending_hud = hud
+                    await ahead.drop()
+                    continue
                 if observed is not None:
                     st = last_st = observed
                     last_st_turn = m.s.turn
                     fresh_status = True
-                hud = await _post_status_hud(r, names, hud, raw_turns_left, observed_status=True, uncertain=True)
-                if hud is None:
-                    await ahead.drop()
-                    break
-                if hud.get("turns_left") != turn_seen:
-                    from gk.agent.actions import Failed
-
-                    raise Failed("battle counter moved during shield check")
+            m.sync_hud(observed, hud)
         check = tapped = None
         fresh = False
         if hud["score"] is not None and hud["score"] < m.s.score * 0.9:
@@ -9065,8 +9131,7 @@ async def play_battle(
                 await r.step(f"HUD score {hud['score']} vs mirror {round(m.s.score)}: misread, kept", "warn")
             else:
                 m.s.score = hud["score"]
-        if not hud["turns_left"] or hud["turns_left"] > turn_seen:  # the re-read after a turn change can miss
-            hud["turns_left"] = turn_seen  # the dial or misread it too (「1」 as 8 after an added turn)
+        hud = _scheduled_hud(hud, turn_seen)
         m.s.turn = total - hud["turns_left"] + 1
         if not is_lesson and 1 <= m.s.turn <= len(stg["turns"]):
             kind = observed_turn_type(stg["turns"][m.s.turn - 1], hud["type"], hud["mult"], known)

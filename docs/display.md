@@ -2,6 +2,10 @@
 
 The game needs an X server with DRI3 and Present, and a real GPU behind it. This page records what works and every dead end found so far, so nobody has to bisect it again.
 
+## Bonus turns and wide shield values in the Produce final
+
+In [Wave 76N](waves/wave-76n.md), the physical dial showed 1 on the last scheduled turn and then 3 and 2 during bonus turns. The trace kept the scheduled count at 1. Checking that trace alone suggested a spurious dial change. The large white 元気 value extended beyond both sides of the cyan badge. Enlarging the badge alone still gave just the middle digits of 2,261. Counting glyphs across a wider strip centered on the detected badge recovered all four digits. The rightmost digit sometimes joined the bright background at one threshold, so reverting to the narrow crop on disagreement was unsafe.
+
 ## Yen glyph in the Produce stat row
 
 Run `20270101-004030`, event 2026, shows three `/3000` denominators on the class reward animation. OCR read them as `13000`, `/3000` and `￥3000`. The later W7 schedule had already moved the row down and changed the last read to `石3000`. Replaying only the paused schedule missed the original price veto. [Wave 76L](waves/wave-76l.md) checks the archived event and the later read against their own stat and HUD anchors.
