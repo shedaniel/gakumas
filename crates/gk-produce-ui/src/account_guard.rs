@@ -1,5 +1,7 @@
 //! Independent, reason-free second gate for Produce input. The legacy guard
 //! still owns transaction-specific proofs (training receipts, retry, rerolls).
+mod controls;
+
 use crate::guard::{self, norm_guard_text, DangerReport, SceneItem};
 use crate::ocr_norm::{dialogue_control, lesson_stat};
 use crate::screen::{self, ScreenKind};
@@ -42,7 +44,7 @@ pub enum Lease {
     PostProduce,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TapTarget {
     pub label: String,
     pub point: [f32; 2],
@@ -123,7 +125,7 @@ fn bound_item<'a>(
 ) -> Option<&'a SceneItem> {
     // A passive OCR fragment cannot overrule a differently labelled button beneath it.
     let dialogue = *cap == Capability::AdvanceDialogue && !items.iter().any(|e| e.kind == "dialog");
-    let mut bound = None;
+    let mut bound: Option<&SceneItem> = None;
     for e in items
         .iter()
         .filter(|e| active(e) && contains(e, target.point))
@@ -135,6 +137,8 @@ fn bound_item<'a>(
             if e.kind == "button" {
                 return None;
             }
+        } else if bound.is_some_and(|prior| prior.kind == "button") && e.kind == "button" {
+            return None;
         } else if bound.is_none() || e.kind == "button" {
             bound = Some(e);
         }
@@ -230,6 +234,8 @@ fn accepts(
     label: &str,
     cap: &Capability,
     consult: bool,
+    catalog: Option<&screen::ScreenCatalog>,
+    req: &TapRequest,
 ) -> bool {
     use Capability::*;
     let button = item.kind == "button";
@@ -244,21 +250,20 @@ fn accepts(
     );
     let offer = matches!(
         label,
-        "獲得"
-            | "SELECT獲得"
-            | "獲得する"
-            | "受け取る"
-            | "選択する"
-            | "強化"
-            | "強化する"
-            | "削除"
-            | "削除する"
-            | "残す"
+        "獲得" | "SELECT獲得" | "獲得する" | "受け取る" | "選択する" | "強化" | "強化する" | "残す"
     ) || guard::CHANGE_CONFIRM_LABELS.contains(&label);
     let (norm, dialogs) = guard::prepare_items(items);
     let preset = guard::is_setup_preset_screen(&norm);
     let edit = guard::is_setup_modification_tap(label, "");
-    if guard::match_forbidden_label(label, consult).is_some()
+    if label.contains("フォロ")
+        || label.contains("破棄")
+        || label.contains("購入")
+        || (label.contains("削除")
+            && !(consult
+                && *cap == AdvanceReward
+                && item.kind == "text"
+                && label.ends_with("を削除しました")))
+        || guard::match_forbidden_label(label, consult).is_some()
         || (preset && (edit || item.kind == "tile") && *cap != EditPreset20)
     {
         return false;
@@ -278,6 +283,14 @@ fn accepts(
     {
         return false;
     }
+    if dialogs.is_empty()
+        && req.target.drag_to.is_none()
+        && (req.lease == Lease::InProduce
+            || !matches!(cap, AdvanceReward | AdvanceDialogue | Cancel))
+        && controls::accepts(items, item, label, cap, consult, catalog)
+    {
+        return true;
+    }
     match cap {
         SelectOffer => {
             matches!(item.kind.as_str(), "tile" | "text" | "button" | "icon")
@@ -296,8 +309,8 @@ fn accepts(
                 )
                 && !guard::is_escape_label(label)
                 && (!guard::is_confirm_label(label)
-                    || matches!(label, "交換する" | "削除" | "カスタマイズする"))
-                && (!offer || matches!(label, "強化" | "削除"))
+                    || matches!(label, "交換する" | "カスタマイズする"))
+                && (!offer || label == "強化")
         }
         ConfirmOffer => button && (ack || offer || label == ">>"),
         ConfirmChoice { choice_index } => {
@@ -320,15 +333,7 @@ fn accepts(
                 && (ack
                     || matches!(
                         label,
-                        "交換"
-                            | "交換する"
-                            | "購入"
-                            | "削除"
-                            | "削除する"
-                            | "強化"
-                            | "強化する"
-                            | "カスタマイズする"
-                            | "実行する"
+                        "交換" | "交換する" | "強化" | "強化する" | "カスタマイズする" | "実行する"
                     ))
         }
         ExitVisit => {
@@ -437,6 +442,17 @@ fn accepts(
 }
 
 pub fn authorize(items: &[SceneItem], req: &TapRequest) -> AccountDecision {
+    authorize_with_evidence(items, req, None, None)
+}
+
+/// Optional masterdata and layout evidence come from the host's current-frame
+/// detectors, separately from the controller request. Missing evidence fails closed.
+pub fn authorize_with_evidence(
+    items: &[SceneItem],
+    req: &TapRequest,
+    catalog: Option<&screen::ScreenCatalog>,
+    layout: Option<&TapTarget>,
+) -> AccountDecision {
     let danger = guard::classify_danger(items);
     let decision = |deny: Option<DenyClass>, reason: &str| AccountDecision {
         allowed: deny.is_none(),
@@ -484,10 +500,32 @@ pub fn authorize(items: &[SceneItem], req: &TapRequest) -> AccountDecision {
     if *cap == Capability::ConfirmSchedule && selected_tile(items, &label, target.point) {
         return decision(None, "selected schedule tile");
     }
+    if layout.is_some_and(|detected| {
+        detected == target
+            && guard::match_forbidden_label(&label, false).is_none()
+            && controls::layout_matches(items, cap, target)
+    }) {
+        return decision(None, "verified layout target");
+    }
+    if *cap == Capability::AdvanceReward
+        && req.lease == Lease::InProduce
+        && danger.in_consult_shop
+        && controls::training_receipt(items, &label, target.point)
+    {
+        return decision(None, "verified training receipt");
+    }
     let Some(item) = bound_item(items, target, &label, cap) else {
         return decision(Some(DenyClass::Target), "no matching active item at point");
     };
-    if !accepts(items, item, &label, cap, danger.in_consult_shop) {
+    if !accepts(
+        items,
+        item,
+        &label,
+        cap,
+        danger.in_consult_shop,
+        catalog,
+        req,
+    ) {
         return decision(
             Some(DenyClass::Capability),
             "control incompatible with capability",

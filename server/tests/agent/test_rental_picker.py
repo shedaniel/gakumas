@@ -2517,3 +2517,31 @@ def test_wave76d_no_readable_friend_rows_cannot_start_a_search(tmp_path, monkeyp
     assert rep["parsed"]["step"] == "rental_picker"
     assert rep["recommendation"]["action"] == "stop_no_rental_card"
     assert rep["planned_tap"] is None
+
+
+def test_account_guard_rebinds_rental_layout_and_rejects_follow():
+    from gk.agent import account_guard
+
+    view = _rental_view(header_name="サポート", header_reward="特典",
+                        rows=[("候補A", "PLv 80", "", ""), ("候補B", "PLv 81", "", "")])
+    swipe = produce._rental_list_swipe(view)
+    start, end = swipe
+    drag = El("text", (0, 0, 0, 0), "フレンドリスト")
+    friend = next(e for e in view.elements if e.text == "候補B")
+    follow = next(e for e in view.elements if e.text == "フォロー")
+    plan = produce._find_rental_plan_filter_el(view)
+
+    def allowed(el, point=None, drag_to=None):
+        return account_guard.authorize(view, el, point or el.centre, drag_to,
+                                       {"kind": "navigate_setup"}, "setup")["allowed"]
+
+    assert allowed(drag, start, end) and allowed(drag, end, start)
+    assert allowed(friend) and allowed(plan)
+    assert not allowed(follow) and not allowed(friend, follow.centre)
+    assert not allowed(drag, start, follow.centre) and not allowed(drag, start)
+    view.elements.append(El("button", (start[0] - 0.05, (start[1] + end[1]) / 2, 0.1, 0.03),
+                            "フォローする", "primary"))
+    assert not allowed(drag, start, end)
+    view.elements.pop()
+    view.elements.append(El("dialog", (0.1, 0.5, 0.8, 0.4), "確認"))
+    assert not allowed(drag, start, end) and not allowed(friend) and not allowed(plan)

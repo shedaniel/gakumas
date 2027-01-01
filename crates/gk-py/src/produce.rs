@@ -1612,14 +1612,21 @@ fn guard_audit_to_py<'py>(py: Python<'py>, entry: &GuardAuditEntry) -> PyResult<
 }
 
 #[pyfunction]
+#[pyo3(signature = (items, request_json, lib=None, layout_json=None))]
 pub fn guard_authorize_tap(
     py: Python<'_>,
     items: Vec<PySceneItem>,
     request_json: &str,
+    lib: Option<&PyLibrary>,
+    layout_json: Option<&str>,
 ) -> PyResult<Py<PyAny>> {
     let request = serde_json::from_str(request_json)
         .map_err(|e| PyValueError::new_err(format!("invalid tap request: {e}")))?;
-    let decision = gk_produce_ui::account_guard::authorize(&py_items_to_scene(items), &request);
+    let layout = layout_json.map(serde_json::from_str).transpose()
+        .map_err(|e| PyValueError::new_err(format!("invalid layout target: {e}")))?;
+    let decision = gk_produce_ui::account_guard::authorize_with_evidence(
+        &py_items_to_scene(items), &request, lib.map(|lib| lib.catalog.as_ref()), layout.as_ref(),
+    );
     to_py_json(py, &decision)
 }
 

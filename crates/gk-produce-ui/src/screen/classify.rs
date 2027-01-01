@@ -481,7 +481,7 @@ pub(super) fn find_tap_to_start_el(items: &[SceneItem]) -> Option<usize> {
     None
 }
 
-pub(super) fn find_bottom_tap_el(items: &[SceneItem]) -> Option<usize> {
+pub(crate) fn find_bottom_tap_el(items: &[SceneItem]) -> Option<usize> {
     for (i, e) in items.iter().enumerate() {
         if !matches!(e.kind.as_str(), "button" | "text") {
             continue;

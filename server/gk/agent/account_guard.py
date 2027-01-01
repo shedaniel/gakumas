@@ -137,6 +137,40 @@ def lease_for(state: ProduceState | None, screen: str) -> str:
     return "in_produce" if screen in _IN_PRODUCE else "none"
 
 
+def _layout_target(view: View, kind: str | None, label: str, point, drag_to) -> dict | None:
+    """Re-run the same detectors on the guarded frame. Never use a plan as geometry."""
+    if view.dialog:
+        return None
+    end = None
+    if kind == "navigate_setup":
+        from gk.agent import produce
+
+        if label == "フレンドリスト" and drag_to:
+            swipe = produce._rental_list_swipe(view, up=drag_to[1] > point[1])
+            if not swipe:
+                return None
+            start, end = swipe
+        elif label in ("前のアイドル", "次のアイドル"):
+            start = produce._step1_idol_carousel_point(view, prev=label == "前のアイドル")
+        elif label == "リスト更新":
+            start = produce._rental_refresh_point(view)
+        elif label.endswith("適正") and (control := produce._find_rental_plan_filter_el(view)):
+            label, start = control.text, control.centre
+        else:
+            return None
+    elif kind == "finish_memory" and label == "自動撮影":
+        from gk.agent import memory_finish
+
+        cells = [(e, pt) for e, pt in memory_finish.find_photo_cells(view)
+                 if e.text == label and e.state not in ("disabled", "dim") and pt == tuple(point)]
+        if len(cells) != 1:
+            return None
+        start = cells[0][1]
+    else:
+        return None
+    return {"label": label, "point": start, "drag_to": end} if start else None
+
+
 def authorize(view: View, el: El, point, drag_to, capability, lease) -> dict:
     """Both gates receive the same Challenge-sanitized view and standard OCR sanitizers."""
     gate = getattr(_rust.load(), "guard_authorize_tap", None)
@@ -145,7 +179,11 @@ def authorize(view: View, el: El, point, drag_to, capability, lease) -> dict:
         return {"allowed": False, "deny": "unavailable", "reason": "missing guard_authorize_tap"}
     request = {"capability": capability, "lease": lease,
                "target": {"label": el.text, "point": point, "drag_to": drag_to}}
-    return gate(_guard_items(view), json.dumps(request, ensure_ascii=False, allow_nan=False))
+    kind = (capability or {}).get("kind")
+    layout = _layout_target(view, kind, el.text, point, drag_to)
+    catalog = _rust.library() if kind == "advance_reward" else None
+    return gate(_guard_items(view), json.dumps(request, ensure_ascii=False, allow_nan=False),
+                catalog, json.dumps(layout, allow_nan=False) if layout else None)
 
 
 def check(view: View, el: El, point, drag_to, capability, lease, audit_log: list, audit: dict) -> dict:

@@ -7,13 +7,14 @@
 
 mod catalog;
 mod classify;
+pub(crate) use classify::find_bottom_tap_el;
 mod consult_event;
 mod helpers;
 mod offers;
 mod types;
 mod week;
 
-pub(crate) use catalog::is_week_action_item;
+pub(crate) use catalog::{is_week_action_item, reward_banner};
 pub use catalog::{ScreenCatalog, base_card_name, is_trouble_card, match_catalogue_name};
 pub use classify::{classify_produce_screen, inspect_produce_screen, parse_battle_hud};
 pub use consult_event::{parse_consult_shop, parse_event_choices, parse_result_screen};

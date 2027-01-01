@@ -260,6 +260,16 @@ For viewer playback, use Node 22.18+ and run `cd web && node --test tests/audioP
 
 ### Audit recorded AccountGuard denials
 
+After building the extension in this checkout, replay the [Wave 76M](waves/wave-76m.md) audit offline from the repository root. Use both Kanae segments. The third prefix selects Kotone.
+
+```sh
+GK_DATA=/media/gakumas/data GK_PY_SO="$PWD/target/release/libgk_py.so" PYTHONPATH="$PWD/server" \
+  uv run --project server --no-sync python tools/agent/replay_account_guard.py /media/gakumas/data/produce \
+  --shadow-run 20261231-213404 --shadow-run 20261231-222500 --shadow-run 20261231-231434
+```
+
+Each prefix must match one snapshot. By default only denials are replayed. Append `--include-allowed` to check for newly denied inputs too. `recorded` counts the selected checks, `recorded_denials` counts their original denials, `checked` counts reconstructible inputs and `denied` counts current denials among those inputs. Compare the unscored reasons too. Omit the flags for the separate archive-wide planned-tap replay. For a manual cross-check, follow the join below.
+
 For each segment under `$GK_DATA/produce`, read `runs/<id>.json` and filter
 `guard_audit[].account_guard` to `mode=shadow` and `allowed=false`. Keep the
 parent audit entry's timestamp and label. Find the first recorded `input` in

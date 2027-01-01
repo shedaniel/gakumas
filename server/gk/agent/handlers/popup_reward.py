@@ -589,7 +589,7 @@ class PopupRewardHandler:
         if (
             info.supply_gift_target is not None
             and info.supply_gift_target.centre[1] >= 0.15
-            and not is_passive_trigger_gift
+            and not trigger_target  # 獲得時 describes an effect. Use the verified title below.
         ):
             gift_el = info.supply_gift_target
             result["planned_tap"] = {

@@ -1879,7 +1879,7 @@ fn is_bottom_rental_control_box(box_xywh: Option<[f32; 4]>) -> bool {
 /// friend rental support picker) screen with `PLv` friend rows, bottom picker controls,
 /// structural rental-picker anchors, and zero gacha/shop/billing/AP/destructive buttons or
 /// screen-level disqualifiers.
-fn is_rental_picker_screen(
+pub(crate) fn is_rental_picker_screen(
     items: &[NormItem<'_>],
     dialog_indices: &[usize],
     joined: &str,

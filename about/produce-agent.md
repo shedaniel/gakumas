@@ -194,6 +194,8 @@ Produce also checks whether the planned action fits the current phase and whethe
 
 This second check runs in **shadow mode** by default. Account danger still stops input. Other mismatches appear under `account_guard` in the tap audit so they can be reviewed before enforcement. The original guard remains mandatory. [Setup and offline checks](../docs/setup.md#7-check-it-works) cover both modes.
 
+[Wave 76M](../docs/waves/wave-76m.md) checks reward names against the card, drink and item catalogues. It also checks the detected layout for rental scrolling and memory photos. If SKIP is dim, the controller looks for an active dialogue control. A past deletion receipt can be acknowledged, while the deletion control itself stays denied by AccountGuard.
+
 The [offline replay](../docs/waves/wave-75i.md) checks archived plans against the exact screen the controller saw. It lists an example for each kind of denial and counts missing evidence separately. This lets us investigate cases such as a selected answer or a passive reward message without interacting with the account.
 
 On the first idol selection screen, OCR can merge several portrait badges into a string that starts with a yen sign. The [carousel check](../docs/waves/wave-76c.md) recognizes that pattern only between the training filter and Next. A clean price label, a dialog or a purchase cue still stops navigation.

@@ -27,15 +27,18 @@ class EventChoiceHandler:
                         action="stop_unverified_event", reason="degraded event preview not verified"))
             else:
                 p._review_event(view, ev, state, result, deals=ctx.deals)
-        elif ev.skip_el is not None:
-            result["recommendation"] = {"action": "skip"}
-            result["planned_tap"] = {"label": ev.skip_el.text, "point": list(ev.skip_el.centre), "reason": "skip dialogue"}
-        elif ev.fast_forward_el is not None:
-            result["recommendation"] = {"action": "fast_forward"}
-            result["planned_tap"] = {"label": ev.fast_forward_el.text, "point": list(ev.fast_forward_el.centre), "reason": "fast-forward dialogue"}
-        elif ev.advance_el is not None:
-            result["recommendation"] = {"action": "advance"}
-            result["planned_tap"] = {"label": ev.advance_el.text, "point": list(ev.advance_el.centre), "reason": "advance event"}
+        else:
+            # SKIP is often still dim during a transition. Only plan an
+            # active dialogue control, preserving the normal priority order.
+            for el, action, reason in (
+                (ev.skip_el, "skip", "skip dialogue"),
+                (ev.fast_forward_el, "fast_forward", "fast-forward dialogue"),
+                (ev.advance_el, "advance", "advance event"),
+            ):
+                if el is not None and el.state not in ("dim", "disabled"):
+                    result["recommendation"] = {"action": action}
+                    result["planned_tap"] = {"label": el.text, "point": list(el.centre), "reason": reason}
+                    break
         return result
 
     async def reread(self, r, view, state, why):

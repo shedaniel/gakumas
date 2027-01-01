@@ -726,6 +726,9 @@ pub(super) enum DescRegion {
     OfferBox,
     /// Single-card / P-item reward popup (`y in 0.50..=0.88`).
     RewardPopup,
+    /// AccountGuard checks the text against the named effect. Include lines
+    /// with Japanese particles that would otherwise look like dialogue.
+    RewardReceipt,
 }
 
 pub(super) fn collect_nearby_desc(items: &[SceneItem], title_idx: usize, region: DescRegion) -> Option<String> {
@@ -752,11 +755,12 @@ pub(super) fn collect_nearby_desc(items: &[SceneItem], title_idx: usize, region:
                     && ey <= cy + 0.24
                     && (ex - cx).abs() <= 0.16
             }
-            DescRegion::RewardPopup => {
+            DescRegion::RewardPopup | DescRegion::RewardReceipt => {
                 matches!(e.kind.as_str(), "text" | "button")
                     && ey > cy + 0.005
                     && ey <= 0.88
-                    && !is_dialogue_prose_text(e, &clean_text(&e.text))
+                    && (matches!(region, DescRegion::RewardReceipt)
+                        || !is_dialogue_prose_text(e, &clean_text(&e.text)))
             }
         };
         if !in_region {
@@ -1138,4 +1142,71 @@ pub(super) fn detect_card_action_announcement(
     }
 
     None
+}
+
+/// Bind the actual banner, not just the presence of a reward somewhere on screen.
+/// The classifier can see the schedule, consult or picker behind a receipt.
+pub(crate) fn reward_banner(
+    items: &[SceneItem],
+    item: &SceneItem,
+    catalog: &ScreenCatalog,
+) -> bool {
+    let Some(idx) = items.iter().position(|e| std::ptr::eq(e, item)) else {
+        return false;
+    };
+    let [cx, cy] = item.centre();
+    if !matches!(item.kind.as_str(), "button" | "text")
+        || !(0.30..=0.70).contains(&cx)
+        || !(0.56..=0.75).contains(&cy)
+        || items.iter().any(|e| {
+            e.kind == "button"
+                && !matches!(e.state.as_str(), "dim" | "disabled")
+                && matches!(
+                    clean_text(&e.text).as_str(),
+                    "決定" | "獲得" | "受け取る" | "交換する" | "購入" | "選択する"
+                )
+        })
+    {
+        return false;
+    }
+    let title = crate::ocr_norm::strip_icon_glyphs(&item.text, false);
+    let title = strip_card_reveal_flags(&title);
+    let desc = collect_nearby_desc(items, idx, DescRegion::RewardReceipt);
+    let effect = desc.as_deref().and_then(DescEntry::from_text);
+    for (entries, descs) in [
+        (&catalog.card_entries, &catalog.card_descs),
+        (&catalog.item_entries, &catalog.item_descs),
+        (&catalog.drink_entries, &catalog.drink_descs),
+    ] {
+        let Some((name, _)) = match_catalogue_name(title, entries, 0.75) else {
+            continue;
+        };
+        // Require independent evidence for this name. An unrelated matching
+        // effect alone must never turn an unknown control into a title.
+        if descs.get(&name).is_some_and(|db| {
+            effect
+                .as_ref()
+                .is_some_and(|ocr| desc_similarity(ocr, db) >= 0.65)
+        }) {
+            return true;
+        }
+        let key = name_key(base_card_name(&name), false);
+        let repeated = items.iter().any(|other| {
+            if std::ptr::eq(item, other)
+                || !matches!(other.kind.as_str(), "tile" | "button" | "text")
+            {
+                return false;
+            }
+            let text = crate::ocr_norm::strip_icon_glyphs(&other.text, false);
+            name_key(base_card_name(&text), true) == key
+        });
+        if repeated
+            && (desc.is_some()
+                || (item.kind == "text"
+                    && extract_card_popup_name(items, catalog).as_ref() == Some(&name)))
+        {
+            return true;
+        }
+    }
+    false
 }
