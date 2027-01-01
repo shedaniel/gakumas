@@ -3171,3 +3171,367 @@ def test_wave74f_memory_finish_confirms_detached_photo_save_dialog(monkeypatch):
     out = asyncio.run(memory_finish.produce_memory(run))
     assert "Home verified" in out
     assert run.taps[0] == ("決定", "confirm end-of-produce memory photo save")
+
+
+def _wave76q_stale_detail_scene(ts: float = 1798772458.24, *, extra: list[dict] | None = None) -> View:
+    """Exact saved `scene-3653` payload (Run 20270101-025408) exposed right after `再生成する`
+    while the `メモリー再生成確認` modal closes and `消費体力減少1ターン` OCRs as `消費休力减小1勺`."""
+    elements = [
+        {"kind": "button", "box": [0.0, 0.2792, 1.0, 0.0948], "text": "メモリー変換", "state": "secondary"},
+        {"kind": "button", "box": [0.1315, 0.4667, 0.3667, 0.0396], "text": "プロデュース", "state": "secondary"},
+        {"kind": "button", "box": [0.5037, 0.4667, 0.3667, 0.0396], "text": "ステージ", "state": "secondary"},
+        {"kind": "button", "box": [0.4204, 0.526, 0.5167, 0.025], "text": "中間試験/1次オーディション後に獲得", "state": "primary"},
+        {"kind": "button", "box": [0.3333, 0.5969, 0.2259, 0.026], "text": "ロジックのみ", "state": "dim"},
+        {"kind": "button", "box": [0.0963, 0.825, 0.8204, 0.0688], "text": "消費休力减小1勺", "state": "secondary"},
+        {"kind": "button", "box": [0.3352, 0.8771, 0.3019, 0.0583], "text": "次へ", "state": "primary"},
+        {"kind": "button", "box": [0.7167, 0.8885, 0.2056, 0.0396], "text": "メモリーー覧", "state": "secondary"},
+        {"kind": "text", "box": [0.8963, 0.026, 0.0574, 0.0156], "text": "F1"},
+        {"kind": "text", "box": [0.8944, 0.1385, 0.0556, 0.0187], "text": "タグ"},
+        {"kind": "text", "box": [0.8926, 0.151, 0.0611, 0.0198], "text": "なし"},
+        {"kind": "text", "box": [0.1611, 0.3812, 0.2463, 0.0271], "text": "ガラクタロード"},
+        {"kind": "text", "box": [0.7222, 0.3906, 0.2352, 0.024], "text": "プロデース履歴"},
+        {"kind": "text", "box": [0.163, 0.4042, 0.2444, 0.0312], "text": "藤田ことね"},
+        {"kind": "text", "box": [0.0611, 0.524, 0.3352, 0.0208], "text": "獲得可能スキルカード"},
+        {"kind": "text", "box": [0.2741, 0.5552, 0.3074, 0.0271], "text": "気まぐれハート+"},
+        {"kind": "text", "box": [0.3481, 0.6302, 0.1852, 0.0312], "text": "元気+3"},
+        {"kind": "text", "box": [0.4019, 0.6604, 0.1648, 0.0281], "text": "やる気+6"},
+        {"kind": "text", "box": [0.3037, 0.6906, 0.5241, 0.024], "text": "スキルカード使用数追加+1"},
+        {"kind": "text", "box": [0.0593, 0.7948, 0.1704, 0.025], "text": "アビリティ"},
+        {"kind": "text", "box": [0.2204, 0.8281, 0.6278, 0.0302], "text": "ボーカルレッスン開始時、50％の確率で"},
+        {"kind": "text", "box": [0.0296, 0.8604, 0.1741, 0.0219], "text": "あと2回可能"},
+        {"kind": "text", "box": [0.1204, 0.8906, 0.1185, 0.0292], "text": "再生成"},
+        {"kind": "text", "box": [0.2222, 0.9323, 0.5352, 0.0281], "text": "始時、65％の確率でやる気+2"},
+    ]
+    if extra:
+        elements.extend(extra)
+    return View.parse({"size": [540, 960], "elements": elements, "ts": ts})
+
+
+def _wave76q_paused12_envelope(ts: float = 1798772473.3755124) -> dict:
+    """Exact saved `/tmp/live_paused12_scene.json` post-reroll `MEMORY / 生成` scene."""
+    return {
+        "topic": "scene",
+        "seq": 85892,
+        "ts": ts + 0.38,
+        "payload": {
+            "ms": 299,
+            "size": [540, 960],
+            "misses": 5,
+            "elements": [
+                {
+                    "kind": "button",
+                    "box": [0.387, 0.699, 0.2259, 0.1281],
+                    "text": "生成",
+                    "score": 1.0,
+                    "fill": [249, 208, 65],
+                    "state": "primary",
+                },
+                {"kind": "text", "box": [0.4463, 0.1375, 0.1074, 0.0177], "text": "MEMORY", "score": 0.998},
+                {"kind": "text", "box": [0.3463, 0.4771, 0.3111, 0.0542], "text": "藤田ことね", "score": 1.0},
+                {"kind": "text", "box": [0.2704, 0.6885, 0.0185, 0.0104], "text": "+", "score": 0.768},
+                {"kind": "text", "box": [0.7241, 0.6937, 0.0167, 0.0083], "text": "+", "score": 0.52},
+            ],
+            "ocr_ms": 168,
+            "by": "remote",
+            "ts": ts,
+        },
+    }
+
+
+def test_wave76q_post_reroll_stale_detail_with_stamina_ocr_waits_and_fails_closed_on_real_modals(
+    monkeypatch, tmp_path
+):
+    """Wave 76Q: stale `メモリー変換` detail frame (`scene-3653`, `消費休力减小1勺`) exposed
+    right after tapping `再生成する` waits cleanly for `MEMORY / 生成` (`live_paused12`) instead
+    of aborting as an unexpected modal, while genuine error/purchase/jewel/spend modals after
+    `再生成する` still abort fail-closed."""
+    from gk.agent import produce_guard
+
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish, "ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    # 1. Context-scoped stamina OCR normalization fixes `体`↔`休` and `力`↔`カ` without corrupting non-stamina words.
+    assert memory_finish._clean("消費休力减小1勺") == "消費体力減小1勺"
+    assert memory_finish._clean("消費休カ減少1ターン") == "消費体力減少1ターン"
+    assert memory_finish._clean("休力消費4") == "体力消費4"
+    assert memory_finish._clean("固定休力消费2") == "固定体力消費2"
+    assert memory_finish._clean("休力を消費して回復") == "体力を消費して回復"
+    assert memory_finish._clean("最大休力+2") == "最大体力+2"
+    assert memory_finish._clean("休力回復+3") == "体力回復+3"
+    assert memory_finish._clean("全体カード") == "全体カード"
+    assert memory_finish._clean("休日に消費") == "休日に消費"
+
+    stale_detail_1 = _wave76q_stale_detail_scene(ts=1798772458.24)
+    stale_detail_2 = _wave76q_stale_detail_scene(ts=1798772458.80)
+    assert memory_finish.is_memory_result_screen(stale_detail_1) is True
+    assert memory_finish.is_generated_memory_detail(stale_detail_1) is True
+    assert memory_finish._has_unverified_modal_cues(stale_detail_1) is False
+    assert memory_finish._is_unexpected_modal(stale_detail_1) is False
+    assert produce_guard.classify_danger(stale_detail_1).dangerous is False
+
+    # Stale detail with injected dialog / active conversion / jewel cue must STILL fail closed.
+    for bad_extra in (
+        [{"kind": "dialog", "box": [0.05, 0.35, 0.90, 0.50], "text": "メモリー変換確認"}],
+        [{"kind": "text", "box": [0.15, 0.45, 0.70, 0.04], "text": "ジュエル50消費"}],
+        [{"kind": "text", "box": [0.15, 0.45, 0.70, 0.04], "text": "消費: 100"}],
+    ):
+        bad_v = _wave76q_stale_detail_scene(ts=1798772459.0, extra=bad_extra)
+        assert memory_finish.is_generated_memory_detail(bad_v) is False, bad_extra
+
+    async def _fake_ensure_bundles(r, v, bundle_a, bundle_b, guard=None):
+        return v, {"main": v}, {"main": v}, "after"
+
+    monkeypatch.setattr(memory_finish, "_ensure_comparison_bundles", _fake_ensure_bundles)
+    monkeypatch.setattr(
+        memory_finish,
+        "compare_memories",
+        lambda a, b, **kw: {"pick": "after", "reason": "Memory B higher EV"},
+    )
+
+    class _ReplayRun:
+        def __init__(self, views, args):
+            self.views = views
+            self.idx = 0
+            self.taps = []
+            self.steps = []
+            self.args = args
+            self.tapped_at = 0.0
+            self.service = SimpleNamespace(cfg=None, reader=None)
+
+        async def scene(self, want=lambda v: True, what: str = "", timeout: float = 12.0):
+            v = self.views[min(self.idx, len(self.views) - 1)]
+            if self.idx < len(self.views) - 1:
+                self.idx += 1
+            return v
+
+        async def step(self, text: str, kind: str = "info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el: El, why: str, point=None, *, hold=None):
+            self.taps.append((el.text, point or el.centre, why))
+
+        async def home(self):
+            return _plain_home_view(ts=1798772490.0)
+
+    stage_tab = _view(
+        _el("button", "プロデュース", 0.1315, 0.4667, 0.3667, 0.0396, state="secondary"),
+        _el("button", "ステージ", 0.5037, 0.4667, 0.3667, 0.0396, state="primary"),
+        ts=1798772454.5,
+    )
+    mem_a_before = _wave76q_stale_detail_scene(ts=1798772453.0)
+    mem_a_after_stage = _wave76q_stale_detail_scene(ts=1798772455.9)
+    ticket_modal = _reroll_ticket_modal_view(ts=1798772457.5)
+    paused12 = View.parse(_wave76q_paused12_envelope()["payload"])
+    compare = _comparison_view(ts=1798772476.0, selected="after")
+    confirm_after = _live_memory_confirm_modal(body="再生成1回目の内容でメモリーを生成します。", ts=1798772477.0)
+    post_confirm_detail = _wave76q_stale_detail_scene(ts=1798772478.0)
+    summary = _view(
+        _el("text", "プロデュース", 0.5426, 0.0104, 0.3796, 0.0583),
+        _el("text", "完了", 0.6815, 0.0469, 0.1278, 0.0458),
+        _el("text", "ファン数", 0.5444, 0.1854, 0.1389, 0.026),
+        _el("button", "次へ", 0.3222, 0.875, 0.3556, 0.0625, state="primary"),
+        ts=1798772479.0,
+    )
+    home = _plain_home_view(ts=1798772480.0)
+
+    # 2. `run_auto_memory(mode="reroll")`: waits through stale scene-3653 frames -> taps 生成 -> finishes cleanly.
+    auto_run = _ReplayRun(
+        [
+            mem_a_before,
+            stage_tab,
+            mem_a_after_stage,
+            ticket_modal,
+            stale_detail_1,
+            stale_detail_2,
+            paused12,
+            compare,
+            confirm_after,
+            post_confirm_detail,
+            summary,
+            home,
+        ],
+        {"mode": "auto", "plan": "ロジック"},
+    )
+    res_auto = asyncio.run(memory_finish.run_auto_memory(auto_run, mode="reroll", data_dir=tmp_path))
+    assert res_auto["rerolled"] is True
+    assert res_auto["picked"] == "after"
+    assert "finished produce-memory (after); Home verified" in res_auto["summary"]
+    assert any("waiting for post-再生成 MEMORY/生成 screen" in msg for _, msg in auto_run.steps)
+    assert [lbl for lbl, _, _ in auto_run.taps] == [
+        "ステージ",
+        "プロデュース",
+        "再生成",
+        "再生成する",
+        "生成",
+        "決定",
+        "生成する",
+        "次へ",
+        "次へ",
+    ]
+
+    # 3. `produce_memory(mode="reroll")`: waits through stale scene-3653 -> taps 生成 -> pauses on comparison.
+    reroll_run = _ReplayRun(
+        [mem_a_before, stage_tab, mem_a_after_stage, ticket_modal, stale_detail_1, paused12, compare],
+        {"mode": "reroll"},
+    )
+    res_reroll = asyncio.run(memory_finish.produce_memory(reroll_run))
+    assert "paused on 再生成前/再生成後 choice screen" in res_reroll
+    assert [lbl for lbl, _, _ in reroll_run.taps] == ["ステージ", "プロデュース", "再生成", "再生成する", "生成"]
+
+    # 4. Genuinely unexpected modals immediately after `再生成する` STILL abort fail-closed:
+    # 4a. Generic error / spend dialog with キャンセル + OK -> cancels and raises Failed.
+    err_dialog = _view(
+        _el("dialog", "エラー", 0.05, 0.35, 0.90, 0.50),
+        _el("text", "処理を確認できませんでした", 0.10, 0.50, 0.80, 0.04),
+        _el("button", "キャンセル", 0.12, 0.87, 0.35, 0.06, state="secondary"),
+        _el("button", "OK", 0.52, 0.87, 0.35, 0.06, state="primary"),
+        ts=1798772458.5,
+    )
+    for fn, args in (
+        (lambda r: memory_finish.run_auto_memory(r, mode="reroll", data_dir=tmp_path), {"mode": "auto"}),
+        (memory_finish.produce_memory, {"mode": "reroll"}),
+    ):
+        err_run = _ReplayRun([mem_a_before, stage_tab, mem_a_after_stage, ticket_modal, err_dialog], args)
+        with pytest.raises(actions.Failed, match="unexpected modal"):
+            asyncio.run(fn(err_run))
+        assert [lbl for lbl, _, _ in err_run.taps] == ["ステージ", "プロデュース", "再生成", "再生成する", "キャンセル"]
+
+    # 4b. Purchase / jewel dialog immediately after `再生成する` -> raises GuardBlocked without tapping 購入.
+    jewel_purchase_dialog = _view(
+        _el("dialog", "購入確認", 0.05, 0.35, 0.90, 0.55),
+        _el("text", "無償ジュエル50個を消費して購入しますか？", 0.10, 0.50, 0.80, 0.04),
+        _el("button", "キャンセル", 0.12, 0.87, 0.35, 0.06, state="secondary"),
+        _el("button", "購入", 0.52, 0.87, 0.35, 0.06, state="primary"),
+        ts=1798772458.6,
+    )
+    for fn, args in (
+        (lambda r: memory_finish.run_auto_memory(r, mode="reroll", data_dir=tmp_path), {"mode": "auto"}),
+        (memory_finish.produce_memory, {"mode": "reroll"}),
+    ):
+        jewel_run = _ReplayRun(
+            [mem_a_before, stage_tab, mem_a_after_stage, ticket_modal, jewel_purchase_dialog],
+            args,
+        )
+        with pytest.raises(produce_guard.GuardBlocked):
+            asyncio.run(fn(jewel_run))
+        assert [lbl for lbl, _, _ in jewel_run.taps] == ["ステージ", "プロデュース", "再生成", "再生成する"]
+
+
+def test_wave76q_resume_from_paused12_memory_generate_without_second_ticket(monkeypatch, tmp_path):
+    """Wave 76Q: resuming directly from saved `live_paused12` (`MEMORY / 生成` after a reroll
+    ticket was already spent) in both `mode=choose pick=auto` (recommended: includes target
+    bonuses) and `mode=finish` taps `生成`, evaluates A vs B, confirms cleanly, returns to Idle
+    Home, and NEVER spends a second reroll ticket."""
+    async def _no_sleep(_):
+        return None
+
+    monkeypatch.setattr(memory_finish, "ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(memory_finish.asyncio, "sleep", _no_sleep)
+    monkeypatch.setattr(memory_finish, "_dump_scene_and_frame", lambda *a, **kw: asyncio.sleep(0))
+
+    scene_file = tmp_path / "live_paused12_scene.json"
+    scene_file.write_text(json.dumps(_wave76q_paused12_envelope(), ensure_ascii=False), encoding="utf-8")
+    paused12 = View.parse(json.loads(scene_file.read_text(encoding="utf-8"))["payload"])
+    assert memory_finish.is_memory_generate_screen(paused12) is True
+    gen_el = memory_finish._find_generate_control(paused12)
+    assert gen_el is not None and gen_el.text == "生成"
+    assert tuple(round(c, 5) for c in gen_el.centre) == (0.49995, 0.76305)
+
+    # Set up isolated target bonuses in tmp_path: Memory A has 気まぐれハート+, Memory B has 星屑センセーション+ (+993).
+    (tmp_path / "produce").mkdir()
+    (tmp_path / "inventory").mkdir()
+    (tmp_path / "produce" / "memory_targets.json").write_text(
+        json.dumps({"星屑センセーション+": 993}), encoding="utf-8"
+    )
+    (tmp_path / "inventory" / "memories.json").write_text(
+        json.dumps({"memories": []}), encoding="utf-8"
+    )
+
+    prof_a = _make_profile("気まぐれハート+", phase="midterm", param_bonuses=[("ボーカル", 2.1), ("ダンス", 2.1)])
+    prof_b = _make_profile("星屑センセーション+", phase="midterm", param_bonuses=[("ダンス", 2.1)])
+
+    async def _fake_ensure_bundles(r, v, bundle_a, bundle_b, guard=None):
+        return v, prof_a, prof_b, "after"
+
+    monkeypatch.setattr(memory_finish, "_ensure_comparison_bundles", _fake_ensure_bundles)
+
+    compare = _view(
+        _el("text", "獲得するメモリーを選択してください", 0.12, 0.10, 0.76, 0.04),
+        _el("text", "再生成1回目", 0.36, 0.78, 0.28, 0.03),
+        _el("button", "<", 0.16, 0.78, 0.10, 0.05, state="secondary"),
+        _el("button", ">", 0.74, 0.78, 0.10, 0.05, state="secondary"),
+        _el("button", "決定", 0.33, 0.87, 0.34, 0.06, state="primary"),
+        ts=1798772476.0,
+    )
+    confirm_after = _live_memory_confirm_modal(body="再生成1回目の内容でメモリーを生成します。", ts=1798772477.0)
+    post_detail = _wave76q_stale_detail_scene(ts=1798772478.0)
+    summary = _view(
+        _el("text", "プロデュース", 0.5426, 0.0104, 0.3796, 0.0583),
+        _el("text", "完了", 0.6815, 0.0469, 0.1278, 0.0458),
+        _el("text", "ファン数", 0.5444, 0.1854, 0.1389, 0.026),
+        _el("button", "次へ", 0.3222, 0.875, 0.3556, 0.0625, state="primary"),
+        ts=1798772479.0,
+    )
+    home = _plain_home_view(ts=1798772480.0)
+
+    class _ResumeRun:
+        def __init__(self, views, args):
+            self.views = views
+            self.idx = 0
+            self.taps = []
+            self.steps = []
+            self.args = args
+            self.tapped_at = 0.0
+            self.service = SimpleNamespace(cfg=SimpleNamespace(data=tmp_path), reader=None)
+
+        async def scene(self, want=lambda v: True, what: str = "", timeout: float = 12.0):
+            v = self.views[min(self.idx, len(self.views) - 1)]
+            if self.idx < len(self.views) - 1:
+                self.idx += 1
+            return v
+
+        async def step(self, text: str, kind: str = "info"):
+            self.steps.append((kind, text))
+
+        async def tap(self, el: El, why: str, point=None, *, hold=None):
+            self.taps.append((el.text, why))
+
+        async def home(self):
+            return home
+
+    # 1. Recommended live resume: `produce-memory mode=choose pick=auto plan=ロジック idol=藤田ことね【ガラクタロード】`.
+    choose_run = _ResumeRun(
+        [paused12, compare, confirm_after, post_detail, summary, home],
+        {"mode": "choose", "pick": "auto", "plan": "ロジック", "idol": "藤田ことね【ガラクタロード】"},
+    )
+    out_choose = asyncio.run(memory_finish.produce_memory(choose_run))
+    assert "finished produce-memory (after); Home verified" in out_choose
+    assert [lbl for lbl, _ in choose_run.taps] == ["生成", "決定", "生成する", "次へ", "次へ"]
+    assert all("再生成" not in lbl for lbl, _ in choose_run.taps)
+
+    # 2. Safe alternative: `produce-memory mode=finish plan=ロジック idol=藤田ことね【ガラクタロード】`
+    #    (runs without `memory_targets.json`, so `before` wins on stat bonuses and switches carousel via `<`).
+    compare_after_switch = _view(*compare.elements, ts=1798772476.5)
+    confirm_before = _live_memory_confirm_modal(body="再生成前の内容でメモリーを生成します。", ts=1798772477.0)
+    finish_run = _ResumeRun(
+        [paused12, compare, compare_after_switch, confirm_before, post_detail, summary, home],
+        {"mode": "finish", "plan": "ロジック", "idol": "藤田ことね【ガラクタロード】"},
+    )
+    out_finish = asyncio.run(memory_finish.produce_memory(finish_run))
+    assert "finished produce-memory (before); Home verified" in out_finish
+    assert [lbl for lbl, _ in finish_run.taps] == ["生成", "<", "決定", "生成する", "次へ", "次へ"]
+    assert all("再生成" not in lbl for lbl, _ in finish_run.taps)
+
+    # 3. Even if a 再生成 confirm modal somehow appears during `mode=finish`, it cancels and never confirms.
+    disallowed_run = _ResumeRun(
+        [_reroll_ticket_modal_view(ts=1798772485.0), post_detail, summary, home],
+        {"mode": "finish", "plan": "ロジック"},
+    )
+    out_cancel = asyncio.run(memory_finish.produce_memory(disallowed_run))
+    assert "Home verified" in out_cancel
+    assert disallowed_run.taps[0] == ("キャンセル", "cancel disallowed 再生成 modal")
+    assert all("再生成" not in lbl for lbl, _ in disallowed_run.taps)

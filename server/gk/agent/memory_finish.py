@@ -88,15 +88,17 @@ _TAP_NEXT_TOKENS: tuple[str, ...] = ("TAPで次", "タップで次", "タップ�
 _OCR_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     ("変换", "変換"),
     ("ー覧", "一覧"),
-    ("消費体カ", "消費体力"),
-    ("体カ消費", "体力消費"),
-    ("体カを消費", "体力を消費"),
-    ("体カ回復", "体力回復"),
-    ("最大体カ", "最大体力"),
+)
+# Normalize PaddleOCR confusions on `体力` (`体`↔`休`, kanji `力`↔katakana `カ`)
+# only in stamina-specific battle/ability phrases (never touching e.g. `全体カード`).
+_STAMINA_OCR_RE = re.compile(
+    r"(?<=消費)[体休][力カ]"
+    r"|[体休][力カ](?=を?消費|回復)"
+    r"|(?<=最大)[体休][力カ]"
 )
 _EXPLICIT_CARD_EFFECT_COST_RE = re.compile(
-    r"(?:消費体[力カ]"
-    r"|(?:固定体[力カ]|体[力カ]|元気|やる気|好印象|集中|絶?好調|全力値|指針)を?消費(?:\s*\d+)?)"
+    r"(?:消費[体休][力カ]?"
+    r"|(?:固定[体休][力カ]|[体休][力カ]|元気|やる気|好印象|集中|絶?好調|全力値|指針)を?消費(?:\s*\d+)?)"
 )
 _GARBLED_CARD_COST_RE = re.compile(
     r"(?<![0-9])(?![を石枚個円トルー])[\u4E00-\u9FFF\u3040-\u309F\u30A0-\u30FF]消費\s*\d{1,2}"
@@ -114,7 +116,7 @@ def _clean(text: str) -> str:
     for src, dst in _OCR_REPLACEMENTS:
         if src in cleaned:
             cleaned = cleaned.replace(src, dst)
-    return cleaned
+    return _STAMINA_OCR_RE.sub("体力", cleaned)
 
 
 def _strip_card_effect_cost_cues(comp: str) -> str:
@@ -824,6 +826,16 @@ def _has_unverified_modal_cues(v: View) -> bool:
     return any(tok in comp for tok in _MODAL_CUE_TOKENS)
 
 
+def _is_unexpected_modal(v: View) -> bool:
+    """True when `v` is an unhandled dialog or an action prompt carrying unverified modal cues."""
+    if v.dialog:
+        return True
+    return (
+        _find_button(v, ("完了", "OK", "終了", "次へ")) is not None
+        and _has_unverified_modal_cues(v)
+    )
+
+
 def _find_cancel_button(v: View) -> El | None:
     for e in v.elements:
         if e.kind != "button" or e.state == "dim":
@@ -1499,6 +1511,17 @@ async def _run_reroll(r: Run, photo_index: int) -> str:
         if tap_el := _find_tap_advance(v):
             await _guarded_tap(r, v, tap_el, "advance memory reveal")
             continue
+
+        if _is_unexpected_modal(v):
+            if cancel_btn := _find_cancel_button(v):
+                await _guarded_tap(
+                    r,
+                    v,
+                    cancel_btn,
+                    "cancel unexpected modal during reroll",
+                    allow_cancel=True,
+                )
+            raise Failed(f"aborted produce-memory reroll on unexpected modal: {_joined(v)[:140]!r}")
 
         r.tapped_at = v.ts
         await asyncio.sleep(0.7)
@@ -2768,6 +2791,7 @@ async def run_auto_memory(
             wait_streak = 0
             memory_generated = True
             reroll_confirmed = True
+            post_reroll_gen_tapped = True
             if comparison is None:
                 await _dump_scene_and_frame(r, v, "memory_compare", extra={"cost": cost_observed})
                 v, bundle_a, bundle_b, carousel_known_side = await _ensure_comparison_bundles(
@@ -2884,7 +2908,12 @@ async def run_auto_memory(
         if is_generated_memory_detail(v):
             wait_streak = 0
             memory_generated = True
-            if reroll_confirmed and not post_reroll_gen_tapped and reroll_detail_wait_streak < 12:
+            if (
+                reroll_confirmed
+                and not post_reroll_gen_tapped
+                and not confirmed_choice
+                and reroll_detail_wait_streak < 12
+            ):
                 reroll_detail_wait_streak += 1
                 await r.step(f"waiting for post-再生成 MEMORY/生成 screen ({reroll_detail_wait_streak}/12)")
                 r.tapped_at = v.ts
@@ -3031,8 +3060,7 @@ async def run_auto_memory(
             left_memory_detail = True
             continue
 
-        modal_ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"))
-        if v.dialog or (modal_ok_btn is not None and _has_unverified_modal_cues(v)):
+        if _is_unexpected_modal(v):
             wait_streak = 0
             if cancel_btn := _find_cancel_button(v):
                 await _tap(
@@ -3350,8 +3378,7 @@ async def _run_choose(r: Run, pick: str) -> str:
             left_memory_detail = True
             continue
 
-        modal_ok_btn = _find_button(v, ("完了", "OK", "終了", "次へ"))
-        if v.dialog or (modal_ok_btn is not None and _has_unverified_modal_cues(v)):
+        if _is_unexpected_modal(v):
             if cbtn := _find_cancel_button(v):
                 await _guarded_tap(r, v, cbtn, "cancel unexpected modal during choose", allow_cancel=True)
             raise Failed(f"aborted choose on unexpected modal: {_joined(v)[:140]!r}")
