@@ -123,10 +123,24 @@ def _match_extra_digit(crop_hsv: np.ndarray, orange: np.ndarray, box: tuple[int,
     if peak <= 0.0:
         return None
     rows_on = np.where(energy.max(axis=1) >= 0.60 * peak)[0]
-    if len(rows_on) < 5 or (rows_on[0] == 0 and rows_on[-1] == bh - 1):
+    if len(rows_on) >= 5 and not (rows_on[0] == 0 and rows_on[-1] == bh - 1):
+        core = sub_val[rows_on[0]:rows_on[-1] + 1, :]
+        glyph = cv2.resize(core, GLYPH, interpolation=cv2.INTER_LINEAR)
+        matched = _match_digit(glyph, min_score=.65, min_margin=.20)
+        if matched is not None:
+            return matched
+    # 4:2:0 JPEG chroma subsampling can bleed orange saturation into a digit's interior hollow
+    # (e.g. `+2` on saved evidence frames) while keeping dim fringes above S>100; threshold by
+    # per-pixel S*V energy to recover the clean core silhouette under the same strict gate.
+    core_mask = energy >= 0.60 * peak
+    ys, xs = np.where(core_mask)
+    if len(ys) < 12:
         return None
-    core = sub_val[rows_on[0]:rows_on[-1] + 1, :]
-    glyph = cv2.resize(core, GLYPH, interpolation=cv2.INTER_LINEAR)
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+    if y1 - y0 + 1 < 5 or x1 - x0 + 1 < 3:
+        return None
+    core_px = np.where(core_mask[y0:y1 + 1, x0:x1 + 1], sub_val[y0:y1 + 1, x0:x1 + 1], 0).astype(np.uint8)
+    glyph = cv2.resize(core_px, GLYPH, interpolation=cv2.INTER_LINEAR)
     return _match_digit(glyph, min_score=.65, min_margin=.20)
 
 

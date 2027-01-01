@@ -7805,3 +7805,221 @@ def test_wave77c_restore_state_snapshot_advances_turn_over_extra_turn_and_preser
 
     # Case F: Non-added-turn dial (`left != 1`) never triggers added-turn advancement.
     assert road._added_turn_target(src.s, at=7, left=2, extra_turns=3) == 7
+
+
+def test_wave77d_extra_turn_align_restore_and_turn_end_gate():
+    """Wave 77D: rebuilding or restoring a lesson with `0 +N` extra turns aligns `max_turns`
+    (`turn + N - 1`), advances turn-over snapshots whose saved `max_turns == turn`, and checks
+    extra-turn decrements (`+3 -> +2`, `+2 -> +1`) while failing closed on stuck `+2 -> +2`."""
+    from gk.exam import sim
+
+    lib = sim.load_cards()
+    deck = ["成長痛+", "止められない想い", "距離感の基本", "元気な挨拶+", "励まし", "眠気"]
+
+    def make_mirror(max_turns: int = 8, turn: int = 8) -> road.Mirror:
+        m = road.Mirror(deck, [1.0] * max_turns, 33, lib, is_lesson=True, clear_score=190, perfect_score=400)
+        m.s.turn_types = ["vo"] * max_turns
+        m.s.turn = turn
+        return m
+
+    # 1. Rebuilt-from-HUD alignment (`turn=8, max_turns=8` with `0 +3` -> `max_turns=10`, `0 +2` -> `9`).
+    m_rebuilt = make_mirror(max_turns=8, turn=8)
+    road._align_lesson_extra_turns(m_rebuilt.s, {"lesson_dial": True, "turns_left": 1, "lesson_extra_turns": 3})
+    assert (m_rebuilt.s.turn, m_rebuilt.s.max_turns, m_rebuilt.s.turns_left) == (8, 10, 3)
+    assert len(m_rebuilt.s.mults) == 10 and len(m_rebuilt.s.turn_types) == 10
+    # Non-lesson or scheduled turn (`turns_left != 1`) must not extend `max_turns`.
+    m_sched = make_mirror(max_turns=8, turn=7)
+    road._align_lesson_extra_turns(m_sched.s, {"lesson_dial": True, "turns_left": 2, "lesson_extra_turns": 3})
+    assert m_sched.s.max_turns == 8
+
+    # 2. Restoring a turn-ended snapshot rebuilt without extra turns (`turn=8, max_turns=8, turn_over=True`)
+    #    onto `0 +2` advances once to T9 with `max_turns=10, turns_left=2` and ticks end-of-turn impression.
+    src = make_mirror(max_turns=8, turn=8)
+    src.s.score = 178
+    src.s.stamina = 33
+    src.s.impression = 10
+    src.s.tbuff["half_cost"] = 2
+    src.s.plays_left = 0
+    src.s.turn_over = True
+    snap = {"version": 1, "turn": 8, "turns_left": 1, "last_row_t": 2000.0, "state": src.s.to_snapshot()}
+    rows = [{"t": 2000.0, "turn": 8, "turns_left": 1, "play": "SKIP"}]
+    m_resumed = make_mirror(max_turns=8, turn=8)
+    assert road.restore_state_snapshot(m_resumed, snap, rows, now=8, left=1, extra_turns=2) == 1
+    assert (m_resumed.s.turn, m_resumed.s.max_turns, m_resumed.s.turns_left) == (9, 10, 2)
+    assert m_resumed.s.turn_over is False and m_resumed.s.plays_left == 1
+    assert m_resumed.s.score == 188 and m_resumed.s.impression == 9 and m_resumed.s.tbuff.get("half_cost") == 1
+
+    # Mid-turn snapshot (`turn_over=False, max_turns=8`) on `0 +2` extends `max_turns` to 9 without advancing turn.
+    src_mid = make_mirror(max_turns=8, turn=8)
+    src_mid.s.turn_over = False
+    src_mid.s.plays_left = 1
+    snap_mid = {**snap, "state": src_mid.s.to_snapshot()}
+    m_mid = make_mirror(max_turns=8, turn=8)
+    assert road.restore_state_snapshot(m_mid, snap_mid, rows, now=8, left=1, extra_turns=2) == 1
+    assert (m_mid.s.turn, m_mid.s.max_turns, m_mid.s.turns_left) == (8, 9, 2)
+
+    # 3. Turn-end advance helper truth table.
+    assert road._lesson_turn_end_advanced(1, 1, max_turns=8, total=8, prev_extra=3, new_extra=2) is True
+    assert road._lesson_turn_end_advanced(1, 1, max_turns=10, total=9, prev_extra=2, new_extra=1) is True
+    assert road._lesson_turn_end_advanced(1, 1, max_turns=8, total=8, prev_extra=0, new_extra=3) is True
+    assert road._lesson_turn_end_advanced(1, 1, max_turns=10, total=9, prev_extra=2, new_extra=2, added_since_obs=1) is True
+    assert road._lesson_turn_end_advanced(1, 1, max_turns=10, total=9, prev_extra=2, new_extra=2) is False
+    assert road._lesson_turn_end_advanced(1, 1, max_turns=10, total=9, prev_extra=1, new_extra=1) is False
+    assert road._lesson_turn_end_advanced(1, 1, max_turns=10, total=9, prev_extra=3, new_extra=1) is False
+    assert road._lesson_turn_end_advanced(3, 3, max_turns=10, total=8, prev_extra=0, new_extra=0) is False
+    assert road._lesson_turn_end_advanced(3, 2, max_turns=8, total=8, prev_extra=0, new_extra=0) is True
+    assert road._lesson_turn_end_advanced(1, None, max_turns=10, total=8, prev_extra=2, new_extra=1) is False
+
+
+def test_wave77d_play_battle_lesson_extra_turn_advance_and_fail_closed(monkeypatch, tmp_path):
+    """Wave 77D end-to-end `play_battle` regression:
+    1. Rebuilt-from-HUD lesson starting at `0 +3` aligns `m.s.max_turns == 10` (`turns_left == 3`)
+       and advances cleanly across `0 +3 -> 0 +2 -> 0 +1 -> battle end`.
+    2. Stuck extra turn `0 +2 -> 0 +2` with changed HUD (not a swallowed SKIP) fails closed even
+       though `m.s.max_turns > total`.
+    3. Swallowed SKIP on `0 +2` rolls back and retries SKIP, then advances cleanly on `0 +2 -> 0 +1`."""
+    import asyncio
+    from types import SimpleNamespace
+    import numpy as np
+    from gk.agent.actions import Failed
+    from gk.exam import search, sim
+
+    deck = ["眠気", "届いて！+", "ラブリーウインク", "成長痛+", "止められない想い", "距離感の基本"]
+    (tmp_path / "zukan").mkdir(exist_ok=True)
+    (tmp_path / "zukan" / "zukan.json").write_text('{"kinds": {"item": [], "card": [], "drink": []}}')
+    hand_t9 = [("成長痛+", 100.0), ("止められない想い", 270.0), ("距離感の基本", 440.0)]
+    hand_t10 = [("眠気", 100.0), ("届いて！+", 270.0), ("ラブリーウインク", 440.0)]
+    hand_t11 = [("眠気", 100.0), ("成長痛+", 270.0), ("距離感の基本", 440.0)]
+
+    def make_hud(extra: int, *, hp: int = 33, score: int = 178, hand=hand_t9):
+        return {
+            "turns_left": 1,
+            "lesson_extra_turns": extra,
+            "lesson_dial": True,
+            "hp": hp,
+            "genki": 0,
+            "score": score,
+            "rivals": [],
+            "type": "vo",
+            "mult": 1.0,
+            "skip": True,
+            "select": False,
+            "hand": hand,
+            "hand_count": len(hand),
+            "hand_partial": False,
+            "frame": np.zeros((960, 540, 3), np.uint8),
+        }
+
+    def run_scenario(wait_seq):
+        seen_turns_left = []
+        skip_taps = []
+
+        async def fake_read_piles(r, names, item_names=()):
+            return {"手札": deck[:3], "山札": deck[3:], "捨札": [], "除外": [],
+                    "counts": {"手札": 3, "山札": 3, "捨札": 0, "除外": 0}, "texts": {}, "items": {}}
+
+        async def fake_read_statuses(r):
+            return None
+
+        async def fake_tap_skip(r):
+            skip_taps.append(True)
+
+        async def fake_landed(r, names, sig):
+            return True
+
+        async def fake_skip_changes(r, limit, shown):
+            return True
+
+        async def fake_nap(r, s):
+            pass
+
+        def fake_eval(s, budget, **kw):
+            seen_turns_left.append((s.turn, s.max_turns, s.turns_left))
+            return search.Stats({sim.REST: (s.score, 10)}, samples={sim.REST: [s.score] * 10})
+
+        monkeypatch.setattr(road, "wait_ready", scripted_wait_ready(wait_seq))
+        monkeypatch.setattr(road, "read_piles", fake_read_piles)
+        monkeypatch.setattr(road, "read_statuses", fake_read_statuses)
+        monkeypatch.setattr(road, "tap_battle_skip", fake_tap_skip)
+        monkeypatch.setattr(road, "landed", fake_landed)
+        monkeypatch.setattr(road, "skip_changes", fake_skip_changes)
+        monkeypatch.setattr(road, "nap", fake_nap)
+        monkeypatch.setattr(road, "save_battle_state", lambda *a, **kw: None)
+        monkeypatch.setattr(road, "trace", lambda *a, **kw: None)
+        monkeypatch.setattr(search, "evaluate", fake_eval)
+
+        steps = []
+        r = SimpleNamespace(
+            args={"idol": "藤田ことね【ガラクタロード】", "fast": "1"},
+            service=SimpleNamespace(
+                cfg=SimpleNamespace(data=tmp_path, logs=tmp_path),
+                send=lambda *a, **kw: asyncio.sleep(0),
+            ),
+            steps=steps,
+            road_lesson={"turns": 8, "clear_score": 190, "perfect_score": 400, "max_stamina": 33, "turn_type": "vo"},
+            road_produce=True,
+            road_trace=None,
+            road_deck_read=None,
+            road_drinks=[],
+            road_items=[],
+            tapped_at=0.0,
+            step=lambda msg, kind="info": asyncio.sleep(0, result=steps.append((kind, msg))),
+            frame=lambda: asyncio.sleep(0, result=np.zeros((960, 540, 3), np.uint8)),
+        )
+        async def _scene(*a, **kw):
+            from gk.agent.scene import View
+            return View([], 0.0)
+        r._scene = _scene
+        spec = {
+            "kind": "lesson",
+            "deck": list(deck),
+            "stamina": 33,
+            "max_stamina": 33,
+            "turns": 8,
+            "turn_type": "vo",
+            "clear_score": 190,
+            "perfect_score": 400,
+            "items": [],
+        }
+        asyncio.run(road.play_battle(r, 0.05, is_lesson=True, clear_score=190, perfect_score=400, battle_spec=spec))
+        return r, seen_turns_left, skip_taps
+
+    # 1. Positive: rebuilt from verified HUD at `0 +3`, advances cleanly across `+3 -> +2 -> +1 -> end`.
+    r_ok, seen_ok, taps_ok = run_scenario([
+        make_hud(3, score=178, hand=hand_t9),   # opening before read_piles
+        make_hud(3, score=178, hand=hand_t9),   # T8 (+3) -> SKIP
+        make_hud(2, score=189, hand=hand_t10),  # post-SKIP read 1 (+2)
+        make_hud(2, score=189, hand=hand_t10),  # post-SKIP re-read `again` (+2)
+        make_hud(2, score=189, hand=hand_t10),  # post-status confirm (+2) -> SKIP
+        make_hud(1, score=210, hand=hand_t11),  # post-SKIP read 1 (+1)
+        make_hud(1, score=210, hand=hand_t11),  # post-SKIP re-read `again` (+1)
+        make_hud(1, score=210, hand=hand_t11),  # post-status confirm (+1) -> SKIP
+        None,                                   # battle over
+    ])
+    assert len(taps_ok) == 3
+    assert seen_ok == [(8, 10, 3), (9, 10, 2), (10, 10, 1)]
+    assert any("a turn was added (now 9)" in msg for _, msg in r_ok.steps)
+    assert any("a turn was added (now 10)" in msg for _, msg in r_ok.steps)
+
+    # 2. Fail-closed: `0 +2 -> 0 +2` with changed score/hand MUST raise Failed even though `max_turns > total`.
+    with pytest.raises(Failed, match="lesson counter stayed at 1 after turn end"):
+        run_scenario([
+            make_hud(2, score=189, hand=hand_t10),
+            make_hud(2, score=189, hand=hand_t10),
+            make_hud(2, score=210, hand=hand_t11),
+            make_hud(2, score=210, hand=hand_t11),
+        ])
+
+    # 3. Positive: swallowed SKIP on `0 +2` (identical HUD/hand) rolls back and retries, then `+2 -> +1` succeeds.
+    r_retry, seen_retry, taps_retry = run_scenario([
+        make_hud(2, score=189, hand=hand_t10),  # opening
+        make_hud(2, score=189, hand=hand_t10),  # T8 (+2) -> SKIP #1 (swallowed)
+        make_hud(2, score=189, hand=hand_t10),  # read 1 unchanged
+        make_hud(2, score=189, hand=hand_t10),  # `again` unchanged -> rollback & retry SKIP #2
+        make_hud(1, score=210, hand=hand_t11),  # post-SKIP #2 read 1 (+1)
+        make_hud(1, score=210, hand=hand_t11),  # `again` (+1)
+        None,                                   # post-status confirm -> battle over
+    ])
+    assert len(taps_retry) == 2
+    assert seen_retry == [(8, 9, 2), (8, 9, 2)]
+    assert any("rolling back mirror and retrying (1/2)" in msg for _, msg in r_retry.steps)

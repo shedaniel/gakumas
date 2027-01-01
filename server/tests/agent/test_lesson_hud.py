@@ -1383,3 +1383,123 @@ def test_wave77c_read_hud_on_live_paused_extra_turns_frame(tmp_path, monkeypatch
     assert hud["exact_slots"] is True
     assert hud["select"] is False and hud["skip"] is True
     assert [n for n, _ in hud["hand"]] == cards
+
+
+def test_wave77d_chroma_subsampled_plus_two_and_fail_closed():
+    """Wave 77D (W12 Vo.レッスン `hud-010.jpg` / `0 +2`): 4:2:0 chroma subsampling can bleed orange
+    saturation into the interior hollow of `+2` while leaving the bottom fringe above S>100. Per-pixel
+    S*V core thresholding must still recover `_lesson_extra_turns == 2` and `lesson_turn_extra == (1, 2)`
+    while non-digit blobs remain fail-closed."""
+    from gk.agent.cards import DIGITS
+    from gk.agent.lesson_hud import _lesson_extra_turns, lesson_turn_extra
+
+    frame = np.full((120, 180, 3), 130, dtype=np.uint8)
+    tx, ty, tw, th = 52, 49, 53, 36
+    g_zero = cv2.resize(DIGITS["0"], (18, 24), interpolation=cv2.INTER_LINEAR) > 127
+    frame[ty + 5:ty + 29, tx + 16:tx + 34][g_zero] = (255, 255, 255)
+    orange_core = np.array([50, 175, 250], dtype=np.uint8)
+    frame[ty + 15:ty + 18, tx + 39:tx + 47] = orange_core
+    frame[ty + 13:ty + 22, tx + 42:tx + 45] = orange_core
+
+    # Exact 14x8 HSV saturation/value patch from live evidence `hud-010.jpg` (`残りターン数 0 +2`).
+    sat_two = np.array([
+        [95, 129, 148, 159, 158, 143, 116, 84],
+        [126, 155, 161, 165, 165, 157, 148, 117],
+        [146, 157, 123, 110, 112, 127, 163, 146],
+        [134, 132, 81, 53, 69, 115, 168, 162],
+        [77, 70, 23, 12, 55, 112, 166, 159],
+        [23, 22, 17, 12, 86, 122, 161, 146],
+        [21, 19, 12, 50, 124, 146, 156, 128],
+        [37, 12, 41, 97, 146, 157, 130, 100],
+        [22, 42, 112, 142, 160, 146, 85, 30],
+        [27, 87, 143, 162, 155, 137, 70, 4],
+        [89, 127, 158, 163, 144, 126, 78, 32],
+        [114, 148, 167, 163, 132, 108, 92, 67],
+        [132, 154, 158, 154, 143, 137, 135, 106],
+        [118, 132, 125, 124, 124, 128, 129, 102],
+    ], dtype=np.uint8)
+    val_two = np.array([
+        [167, 204, 223, 228, 229, 221, 196, 158],
+        [211, 230, 229, 225, 227, 229, 226, 203],
+        [229, 232, 201, 174, 177, 205, 233, 224],
+        [221, 219, 164, 134, 141, 179, 237, 230],
+        [181, 178, 133, 131, 134, 178, 232, 229],
+        [134, 128, 134, 129, 146, 197, 231, 223],
+        [135, 136, 131, 137, 197, 232, 227, 205],
+        [143, 131, 138, 173, 224, 234, 216, 166],
+        [139, 133, 178, 218, 233, 219, 174, 128],
+        [130, 168, 214, 233, 228, 190, 139, 130],
+        [167, 211, 238, 233, 198, 156, 140, 135],
+        [206, 227, 235, 227, 209, 192, 193, 171],
+        [222, 227, 229, 227, 226, 221, 218, 205],
+        [197, 199, 196, 195, 197, 199, 198, 187],
+    ], dtype=np.uint8)
+    patch_hsv = np.stack([np.full_like(sat_two, 18), sat_two, val_two], axis=-1)
+    frame[ty + 11:ty + 25, tx + 52:tx + 60] = cv2.cvtColor(patch_hsv, cv2.COLOR_HSV2BGR)
+    regions = {"turn": (tx, ty, tw, th, 3, 1), "meter": (0, 0, 10, 10)}
+    assert _lesson_extra_turns(frame, regions) == 2
+    assert lesson_turn_extra(frame, regions, 0) == (1, 2)
+    assert lesson_turn_extra(frame, regions, None) == (1, 2)
+
+    # Fail-closed: a solid high-saturation orange rectangle still returns 0.
+    solid_hsv = np.stack([np.full_like(sat_two, 18), np.full_like(sat_two, 165), np.full_like(val_two, 230)], axis=-1)
+    frame_bad = frame.copy()
+    frame_bad[ty + 11:ty + 25, tx + 52:tx + 60] = cv2.cvtColor(solid_hsv, cv2.COLOR_HSV2BGR)
+    assert _lesson_extra_turns(frame_bad, regions) == 0
+    assert lesson_turn_extra(frame_bad, regions, 0) == (0, 0)
+
+
+def test_wave77d_read_hud_on_live_paused22_plus_two_frame(tmp_path, monkeypatch):
+    """Wave 77D live-frame replay: W12 Vo.レッスン (`残りターン数 0 +2`) parses turns_left=1,
+    lesson_extra_turns=2, score=189, hp=33, genki=208, and exact 3-card hand."""
+    from pathlib import Path
+    from gk.agent.lesson_hud import _lesson_extra_turns
+
+    src_jpg = Path("/tmp/live_paused22.jpg")
+    if not src_jpg.is_file():
+        pytest.skip("live paused22 frame unavailable")
+    iso_jpg = tmp_path / src_jpg.name
+    iso_jpg.write_bytes(src_jpg.read_bytes())
+    frame = cv2.imread(str(iso_jpg))
+    assert frame is not None
+
+    regs = lesson_boxes(frame)
+    assert regs and _lesson_extra_turns(frame, regs) == 2
+
+    _, top, _, height = regs["hand"][:4]
+    title_y = top + 0.55 * height
+    cards = ["眠気", "届いて！+", "ラブリーウインク"]
+
+    async def fake_ocr(r, f, r_map):
+        return {
+            "turn": [{"text": "0", "box": r_map["turn"][:4]}],
+            "hp": [{"text": "33", "box": r_map["hp"][:4]}],
+            "genki": [{"text": "208", "box": r_map["genki"][:4]}],
+            "meter": [{"text": "1", "box": r_map["meter"][:4]}],
+            "goal": [{"text": "CLEARまで", "box": r_map["goal"][:4]}],
+            "icon": [],
+            "before": [],
+            "cleared": [],
+            "skip": [{"text": "SKIP", "box": r_map["skip"][:4]}],
+            "hand": [
+                {"text": cards[0], "box": (60.0, title_y - 10, 95.0, 22.0)},
+                {"text": cards[1], "box": (210.0, title_y - 10, 110.0, 22.0)},
+                {"text": cards[2], "box": (385.0, title_y - 10, 120.0, 22.0)},
+            ],
+        }
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr)
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        road_lesson={"turns": 8, "clear_score": 190, "perfect_score": 400},
+        service=SimpleNamespace(reader=None),
+    )
+    hud = asyncio.run(road.read_hud(r, cards))
+    assert hud["turns_left"] == 1
+    assert hud["lesson_extra_turns"] == 2
+    assert hud["score"] == 189
+    assert hud["hp"] == 33
+    assert hud["genki"] == 208
+    assert hud["exact_slots"] is True
+    assert hud["select"] is False and hud["skip"] is True
+    assert [n for n, _ in hud["hand"]] == cards

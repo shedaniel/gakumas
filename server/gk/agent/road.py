@@ -2493,6 +2493,37 @@ def held_dial_is_added_turn(turn_seen: int, left: int) -> bool:
     return turn_seen == 1 and left == 1
 
 
+def _lesson_turn_end_advanced(
+    turn_seen: int,
+    new_left: int | None,
+    *,
+    max_turns: int,
+    total: int,
+    prev_extra: int = 0,
+    new_extra: int = 0,
+    added_since_obs: int = 0,
+) -> bool:
+    """Whether a settled post-turn-end lesson HUD reflects a real turn advance.
+
+    Recognizes scheduled decrements (`new_left < turn_seen`), entry into extra turns (`1 +N → 0 +N`),
+    and extra-turn decrements (`0 +3 → 0 +2`, `0 +2 → 0 +1`, or `prev_extra + added_since_obs - 1`
+    when the turn-ending play itself added turns), while failing closed when `prev_extra >= 1` did
+    not advance (e.g. `+2 → +2` with no added turn), even if `max_turns > total`.
+    """
+    if new_left is None:
+        return False
+    if new_left < turn_seen:
+        return True
+    if new_left != turn_seen or turn_seen != 1:
+        return False
+    if prev_extra >= 1:
+        expected = prev_extra + max(0, added_since_obs) - 1
+        return expected >= 1 and new_extra == expected
+    if new_extra >= 1:
+        return True
+    return max_turns > total
+
+
 def held_dial_shows_next_turn(s: sim.State, hud_type: str | None) -> bool:
     """Whether a new hand under a dial above 1 that did not drop on a re-read is still the next turn: the HUD
     shows the schedule's type for the mirror's next turn, which differs from this one's. The dial can read
@@ -4425,16 +4456,41 @@ def resume_rows(rows: list[dict], now: int, left: int | None) -> tuple[list[dict
     return rows[:n], now
 
 
+def _extend_max_turns(s: sim.State, min_max_turns: int) -> None:
+    """Extend `s.max_turns` (plus `mults` and `turn_types` tails) to at least `min_max_turns`."""
+    if min_max_turns <= s.max_turns:
+        return
+    s.max_turns = min_max_turns
+    if s.mults and len(s.mults) < min_max_turns:
+        s.mults = list(s.mults) + [s.mults[-1]] * (min_max_turns - len(s.mults))
+    if s.turn_types and len(s.turn_types) < min_max_turns:
+        s.turn_types = list(s.turn_types) + [s.turn_types[-1]] * (min_max_turns - len(s.turn_types))
+
+
+def _align_lesson_extra_turns(s: sim.State, hud: Mapping[str, Any]) -> None:
+    """Ensure a lesson mirror knows all remaining `0 +N` extra turns read from the verified HUD."""
+    if not hud.get("lesson_dial") or hud.get("turns_left") != 1:
+        return
+    extra = hud.get("lesson_extra_turns")
+    if isinstance(extra, int) and extra > 1:
+        _extend_max_turns(s, s.turn + extra - 1)
+
+
 def _added_turn_target(s: sim.State, at: int, left: int | None, extra_turns: int | None = None) -> int:
     """Resolve the active turn when resuming at dial 1 (`left == 1`) with pending added turns.
 
     When a battle pauses right after the turn-ending play of turn `at` (`s.turn_over` is True and
     `s.turn == at < s.max_turns`), the game has already entered the next added turn even though no
-    row for it was traced yet. When a lesson HUD explicitly reads `0 +N` (`extra_turns == N`), pin
-    directly to `s.max_turns - N + 1` (if ahead of `s.turn`); otherwise advance one turn past
-    `s.turn_over`.
+    row for it was traced yet. When a lesson HUD explicitly reads `0 +N` (`extra_turns == N`), align
+    `s.max_turns` if the saved trace lacked those extra turns and pin directly to
+    `s.max_turns - N + 1` (if ahead of `s.turn`); otherwise advance one turn past `s.turn_over`.
     """
-    if left != 1 or s.turn >= s.max_turns:
+    if left != 1:
+        return at
+    if isinstance(extra_turns, int) and extra_turns >= 1:
+        active = at + 1 if (s.turn == at and s.turn_over) else max(s.turn, at)
+        _extend_max_turns(s, active + extra_turns - 1)
+    if s.turn >= s.max_turns:
         return at
     target = at
     if isinstance(extra_turns, int) and 1 <= extra_turns <= s.max_turns - s.turn:
@@ -8948,6 +9004,7 @@ async def play_battle(
         if m.s.turn > now:  # resumed in a turn a ターン追加 added (dial 1): the trace's rows know which one
             now = m.s.turn
             total = m.s.turn + (hud["turns_left"] or 1) - 1
+    _align_lesson_extra_turns(m.s, hud)
     hud = await _verify_shield(r, hud, m.s.genki)
     m.sync_hud(st, hud)
     last_st, last_st_turn = st, m.s.turn
@@ -9042,6 +9099,8 @@ async def play_battle(
     dry = None  # the guess's key at a turn change without the list: counted, not searched
     local_skips = 0  # searches ahead not started because gk-actions reads locally (ocr_remote)
     turn_seen = hud["turns_left"]
+    extra_seen = hud.get("lesson_extra_turns") or 0
+    extra_seen_max_turns = m.s.max_turns
     fast = str(r.args.get("fast", "1")) == "1"  # skip the status list while the mirror and the HUD agree
     script_spec = str(r.args.get("script") or "").strip()
     script = parse_script(script_spec)
@@ -9132,7 +9191,15 @@ async def play_battle(
                     if again is None:
                         continue
                     lesson_position(again["turns_left"], total, turn_seen)
-                    if again["turns_left"] == turn_seen and not (turn_seen == 1 and m.s.max_turns > total):
+                    if not _lesson_turn_end_advanced(
+                        turn_seen,
+                        again["turns_left"],
+                        max_turns=m.s.max_turns,
+                        total=total,
+                        prev_extra=extra_seen,
+                        new_extra=again.get("lesson_extra_turns") or 0,
+                        added_since_obs=m.s.max_turns - extra_seen_max_turns,
+                    ):
                         if check and _skip_swallowed(tapped, again, check[0]) and skip_swallows < MAX_SKIP_SWALLOWS:
                             skip_swallows += 1
                             m.s = check[0]
@@ -9197,11 +9264,9 @@ async def play_battle(
                 misplay = await follow_landed(r, m, check, hud, st, max(added, turn_seen - hud["turns_left"]))
             if tapped is not None:  # a retry round after a tap that did not land keeps the last answer
                 prev_landed = tap_landed(tapped, misplay, None)
-            if added and m.s.max_turns < total:  # the engine did not see it coming: add the turn to it too
-                m.s.max_turns = total
-                m.s.mults = m.s.mults + [m.s.mults[-1]] * (total - len(m.s.mults))
-                if m.s.turn_types:
-                    m.s.turn_types = m.s.turn_types + [m.s.turn_types[-1]] * (total - len(m.s.turn_types))
+            if added:  # the engine did not see it coming (or extra turns remain): keep max_turns aligned
+                new_extra = hud.get("lesson_extra_turns") or 0
+                _extend_max_turns(m.s, total + max(0, new_extra - 1))
             for _ in range(max(added, turn_seen - hud["turns_left"])):
                 m.end_turn()
             hud = await _verify_shield(r, hud, m.s.genki)
@@ -9227,6 +9292,8 @@ async def play_battle(
                 else:
                     status_skips += 1
             turn_seen = hud["turns_left"]
+            extra_seen = hud.get("lesson_extra_turns") or 0
+            extra_seen_max_turns = m.s.max_turns
             played = False
             play_idx = 0
             if st is not None or not fast:
@@ -9293,6 +9360,12 @@ async def play_battle(
                     last_st_turn = m.s.turn
                     fresh_status = True
             m.sync_hud(observed, hud)
+            if not skip_rolled_back and hud.get("lesson_dial") and hud.get("turns_left") == 1:
+                cur_extra = hud.get("lesson_extra_turns") or 0
+                if cur_extra:
+                    _align_lesson_extra_turns(m.s, hud)
+                    extra_seen = cur_extra
+                    extra_seen_max_turns = m.s.max_turns
         check = tapped = None
         fresh = False
         if hud["score"] is not None and hud["score"] < m.s.score * 0.9:
