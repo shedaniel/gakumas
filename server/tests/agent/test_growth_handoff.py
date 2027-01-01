@@ -482,3 +482,218 @@ def test_missing_map_stats_downward_correction_fails_closed_on_truncation_or_dis
         ),
     )
     assert asyncio.run(growth.missing_map_stats(run, view_with_da("540"), make_state(640))) == {}
+
+
+def _wave77b_w11_scene_view(*, single_text_cap: bool = False) -> View:
+    """Exact W11 `week_schedule` scene from `/tmp/live_paused20_scene.json` (and Step 53 single-cap variant)."""
+    elements = [
+        El("button", (0.7333, 0.0187, 0.2222, 0.0917), "審查基準 950", "secondary"),
+        El("button", (0.3889, 0.0729, 0.2222, 0.0333), "20", "secondary"),
+        El("icon", (0.6093, 0.4583, 0.1815, 0.1062), "985"),
+        El("icon", (0.6056, 0.4677, 0.1574, 0.1219), "3000"),
+        El("icon", (0.8241, 0.4865, 0.1148, 0.0875), "P手帳"),
+        El("icon", (0.8537, 0.6271, 0.0778, 0.0771), "休む"),
+        El("text", (0.0944, 0.0281, 0.1222, 0.0219), "最終まで"),
+        El("text", (0.4074, 0.0365, 0.1944, 0.0354), "19/33"),
+        El("text", (0.1074, 0.0667, 0.0593, 0.0312), "7"),
+        El("text", (0.1426, 0.0667, 0.0685, 0.0354), "週"),
+        El("text", (0.4593, 0.5604, 0.0963, 0.0219), "13000"),
+        El("text", (0.263, 0.5844, 0.0889, 0.0229), "9.4%"),
+        El("text", (0.4278, 0.5833, 0.1333, 0.024), "28.0%"),
+        El("text", (0.6259, 0.5854, 0.1333, 0.0208), "41.1%"),
+        El("text", (0.837, 0.601, 0.1241, 0.025), "あと4回"),
+        El("text", (0.3407, 0.6604, 0.2759, 0.0292), "行動を選択してくだ"),
+        El("text", (0.313, 0.8302, 0.1444, 0.025), "おでかけ"),
+        El("text", (0.537, 0.8281, 0.1481, 0.0292), "活動支給"),
+    ]
+    if single_text_cap:
+        elements.append(El("icon", (0.2389, 0.5031, 0.1185, 0.0792), "13000"))
+    else:
+        elements.append(El("text", (0.263, 0.5604, 0.0944, 0.0219), "3000"))
+    return View(elements, 1798787458.6287305)
+
+
+def _synthetic_stat_icon_frame(*, four_digit_da: bool = False):
+    """Draw colored circular Vo/Da/Vi stat icons at anchor-derived positions on a 960x540 BGR canvas."""
+    import cv2
+    import numpy as np
+
+    img = np.full((960, 540, 3), 235, dtype=np.uint8)
+    # BGR colors matching Vo pink, Da blue, Vi yellow-orange stat circles
+    circles = [
+        ((129, 522), (120, 40, 245)),
+        ((228 if four_digit_da else 237, 522), (245, 130, 30)),
+        ((336 if four_digit_da else 345, 522), (40, 185, 250)),
+    ]
+    for centre, bgr in circles:
+        cv2.circle(img, centre, 13, bgr, -1)
+    return img
+
+
+def test_wave77b_icon_trimmed_stat_crops_recover_w11_and_plan_activity(monkeypatch, tmp_path):
+    """Wave 77B regression: colored stat icons are excluded from crops so `Vo=646, Da=503` recover cleanly."""
+    from gk.agent import account_guard, road, terminal
+
+    view = _wave77b_w11_scene_view(single_text_cap=False)
+    kotone_idol = "藤田ことね【ガラクタロード】"
+    state = produce.ProduceState(
+        run_id="wave77b-w11",
+        scenario="初",
+        difficulty="legend",
+        idol=kotone_idol,
+        plan="ロジック",
+        week=11,
+        total_weeks=18,
+        midterm_week=10,
+        stamina=19,
+        max_stamina=33,
+        p_points=20,
+        stats={"vo": 566, "da": 503, "vi": 985},
+        growth_reading={
+            "source": "week_schedule",
+            "idol_id": "i_card-fktn-3-018",
+            "growth_pct": {"vo": 9.4, "da": 28.0, "vi": 41.1},
+        },
+        midterm_result={"passed": True, "rank": 1, "score": 30000},
+        terminal_version=1,
+    )
+    frame = _synthetic_stat_icon_frame(four_digit_da=False)
+    seen_regions: dict[str, tuple[int, ...]] = {}
+
+    async def fake_ocr_regions(run, img, regions):
+        seen_regions.update(regions)
+        # Only return clean digits when the crop excludes the circular icon on the left
+        # and does not intrude into the next column's icon on the right.
+        out = {}
+        for key, (x0, y0, cw, ch, *_rest) in regions.items():
+            if key.startswith("0-"):
+                assert x0 >= 143 and x0 + cw <= 223, f"Vo crop overlaps stat icon: {(x0, y0, cw, ch)}"
+                out[key] = [{"text": "646"}]
+            elif key.startswith("1-"):
+                assert x0 >= 251 and x0 + cw <= 331, f"Da crop overlaps stat icon: {(x0, y0, cw, ch)}"
+                out[key] = [{"text": "503"}]
+            else:
+                raise AssertionError(f"unexpected reread column {key}")
+        return out
+
+    def fake_terminal_activity(st, options, deals):
+        assert st.stats == {"vo": 646, "da": 503, "vi": 985}
+        assert not st.stats_suspect
+        opt = next(o for o in options if o["kind"] == "outing")
+        rec = produce_pick.WeekRecommendation(
+            kind=opt["kind"],
+            stat=None,
+            score=12214.5,
+            reason="mean final evaluation",
+            action=opt,
+            ranked=(produce_pick.WeekActionScore(
+                option=opt, kind=opt["kind"], stat=None, sp=False, score=12214.5, reason="mean final evaluation",
+            ),),
+        )
+        return rec, {"source": "test"}
+
+    monkeypatch.setattr(road, "ocr_regions", fake_ocr_regions)
+    monkeypatch.setattr(terminal, "activity", fake_terminal_activity)
+    run = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=frame),
+        service=SimpleNamespace(reader=lambda img, **kw: {"elements": []}, cfg=SimpleNamespace(data=tmp_path)),
+    )
+    guard = produce.ProduceGuard()
+    report = asyncio.run(produce._scout_live_scene(run, view, state, deals=4, guard=guard))
+    assert seen_regions and any(k.startswith("0-") for k in seen_regions) and any(k.startswith("1-") for k in seen_regions)
+    assert state.stats == {"vo": 646, "da": 503, "vi": 985}
+    assert not state.stats_suspect
+    assert report["screen"] == "week_schedule"
+    assert report["planned_tap"] is not None
+    assert report["planned_tap"]["label"] == "おでかけ"
+    assert guard.check_tap(view, report["planned_tap"]["label"], report["planned_tap"]["reason"])["decision"] == "allow"
+    el = view.find(report["planned_tap"]["label"])
+    ag = account_guard.authorize(
+        view,
+        el,
+        tuple(report["planned_tap"]["point"]),
+        None,
+        account_guard.capability_for(report, state),
+        account_guard.lease_for(state, report["screen"]),
+    )
+    assert ag["allowed"] is True
+
+    # 4-digit neighbor icon shifts left (`x=215..241`): Vo crop right bound clamps strictly before Da's icon.
+    frame_4d = _synthetic_stat_icon_frame(four_digit_da=True)
+    rates, _, caps = growth._stat_row_anchors(view)
+    xs = [e.centre[0] * 540 for e in rates]
+    gap = (xs[2] - xs[0]) / 2
+    top = min(e.box[1] * 960 for e in caps)
+    icons_4d = [growth._detect_stat_icon(frame_4d, idx, cx=xs[idx], top=top, gap=gap) for idx in range(3)]
+    assert all(ic is not None for ic in icons_4d)
+    vo_x0, _, vo_cw, _ = growth._stat_crop_box(frame_4d, 0, xs=xs, top=top, gap=gap, icons=icons_4d)
+    da_x0, _, da_cw, _ = growth._stat_crop_box(frame_4d, 1, xs=xs, top=top, gap=gap, icons=icons_4d)
+    assert vo_x0 >= icons_4d[0][1] + 1 and vo_x0 + vo_cw <= icons_4d[1][0] - 2
+    assert da_x0 >= icons_4d[1][1] + 1 and da_x0 + da_cw <= icons_4d[2][0] - 2
+
+
+def test_wave77b_single_aligned_cap_recovers_and_misaligned_or_jump_crop_fails_closed(monkeypatch):
+    """Step 53 single text cap (`13000`) recovers when aligned; misaligned cap and extreme-jump crop fail closed."""
+    from gk.agent import road
+
+    kotone_idol = "藤田ことね【ガラクタロード】"
+    frame = _synthetic_stat_icon_frame()
+    run = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=frame))
+
+    def make_state():
+        return produce.ProduceState(
+            run_id="wave77b-step53",
+            idol=kotone_idol,
+            week=11,
+            stats={"vo": 566, "da": 503, "vi": 985},
+            growth_reading={
+                "source": "week_schedule",
+                "idol_id": "i_card-fktn-3-018",
+                "growth_pct": {"vo": 9.4, "da": 28.0, "vi": 41.1},
+            },
+            terminal_version=1,
+        )
+
+    # 1. Single aligned text cap (`13000` at y=0.5604) with 2 icon-absorbed caps recovers cleanly.
+    v_single = _wave77b_w11_scene_view(single_text_cap=True)
+    _, _, caps_single = growth._stat_row_anchors(v_single)
+    assert len(caps_single) == 1
+    monkeypatch.setattr(
+        road,
+        "ocr_regions",
+        lambda r, img, regions: asyncio.sleep(
+            0,
+            result={k: [{"text": "646" if k.startswith("0-") else "503"}] for k in regions},
+        ),
+    )
+    recovered = asyncio.run(growth.missing_map_stats(run, v_single, make_state()))
+    assert recovered == {"vo": 646, "da": 503}
+    patched = growth.apply_map_stats(v_single, recovered)
+    assert produce.parse_week_status(patched).stats == {"vo": 646, "da": 503, "vi": 985}
+
+    # 2. Extreme-jump consensus (`1646` vs prior `566`, delta `+1080 > 950`) on a missing column fails closed.
+    monkeypatch.setattr(
+        road,
+        "ocr_regions",
+        lambda r, img, regions: asyncio.sleep(
+            0,
+            result={k: [{"text": "1646" if k.startswith("0-") else "503"}] for k in regions},
+        ),
+    )
+    assert asyncio.run(growth.missing_map_stats(run, _wave77b_w11_scene_view(), make_state())) == {"da": 503}
+
+    # 3. Single text cap far from the growth-rate row is rejected fail-closed without calling OCR.
+    called = False
+
+    async def should_not_call(r, img, regions):
+        nonlocal called
+        called = True
+        return {}
+
+    monkeypatch.setattr(road, "ocr_regions", should_not_call)
+    v_bad_cap = _wave77b_w11_scene_view(single_text_cap=True)
+    for el in v_bad_cap.elements:
+        if el.kind == "text" and el.text == "13000":
+            el.box = (0.4593, 0.25, 0.0963, 0.0219)
+    assert asyncio.run(growth.missing_map_stats(run, v_bad_cap, make_state())) == {}
+    assert not called

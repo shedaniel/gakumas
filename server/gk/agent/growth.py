@@ -184,9 +184,106 @@ def _corroborated_lower_stat(
     return cand
 
 
+def _detect_stat_icon(
+    frame: Any,
+    col_idx: int,
+    *,
+    cx: float,
+    top: float,
+    gap: float,
+) -> tuple[int, int] | None:
+    """Locate the colored circular stat icon (`Vo` pink / `Da` blue / `Vi` yellow) left of a stat column.
+
+    Returns `(left_x, right_x)` in frame pixels, purely derived from the `rates`/`caps` anchor geometry,
+    or `None` when the frame has no matching icon blob (e.g. occluded icon or synthetic test frame).
+    """
+    if getattr(frame, "ndim", 0) != 3 or getattr(frame, "shape", (0, 0, 0))[2] < 3:
+        return None
+    import cv2
+    import numpy as np
+
+    if not isinstance(frame, np.ndarray):
+        return None
+    height, width = frame.shape[:2]
+    sx0 = max(0, round(cx - 0.65 * gap))
+    sx1 = min(width, round(cx - 0.02 * gap))
+    sy0 = max(0, round(top - 0.30 * gap))
+    sy1 = min(height, round(top + 0.02 * gap))
+    if sx1 <= sx0 or sy1 <= sy0:
+        return None
+    strip = frame[sy0:sy1, sx0:sx1]
+    hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
+    hue, sat, val = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    if col_idx == 0:
+        hue_mask = (hue >= 150) | (hue <= 10)
+    elif col_idx == 1:
+        hue_mask = (hue >= 95) & (hue <= 125)
+    else:
+        hue_mask = (hue >= 12) & (hue <= 35)
+    mask = (hue_mask & (sat >= 120) & (val >= 150)).astype(np.uint8)
+    num, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    best: tuple[int, int, int] | None = None
+    for idx in range(1, num):
+        x, _, bw, bh, area = (int(v) for v in stats[idx])
+        if (
+            0.14 * gap <= bw <= 0.38 * gap
+            and 0.14 * gap <= bh <= 0.38 * gap
+            and 0.65 <= bw / bh <= 1.55
+            and area >= 0.025 * gap * gap
+            and area >= 0.25 * bw * bh
+        ):
+            right = sx0 + x + bw
+            if cx - 0.40 * gap <= right + 1 <= cx + 0.05 * gap:
+                cand = (area, sx0 + x, right)
+                if best is None or cand[0] > best[0]:
+                    best = cand
+    return (best[1], best[2]) if best is not None else None
+
+
+def _stat_crop_box(
+    frame: Any,
+    col_idx: int,
+    *,
+    xs: list[float],
+    top: float,
+    gap: float,
+    icons: list[tuple[int, int] | None],
+) -> tuple[int, int, int, int]:
+    """Build an anchor-derived `(x, y, w, h)` stat-value crop, excluding circular stat icons when detected."""
+    height, width = frame.shape[:2]
+    y0 = max(0, round(top - gap * 0.30))
+    ch = min(height - y0, round(0.31 * gap))
+    icon = icons[col_idx]
+    if icon is not None:
+        x0 = min(width - 1, icon[1] + 1)
+        x1 = min(x0 + round(0.76 * gap), round(xs[col_idx] + gap * 0.54))
+        if col_idx + 1 < len(icons) and icons[col_idx + 1] is not None:
+            x1 = min(x1, icons[col_idx + 1][0] - 2)
+        x1 = min(width, max(x0 + round(0.25 * gap), x1))
+        return (int(x0), int(y0), int(x1 - x0), int(ch))
+    x0 = max(0, round(xs[col_idx] - gap * 0.26))
+    cw = min(width - x0, round(0.74 * gap))
+    return (int(x0), int(y0), int(cw), int(ch))
+
+
+def _consensus_stat(values: list[int], *, cur: int | None, monotonic: bool) -> int | None:
+    """Select a corroborated stat reading from multi-scale local crops without inventing digits."""
+    from collections import Counter
+
+    candidates = [v for v in values if not monotonic or v >= cur]
+    preferred = [v for v in candidates if cur is None or v >= cur]
+    for pool in (preferred, candidates) if not monotonic else (preferred,):
+        if len(pool) >= 2 and len(set(pool)) == 1:
+            return pool[0]
+        if pool:
+            val, count = Counter(pool).most_common(1)[0]
+            if count >= 3:
+                return val
+    return None
+
+
 async def missing_map_stats(run, view, state):
     """Reread missing or suspect weekly values above aligned caps and growth percentages."""
-    from collections import Counter
     from statistics import median
     from gk.agent import produce, road
 
@@ -194,7 +291,9 @@ async def missing_map_stats(run, view, state):
             or not produce._is_week_schedule_view(view)):
         return {}
     rates, cap, caps = _stat_row_anchors(view)
-    if len(rates) != 3 or len(caps) not in (2, 3):
+    if len(rates) != 3 or len(caps) not in (1, 2, 3):
+        return {}
+    if max(e.box[1] for e in rates) >= min(e.box[1] + e.box[3] for e in rates):
         return {}
     parsed_rates = {k: ocr_norm.parse_pct_with_icon(e.text) for e, k in zip(rates, AXES)}
     verified = validated(state.growth_reading, state.idol)
@@ -222,14 +321,20 @@ async def missing_map_stats(run, view, state):
     xs = [e.centre[0] * width for e in rates]
     gap = (xs[2] - xs[0]) / 2
     top = median(e.box[1] * height for e in caps)
+    rate_bottom = median((e.box[1] + e.box[3]) * height for e in rates)
     top_y = min(e.box[1] for e in caps)
     if (gap <= 0 or abs(xs[1] - xs[0] - gap) > gap * .15 or top < gap * .3
+            or not (gap * .25 <= rate_bottom - top <= gap * .65)
             or any(abs(e.box[1] * height - top) > gap * .08 for e in caps)
             or any(min(abs(e.centre[0]*width - x) for x in xs) > gap * .25 for e in caps)):
         return {}
-    regions = {f"{i}-{scale}-{mask}": (max(0, round(xs[i]-gap*.26)), round(top-gap*.30),
-               round(.74*gap), round(.31*gap), scale, mask)
-               for i in reread for scale in (2, 3, 4) for mask in (0, 1)}
+    icons = [_detect_stat_icon(frame, idx, cx=xs[idx], top=top, gap=gap) for idx in range(3)]
+    regions = {}
+    for i in reread:
+        x0, y0, cw, ch = _stat_crop_box(frame, i, xs=xs, top=top, gap=gap, icons=icons)
+        for scale in (2, 3, 4):
+            for mask in (0, 1):
+                regions[f"{i}-{scale}-{mask}"] = (x0, y0, cw, ch, scale, mask)
     raw = await road.ocr_regions(run, frame, regions)
     result = {}
     for i in reread:
@@ -255,16 +360,10 @@ async def missing_map_stats(run, view, state):
                 result[AXES[i]] = cand
             continue
         monotonic = cur is not None and (getattr(state, "week", 0) or 0) > 1
-        candidates = [v for v in values if not monotonic or v >= cur]
-        preferred = [v for v in candidates if cur is None or v >= cur]
-        if len(preferred) >= 2 and len(set(preferred)) == 1:
-            result[AXES[i]] = preferred[0]
-        elif preferred and Counter(preferred).most_common(1)[0][1] >= 3:
-            result[AXES[i]] = Counter(preferred).most_common(1)[0][0]
-        elif not monotonic and len(candidates) >= 2 and len(set(candidates)) == 1:
-            result[AXES[i]] = candidates[0]
-        elif not monotonic and candidates and Counter(candidates).most_common(1)[0][1] >= 3:
-            result[AXES[i]] = Counter(candidates).most_common(1)[0][0]
+        chosen = _consensus_stat(values, cur=cur, monotonic=monotonic)
+        if chosen is not None:
+            if not state._stat_filter.exceeds_jump_limit(AXES[i], chosen):
+                result[AXES[i]] = chosen
         elif monotonic and (
             lower := _corroborated_lower_stat(
                 view,
@@ -313,7 +412,7 @@ def apply_map_stats(view: View, recovered: Mapping[str, int]) -> View:
                     drop.add(idx)
             elif t == f"/{cap}":
                 has_cap = True
-            elif len(t) == len(str(cap)) + 1 and t.endswith(str(cap)) and t != f"/{cap}":
+            elif t == str(cap) or (len(t) == len(str(cap)) + 1 and t.endswith(str(cap)) and t != f"/{cap}"):
                 drop.add(idx)
         cx = rate.centre[0]
         if not has_val:
