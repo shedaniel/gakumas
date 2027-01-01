@@ -3332,6 +3332,15 @@ def inspect_produce_screen(
             cues = (inv_title, "owned_inventory_overlay")
             summary = f"owned inventory overlay ({inv_title})"
             modal_title = inv_title
+    lesson_clear_target = (
+        float(raw["lesson_clear_target"]) if raw.get("lesson_clear_target") is not None else None
+    )
+    lesson_perfect_target = (
+        float(raw["lesson_perfect_target"]) if raw.get("lesson_perfect_target") is not None else None
+    )
+    if kind == "lesson_or_exam" and not any(w in " ".join(_all_texts(v)) for w in ("中間試験", "最終試験")):
+        lesson_clear_target = _resolve_lesson_dial_score(v, is_perfect=False, rust_val=lesson_clear_target)
+        lesson_perfect_target = _resolve_lesson_dial_score(v, is_perfect=True, rust_val=lesson_perfect_target)
     return ScreenInfo(
         kind=kind,
         danger=danger,
@@ -3349,12 +3358,8 @@ def inspect_produce_screen(
         is_produce_complete=bool(raw.get("is_produce_complete", False)),
         is_generated_memory_detail=bool(raw.get("is_generated_memory_detail", False)),
         is_memory_photo_select=bool(raw.get("is_memory_photo_select", False)),
-        lesson_clear_target=(
-            float(raw["lesson_clear_target"]) if raw.get("lesson_clear_target") is not None else None
-        ),
-        lesson_perfect_target=(
-            float(raw["lesson_perfect_target"]) if raw.get("lesson_perfect_target") is not None else None
-        ),
+        lesson_clear_target=lesson_clear_target,
+        lesson_perfect_target=lesson_perfect_target,
         battle_turns_left=(
             int(raw["battle_turns_left"]) if raw.get("battle_turns_left") is not None else None
         ),
@@ -4964,12 +4969,35 @@ def extract_bottom_bar_drinks(scene: Any, *, drink_names: Sequence[str] | None =
     )
 
 
-def _lesson_dial_target(v: View, prefix: str) -> float | None:
-    """Recover a pure multi-digit `CLEARまで` / `PERFECTまで` dial target when Rust grabs turn text."""
-    labels = [e for e in v.elements if prefix in _clean(e.text)]
+_CLEAR_DIAL_LABEL_RE = re.compile(r"CLEAR.{0,2}で", re.IGNORECASE)
+_PERFECT_DIAL_LABEL_RE = re.compile(r"PERFECT.{0,2}で", re.IGNORECASE)
+_CLEAR_INLINE_TARGET_RE = re.compile(
+    r"(?:(?:クリア(?:目標)?|CLEAR.{0,2}で)\s*[:：]?\s*\d|\d[\d,]*\s*CLEAR.{0,2}で)",
+    re.IGNORECASE,
+)
+_PERFECT_INLINE_TARGET_RE = re.compile(
+    r"(?:(?:パーフェクト(?:目標)?|PERFECT(?:目標|.{0,2}で)?)\s*[:：]?\s*\d|\d[\d,]*\s*PERFECT.{0,2}で)",
+    re.IGNORECASE,
+)
+
+
+def _lesson_dial_labels(v: View, *, is_perfect: bool) -> list[El]:
+    label_re = _PERFECT_DIAL_LABEL_RE if is_perfect else _CLEAR_DIAL_LABEL_RE
+    return [e for e in v.elements if label_re.search(_clean(e.text))]
+
+
+def _lesson_dial_target(v: View, prefix: str = "CLEARまで", *, is_perfect: bool | None = None) -> float | None:
+    """Locate a pure multi-digit (`>= 20`) `CLEARまで` / `PERFECTまで` dial target anchored to its label."""
+    perf = ("PERFECT" in prefix.upper()) if is_perfect is None else is_perfect
+    labels = _lesson_dial_labels(v, is_perfect=perf)
     if len(labels) != 1:
         return None
     lbl = labels[0]
+    lx, ly, lw, lh = lbl.box
+    if lw <= 0 or lh <= 0:
+        return None
+    lcx = lx + lw / 2.0
+    lbot = ly + lh
     best: tuple[float, int] | None = None
     for e in v.elements:
         if e is lbl:
@@ -4977,13 +5005,47 @@ def _lesson_dial_target(v: View, prefix: str) -> float | None:
         t = _clean(e.text)
         if not re.fullmatch(r"\d{2,4}", t):
             continue
-        if (abs(e.centre[0] - lbl.centre[0]) <= max(lbl.box[2], 0.14)
-                and e.centre[1] > lbl.box[1]
-                and e.box[1] <= lbl.box[1] + 0.12):
-            dist = abs(e.centre[0] - lbl.centre[0]) + abs(e.centre[1] - (lbl.centre[1] + 0.03))
+        val = int(t)
+        if val < 20:
+            continue
+        ex, ey, ew, eh = e.box
+        if ew <= 0 or eh <= 0:
+            continue
+        ecx = ex + ew / 2.0
+        ecy = ey + eh / 2.0
+        horiz_aligned = abs(ecx - lcx) <= max(lw, ew) * 0.75
+        encloses_label = ey <= ly and ey + eh >= lbot
+        below_label = ey <= lbot + max(lw, eh) * 0.75
+        if horiz_aligned and ecy > ly and (encloses_label or below_label):
+            dist = abs(ecx - lcx) + abs(ecy - lbot)
             if best is None or dist < best[0]:
-                best = (dist, int(t))
+                best = (dist, val)
     return float(best[1]) if best is not None else None
+
+
+def _resolve_lesson_dial_score(v: View, *, is_perfect: bool, rust_val: float | None) -> float | None:
+    """Prefer the spatially anchored dial target over Rust's cross-element `joined` match.
+
+    In `/api/scene`, `button` elements precede `text` elements, so a standalone `CLEARまで` /
+    `PERFECTまで` `text` element can sit directly before a distant HP `text` element (e.g. `32`)
+    in `joined`, shadowing the enclosing dial `button` (e.g. `60`). When a standalone dial label
+    has a valid box and no single element carries an inline target, trust only the anchor-relative
+    dial number (or `None` when absent so masterdata fills the exact tier).
+    """
+    inline_re = _PERFECT_INLINE_TARGET_RE if is_perfect else _CLEAR_INLINE_TARGET_RE
+    has_inline = any(inline_re.search(_clean(e.text)) for e in v.elements)
+    if not has_inline:
+        standalone = [
+            e for e in _lesson_dial_labels(v, is_perfect=is_perfect)
+            if not any(ch.isdigit() for ch in _clean(e.text)) and e.box[2] > 0 and e.box[3] > 0
+        ]
+        if len(standalone) == 1:
+            return _lesson_dial_target(v, is_perfect=is_perfect)
+    if rust_val is None or float(rust_val) < 20:
+        recovered = _lesson_dial_target(v, is_perfect=is_perfect)
+        if recovered is not None:
+            return recovered
+    return float(rust_val) if rust_val is not None else None
 
 
 def parse_battle_hud(scene: Any) -> dict[str, Any]:
@@ -4991,14 +5053,8 @@ def parse_battle_hud(scene: Any) -> dict[str, Any]:
     v = _as_view(scene) if scene is not None else View([], 0.0)
     out = dict(_rust.load().parse_battle_hud(v))
     if out.get("is_lesson_cue") and not out.get("is_exam_cue"):
-        if (out.get("clear_score") is None or float(out["clear_score"]) < 20) and (
-            recovered := _lesson_dial_target(v, "CLEARまで")
-        ) is not None and recovered >= 20:
-            out["clear_score"] = recovered
-        if (out.get("perfect_score") is None or float(out["perfect_score"]) < 20) and (
-            recovered := _lesson_dial_target(v, "PERFECTまで")
-        ) is not None and recovered >= 20:
-            out["perfect_score"] = recovered
+        out["clear_score"] = _resolve_lesson_dial_score(v, is_perfect=False, rust_val=out.get("clear_score"))
+        out["perfect_score"] = _resolve_lesson_dial_score(v, is_perfect=True, rust_val=out.get("perfect_score"))
     return out
 
 

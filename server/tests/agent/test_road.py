@@ -7515,3 +7515,74 @@ def test_sharp_genki_drop_requires_corroboration_before_mirror_overwrite(monkeyp
         m.sync_hud(None, checked)
         assert m.s.genki == after
     run_unused.frame.assert_not_awaited()
+
+
+def test_observe_late_hud_reports_missing_score_distinct_from_hand_and_stays_fail_closed(monkeypatch):
+    """Wave 76Z regression: a clean 3-card unselected hand with `score=None` (e.g. corrupt
+    `clear_score=32` vs dial `60`) must still fail closed, reporting `incomplete HUD (missing score)`
+    rather than `incomplete or selected hand`, while genuinely selected/incomplete hands keep
+    `incomplete or selected hand` and a valid settled lesson HUD resolves cleanly.
+    """
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from gk.agent.actions import Failed
+    from gk.agent.scene import El, View
+
+    base_hud = {
+        "turns_left": 8,
+        "mult": None,
+        "type": None,
+        "hp": 32,
+        "genki": None,
+        "score": 0,
+        "hand": [("眠気", 107.5), ("止められない想い", 270.5), ("ワクワクが止まらない+", 433.0)],
+        "select": False,
+        "skip": True,
+        "rivals": [],
+        "lesson_dial": True,
+        "exact_slots": True,
+    }
+    scene_el = El("button", (0.87, 0.58, 0.10, 0.06), "SKIP", "secondary")
+
+    def make_run(huds, *, tapped_at=0.0):
+        reads = iter(huds)
+        clock = iter(range(1, 20))
+
+        async def fake_scene(*_a, **_kw):
+            return View([scene_el], time.time() + next(clock))
+
+        async def fake_read(_r, _names):
+            return dict(next(reads))
+
+        monkeypatch.setattr(road, "read_hud", fake_read)
+        return SimpleNamespace(scene=fake_scene, road_produce=True, tapped_at=tapped_at)
+
+    # 1. Missing score on clean unselected hand fails closed with exact missing-field reason.
+    r_missing_score = make_run([dict(base_hud, score=None)] * 6)
+    with pytest.raises(Failed, match=r"incomplete HUD \(missing score\)"):
+        asyncio.run(road.observe_late_hud(r_missing_score, []))
+
+    # 2. Missing turns_left + hp also fail closed with exact missing-field reason.
+    r_missing_both = make_run([dict(base_hud, turns_left=None, hp=None)] * 6)
+    with pytest.raises(Failed, match=r"incomplete HUD \(missing turns_left, hp\)"):
+        asyncio.run(road.observe_late_hud(r_missing_both, []))
+
+    # 3. Genuinely selected, partial, empty, or missing-SKIP hands keep `incomplete or selected hand`.
+    for bad in ({"select": True}, {"hand_partial": True}, {"hand": []}, {"skip": False}):
+        r_bad_hand = make_run([dict(base_hud, **bad)] * 6)
+        with pytest.raises(Failed, match="incomplete or selected hand"):
+            asyncio.run(road.observe_late_hud(r_bad_hand, []))
+
+    # 4. Stale scene after newer input still fails closed with `stale scene`.
+    r_stale = make_run([dict(base_hud)] * 6, tapped_at=time.time() + 100.0)
+    with pytest.raises(Failed, match="stale scene"):
+        asyncio.run(road.observe_late_hud(r_stale, []))
+
+    # 5. Valid settled lesson HUD (`score=0`, 3 unselected cards) resolves cleanly on 2 agreeing reads.
+    r_ok = make_run([dict(base_hud), dict(base_hud)])
+    settled = asyncio.run(road.observe_late_hud(r_ok, []))
+    assert settled["score"] == 0
+    assert settled["turns_left"] == 8
+    assert settled["hp"] == 32
+    assert len(settled["hand"]) == 3

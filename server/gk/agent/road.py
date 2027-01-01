@@ -6166,11 +6166,25 @@ async def observe_late_hud(r, names, *, prior=None, expected=None, preview=None,
             reason="unresolved dialog"
             continue
         hud=await read_hud(r,names)
-        if (not hud.get("turns_left") or not hud.get("skip") or hud.get("select")
-                or hud.get("hand_partial") or hud.get("score") is None or hud.get("hp") is None
-                or not hud.get("hand") or (getattr(r,"tapped_at",0) or 0)>=last_ts):
+        if (getattr(r,"tapped_at",0) or 0)>=last_ts:
+            previous=None
+            reason="stale scene"
+            continue
+        if not hud.get("skip") or hud.get("select") or hud.get("hand_partial") or not hud.get("hand"):
             previous=None
             reason="incomplete or selected hand"
+            continue
+        missing=[
+            field for field, ok in (
+                ("turns_left", bool(hud.get("turns_left"))),
+                ("score", hud.get("score") is not None),
+                ("hp", hud.get("hp") is not None),
+            )
+            if not ok
+        ]
+        if missing:
+            previous=None
+            reason=f"incomplete HUD (missing {', '.join(missing)})"
             continue
         if hud.get("lesson_dial") and hasattr(getattr(r,"service",None),"reader"):
             aligned = await lesson_contrast_hand(r, hud, names)

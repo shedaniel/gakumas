@@ -29273,3 +29273,102 @@ def test_wave74c_icon_prefixed_pitem_splash_fail_closed_negatives():
     info_danger = produce.inspect_produce_screen(v_danger)
     assert info_danger.danger.dangerous is True
     assert info_danger.kind != "popup_reward"
+
+
+def test_parse_battle_hud_prefers_anchored_dial_over_trailing_hp_text(monkeypatch):
+    """Wave 76Z regression (`20270101-055403-初-legend-藤田ことね_ガラクタロード_`, W4 Vi.レッスン):
+    In `/api/scene`, `button` elements precede `text` elements, so a standalone `CLEARまで` `text`
+    element can sit right before the distant top-right HP `text` (`32`), causing Rust's `joined`
+    regex to read `clear_score=32` (>= 20) and shadow the enclosing dial `button` (`60`).
+    Both `parse_battle_hud` and `inspect_produce_screen` must resolve the spatially anchored dial
+    number (or `None` when absent so masterdata fills the exact tier) without touching inline
+    targets or exams.
+    """
+    from gk.agent import road
+
+    # 1. Exact live layout: enclosing `button "60"`, standalone `text "CLEARまで"`, trailing HP `text "32"`.
+    live_v = _view(
+        _el("button", "残りターン数 8", 0.0278, 0.0219, 0.2222, 0.0729, state="dim"),
+        _el("button", "319", 0.7519, 0.0229, 0.2204, 0.0521, state="primary"),
+        _el("button", "60", 0.3815, 0.0333, 0.2352, 0.1323, state="secondary"),
+        _el("button", "5↑", 0.0778, 0.1427, 0.1833, 0.0302, state="secondary"),
+        _el("button", "SKIP", 0.8704, 0.5813, 0.1037, 0.0583, state="secondary"),
+        _el("button", "眠気", 0.0704, 0.8573, 0.2574, 0.0271, state="dim"),
+        _el("text", "CLEARまで", 0.4222, 0.0729, 0.1593, 0.0219),
+        _el("text", "32", 0.7907, 0.1323, 0.0741, 0.0271),
+        _el("text", "止められない想い", 0.3815, 0.8573, 0.2389, 0.0271),
+        _el("text", "ワクワクが止まらない+", 0.6685, 0.8594, 0.2630, 0.0229),
+    )
+    hud = produce.parse_battle_hud(live_v)
+    assert hud["clear_score"] == 60.0
+    assert hud["turns_left"] == 8
+    assert hud["is_lesson_cue"] and not hud["is_exam_cue"]
+    info = produce.inspect_produce_screen(live_v)
+    assert info.kind == "lesson_or_exam"
+    assert info.lesson_clear_target == 60.0
+
+    # 2. Missing dial number: standalone `CLEARまで` + trailing HP `32` must return `None` (never `32.0`).
+    no_dial_v = _view(*[e for e in live_v.elements if e.text != "60"])
+    assert produce.parse_battle_hud(no_dial_v)["clear_score"] is None
+    assert produce.inspect_produce_screen(no_dial_v).lesson_clear_target is None
+
+    # 3. Translated layout (anchor-relative, zero hardcoded coords) still resolves dial `60.0`.
+    shifted_v = _view(
+        _el("button", "残りターン数 8", 0.02, 0.02, 0.22, 0.07, state="dim"),
+        _el("button", "60", 0.18, 0.10, 0.24, 0.13, state="secondary"),
+        _el("button", "SKIP", 0.87, 0.58, 0.10, 0.06, state="secondary"),
+        _el("text", "CLEARまで", 0.22, 0.14, 0.16, 0.022),
+        _el("text", "32", 0.79, 0.13, 0.074, 0.027),
+    )
+    assert produce.parse_battle_hud(shifted_v)["clear_score"] == 60.0
+
+    # 4. Standalone `PERFECTまで` + trailing HP `32` prefers enclosing dial `210` and returns `None` if absent.
+    perf_v = _view(
+        _el("button", "残りターン数 5", 0.028, 0.022, 0.222, 0.073, state="dim"),
+        _el("button", "210", 0.382, 0.033, 0.235, 0.132, state="secondary"),
+        _el("button", "SKIP", 0.870, 0.581, 0.104, 0.058, state="secondary"),
+        _el("text", "PERFECTまで", 0.410, 0.073, 0.180, 0.022),
+        _el("text", "32", 0.791, 0.132, 0.074, 0.027),
+    )
+    assert produce.parse_battle_hud(perf_v)["perfect_score"] == 210.0
+    assert produce.inspect_produce_screen(perf_v).lesson_perfect_target == 210.0
+    perf_no_dial = _view(*[e for e in perf_v.elements if e.text != "210"])
+    assert produce.parse_battle_hud(perf_no_dial)["perfect_score"] is None
+
+    # 5. Inline single-element targets remain intact (`CLEARまで 65`, `172 CLEARIで`).
+    inline_v = _view(
+        _el("button", "残りターン数 8", 0.028, 0.022, 0.222, 0.073),
+        _el("button", "CLEARまで 65", 0.393, 0.034, 0.217, 0.126),
+        _el("button", "SKIP", 0.870, 0.581, 0.104, 0.058),
+    )
+    assert produce.parse_battle_hud(inline_v)["clear_score"] == 65.0
+
+    # 6. `_run_battle_handoff` on W4 with Challenge items (+90) passes `clear=60, perfect=210` for both
+    #    live and missing-dial scenes (even when `state.stamina=33 != 32`).
+    captured: list[dict] = []
+
+    async def fake_play_battle(r, budget=2.0, **kwargs):
+        captured.append(kwargs)
+        return "CLEAR: score 60 hp 32"
+
+    monkeypatch.setattr(road, "play_battle", fake_play_battle)
+    for v_case in (live_v, no_dial_v):
+        st = produce.ProduceState(
+            run_id="wave76z-w4",
+            idol="藤田ことね【ガラクタロード】",
+            plan="ロジック",
+            specialty="やる気",
+            family="card_play_aggressive",
+            week=4,
+            stamina=33,
+            max_stamina=33,
+            stats={"vo": 305, "da": 232, "vi": 308},
+            setup_challenge_equipped=["メイクアップミラー", "アイドルレポ（赤）", "初星名刺ケース（白）"],
+        )
+        asyncio.run(produce._run_battle_handoff(FakeProduceRun([v_case]), st, think=1.0, view=v_case))
+    assert len(captured) == 2
+    for row in captured:
+        assert row["clear_score"] == 60.0
+        assert row["perfect_score"] == 210.0
+        assert row["battle_spec"]["clear_score"] == 60
+        assert row["battle_spec"]["perfect_score"] == 210
