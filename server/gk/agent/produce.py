@@ -12809,7 +12809,9 @@ def scout_scene(
             delete_count=st.consult_delete_count,
         )
         prior_p_points = st.p_points
-        if cs.p_points is not None:
+        if cs.p_points is not None and not (
+            cs.is_exit_confirm and training.exit_confirm_balance_ok(v, cs, st.p_points)
+        ):
             if cs.is_tokubetsu_shido and cs.p_points != st.p_points:
                 from gk.agent import training_debit
                 if (
@@ -18161,10 +18163,11 @@ def _restore_training_menu(data_dir, state, source, views, *, frames=None, reade
     if recent and ((recent[0].get("recommendation") or {}).get("best") or {}).get("kind") == "exit":
         proof = training.verified_exit_confirm_proof(state)
         if not proof or not all(
-            not inspect_produce_screen(v).danger.dangerous
+            (info := inspect_produce_screen(v)).kind == "consult"
+            and not info.danger.dangerous
             and (cs := parse_consult_screen(v)).is_tokubetsu_shido
             and cs.is_exit_confirm
-            and cs.p_points in (None, state.p_points)
+            and training.exit_confirm_balance_ok(v, cs, state.p_points)
             and cs.confirm_el is not None
             and cs.confirm_el.state == "primary"
             and _clean(cs.confirm_el.text) in ("終了する", "終了", "はい", "決定", "決定する")

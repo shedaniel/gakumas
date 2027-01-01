@@ -6420,3 +6420,324 @@ def test_wave72m_wide_in_tile_stamina_badge_debit_verify_and_resume(monkeypatch,
 
 async def _async_val(val):
     return val
+
+
+def test_wave76v_exit_confirm_blurred_hud_ppoints_and_fail_closed(tmp_path: Path, monkeypatch):
+    """Wave 76V: `特別指導終了確認` with blurred top-HUD P-point OCR misread (`430` -> `630`)
+    after scored `no positive training gain` exit must confirm `終了する` in-session and on
+    `resume_campaign` without corrupting `p_points`, while staying fail-closed on unrequested
+    modals, unscored exits, explicit/foreground balance conflicts, and dangerous dialogs."""
+    import asyncio
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from gk.agent import account_guard, produce_guard
+
+    def _make_blurred_exit_confirm(
+        ts: float,
+        *,
+        hud_el: El | None = El("text", (0.5278, 0.0896, 0.0704, 0.0198), "630"),
+        extra: tuple[El, ...] = (),
+        y_shift: float = 0.0,
+    ) -> View:
+        def _shift(el: El) -> El:
+            if not y_shift:
+                return el
+            x, y, w, h = el.box
+            return replace(el, box=(x, y + y_shift, w, h))
+
+        els = [
+            _shift(El("button", (0.037, 0.7073, 0.7667, 0.049), "特別指導終了確認", state="dim")),
+            _shift(El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", state="secondary")),
+            _shift(El("button", (0.5222, 0.8771, 0.35, 0.0583), "終了する", state="primary")),
+            _shift(El("text", (0.0815, 0.7833, 0.737, 0.024), "まだカスタマイズ可能なスキルカードがあります")),
+            _shift(El("text", (0.0796, 0.8115, 0.5667, 0.024), "特別指導を終了してよろしいですか？")),
+            _shift(El("tile", (0.0778, 0.4969, 0.1944, 0.1083), "オトメゴコロ", tile_class="card")),
+            _shift(El("tile", (0.2926, 0.4969, 0.1981, 0.1094), "手拍子", tile_class="card")),
+        ]
+        if hud_el is not None:
+            els.append(_shift(hud_el))
+        els.extend(extra)
+        return View(ts=ts, elements=els, size=(540, 960))
+
+    def _write_campaign(
+        data_dir: Path, run_id: str, *, include_exit: bool = True, scored: bool = True
+    ) -> produce.ProduceState:
+        runs_dir = data_dir / "produce" / "runs"
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        events = [
+            {
+                "ts": 1798776892.5,
+                "step": 212,
+                "screen": "week_schedule",
+                "week": 9,
+                "p_points": 360,
+                "dry_run": False,
+                "recommendation": {"kind": "special_guidance"},
+                "planned_tap": {"label": "特別指導", "point": [0.5, 0.8427]},
+            },
+            {
+                "ts": 1798776894.0,
+                "step": 213,
+                "screen": "week_schedule",
+                "week": 9,
+                "p_points": 360,
+                "dry_run": False,
+                "recommendation": {"kind": "confirm_selected"},
+                "planned_tap": {"label": "特別指導", "point": [0.5, 0.8427]},
+            },
+        ]
+        if include_exit:
+            events.append({
+                "ts": 1798776936.4,
+                "step": 220,
+                "screen": "consult",
+                "week": 9,
+                "p_points": 430,
+                "dry_run": False,
+                "recommendation": {
+                    "best": {"kind": "exit", "reason": "no positive training gain", "scored": scored},
+                    "options": [],
+                },
+                "planned_tap": {"label": "×終了", "point": [0.8926, 0.84795]},
+                "training": {"deals": 16, "budget": 430, "visible": ["オトメゴコロ+"], "candidates": []},
+            })
+        st = produce.ProduceState(
+            run_id=run_id,
+            scenario="初",
+            difficulty="legend",
+            idol="葛城リーリヤ【白線】",
+            plan="ロジック",
+            known_plan="ロジック",
+            dry_run=False,
+            status="stopped",
+            week=9,
+            stamina=28,
+            max_stamina=36,
+            p_points=430,
+            stats={"vo": 379, "da": 803, "vi": 765},
+            deck=["笑顔の基本+", "オトメゴコロ+", "手拍子+", "思い出し笑い+", "励まし+"],
+            items=["夢へのライフログ+"],
+            drinks=["厳選初星ティー"],
+            campaign_origin=run_id,
+        )
+        snap = st.to_dict()
+        snap["history"] = list(events)
+        snap["updated_at"] = 1798776948.3
+        (runs_dir / f"{run_id}.json").write_text(json.dumps(snap, ensure_ascii=False))
+        (runs_dir / f"{run_id}.jsonl").write_text(
+            "\n".join(json.dumps(ev, ensure_ascii=False) for ev in events) + "\n"
+        )
+        st.prior_history = list(events)
+        return st
+
+    # 1. Unit checks on `training.exit_confirm_balance_ok` (positive + shifted + negatives).
+    v_live = _make_blurred_exit_confirm(1798776938.4)
+    cs_live = produce.parse_consult_screen(v_live)
+    assert cs_live.is_exit_confirm and cs_live.is_tokubetsu_shido and cs_live.p_points == 630
+    assert training.exit_confirm_balance_ok(v_live, cs_live, 430) is True
+    assert training.exit_confirm_balance_ok(v_live, cs_live, None) is False
+
+    for variant in (
+        _make_blurred_exit_confirm(1798776938.4, hud_el=None),
+        _make_blurred_exit_confirm(1798776938.4, hud_el=El("text", (0.5278, 0.0896, 0.0704, 0.0198), "43")),
+        _make_blurred_exit_confirm(1798776938.4, hud_el=El("text", (0.5278, 0.0896, 0.0704, 0.0198), "P630")),
+        _make_blurred_exit_confirm(1798776938.4, hud_el=El("text", (0.42, 0.06, 0.18, 0.04), "28/36 630")),
+        _make_blurred_exit_confirm(1798776938.4, y_shift=0.03),
+    ):
+        assert training.exit_confirm_balance_ok(variant, produce.parse_consult_screen(variant), 430) is True
+
+    for bad_variant in (
+        _make_blurred_exit_confirm(
+            1798776938.4,
+            hud_el=El("text", (0.35, 0.08, 0.30, 0.024), "所持Pポイント 630"),
+        ),
+        _make_blurred_exit_confirm(
+            1798776938.4,
+            hud_el=El("button", (0.5278, 0.0896, 0.0704, 0.0198), "630", state="secondary"),
+        ),
+        _make_blurred_exit_confirm(
+            1798776938.4,
+            hud_el=El("text", (0.5278, 0.0896, 0.0704, 0.0198), "630"),
+            extra=(El("text", (0.45, 0.76, 0.10, 0.022), "630"),),
+        ),
+    ):
+        assert training.exit_confirm_balance_ok(bad_variant, produce.parse_consult_screen(bad_variant), 430) is False
+
+    # 2. In-session replay right after step 220 (`no positive training gain`, scored=True).
+    guard = ProduceGuard()
+    st_in = _write_campaign(tmp_path / "in_session", "20270101-035659-初-legend-w76v-in")
+    st_in.history = list(st_in.prior_history)
+    st_in.prior_history = []
+    st_in.tokubetsu_pending_confirm = ("exit_scored", 1798776936.4, 430)
+    rep_in = produce.scout_scene(v_live, st_in, guard=guard)
+    assert rep_in["recommendation"]["best"]["kind"] == "confirm_exit"
+    assert rep_in["planned_tap"] is not None
+    assert rep_in["planned_tap"]["label"] == "終了する"
+    assert st_in.p_points == 430
+    assert guard.check_tap(v_live, rep_in["planned_tap"]["label"], rep_in["planned_tap"]["reason"])["decision"] == "allow"
+    cap = account_guard.capability_for(rep_in, st_in)
+    lease = account_guard.lease_for(st_in, "consult")
+    assert cap == {"kind": "exit_visit"} and lease == "in_produce"
+    assert account_guard.authorize(v_live, cs_live.confirm_el, rep_in["planned_tap"]["point"], None, cap, lease)["allowed"] is True
+
+    # 3. Full `produce_play` `resume_campaign` replay onto blurred `特別指導終了確認` (enforce AccountGuard).
+    resume_dir = tmp_path / "resume_ok"
+    run_id = "20270101-035659-初-legend-w76v-resume"
+    _write_campaign(resume_dir, run_id, include_exit=True, scored=True)
+    v_res_1 = _make_blurred_exit_confirm(1798776962.0)
+    v_res_2 = _make_blurred_exit_confirm(1798776963.0, hud_el=None)  # blur drops on 2nd frame
+    monkeypatch.setenv("GK_ACCOUNT_GUARD", "enforce")
+
+    class _FakeResumeRun:
+        def __init__(self) -> None:
+            self.args = {
+                "resume_campaign": run_id,
+                "dry_run": "0",
+                "max_steps": "1",
+                "scenario": "初",
+                "difficulty": "legend",
+                "idol": "葛城リーリヤ【白線】",
+                "think": "0.0",
+            }
+            self.taps: list[tuple[str, str]] = []
+            self.steps: list[str] = []
+            self._views = [v_res_1, v_res_2]
+            self._idx = 0
+            self.service = SimpleNamespace(cfg=SimpleNamespace(data=resume_dir))
+
+        async def scene(self, pred=None, what="", timeout=10):
+            while self._idx < len(self._views):
+                vw = self._views[self._idx]
+                self._idx += 1
+                if pred is None or pred(vw):
+                    return vw
+            vw = replace(v_res_2, ts=v_res_2.ts + self._idx)
+            self._idx += 1
+            return vw
+
+        async def frame(self):
+            return np.zeros((960, 540, 3), dtype=np.uint8)
+
+        async def tap(self, el, reason="", **kwargs):
+            self.taps.append((getattr(el, "text", str(el)), reason))
+
+        async def step(self, msg):
+            self.steps.append(msg)
+
+    fake_run = _FakeResumeRun()
+    summary = asyncio.run(produce.produce_play(fake_run))
+    assert summary.startswith("reached max_steps=1"), summary
+    assert fake_run.taps == [("終了する", "confirm verified 特別指導 exit")]
+    resumed_snaps = sorted((resume_dir / "produce" / "runs").glob("*.json"), key=lambda p: p.stat().st_mtime)
+    newest = json.loads(resumed_snaps[-1].read_text())
+    assert newest["p_points"] == 430
+
+    # 4. Negative fail-closed: unrequested `特別指導終了確認` (no prior `exit`) never confirms `終了する`.
+    unreq_dir = tmp_path / "unreq"
+    unreq_id = "20270101-035659-初-legend-w76v-unreq"
+    st_unreq = _write_campaign(unreq_dir, unreq_id, include_exit=False)
+    rep_unreq = produce.scout_scene(v_live, st_unreq, guard=guard)
+    assert rep_unreq["planned_tap"] is None
+    assert rep_unreq["recommendation"]["best"]["reason"] == "missing or stale training confirmation evidence"
+    assert st_unreq.p_points == 430
+    with pytest.raises(ValueError, match="unmatched training selection"):
+        produce._restore_training_menu(
+            unreq_dir,
+            produce.ProduceState("r-unreq", scenario="初", difficulty="legend", idol="葛城リーリヤ【白線】", plan="ロジック", dry_run=False),
+            unreq_id,
+            (v_res_1, replace(v_res_1, ts=v_res_1.ts + 1.0)),
+        )
+
+    # 5. Negative fail-closed: unscored prior `exit` + `まだカスタマイズ可能` cancels, never confirms `終了する`.
+    st_unscored = _write_campaign(tmp_path / "unscored", "20270101-035659-初-legend-w76v-unscored", include_exit=True, scored=False)
+    st_unscored.history = list(st_unscored.prior_history)
+    st_unscored.prior_history = []
+    st_unscored.tokubetsu_pending_confirm = ("exit", 1798776936.4, 430)
+    rep_unscored = produce.scout_scene(v_live, st_unscored, guard=guard)
+    assert rep_unscored["recommendation"]["best"]["kind"] == "cancel_exit_confirm"
+    assert rep_unscored["planned_tap"]["label"] == "×キャンセル"
+    assert st_unscored.p_points == 430
+
+    # 6. Negative fail-closed: explicit foreground `Pポイント 630` fails closed both in-session and on resume.
+    exp_dir = tmp_path / "explicit_pp"
+    exp_id = "20270101-035659-初-legend-w76v-exp"
+    v_explicit_pp = _make_blurred_exit_confirm(
+        1798776938.4,
+        hud_el=El("text", (0.35, 0.08, 0.30, 0.024), "所持Pポイント 630"),
+    )
+    st_exp = _write_campaign(exp_dir, exp_id, include_exit=True, scored=True)
+    st_exp.history = list(st_exp.prior_history)
+    st_exp.prior_history = []
+    st_exp.tokubetsu_pending_confirm = ("exit_scored", 1798776936.4, 430)
+    rep_exp = produce.scout_scene(v_explicit_pp, st_exp, guard=guard)
+    assert rep_exp["planned_tap"] is None
+    assert rep_exp["recommendation"]["best"]["reason"] == "training balance conflicts with the latest transaction"
+    with pytest.raises(ValueError, match="unverified training exit confirmation"):
+        produce._restore_training_menu(
+            exp_dir,
+            produce.ProduceState("r-exp", scenario="初", difficulty="legend", idol="葛城リーリヤ【白線】", plan="ロジック", dry_run=False),
+            exp_id,
+            (v_explicit_pp, replace(v_explicit_pp, ts=v_explicit_pp.ts + 1.0)),
+        )
+
+    # 7. Negative fail-closed: purchase / memory-delete / jewel / abandon dialogs and
+    # standalone `スキルカード削除確認` are rejected by guards & resume.
+    danger_dir = tmp_path / "danger"
+    danger_id = "20270101-035659-初-legend-w76v-danger"
+    _write_campaign(danger_dir, danger_id, include_exit=True, scored=True)
+    for danger_text in (
+        "ジュエルを消費して購入しますか？",
+        "アイテム購入確認",
+        "メモリー削除確認",
+        "リタイア確認",
+    ):
+        v_danger = _make_blurred_exit_confirm(
+            1798776964.0,
+            extra=(El("text", (0.10, 0.74, 0.80, 0.03), danger_text),),
+        )
+        assert produce.inspect_produce_screen(v_danger, guard=guard).danger.dangerous is True
+        with pytest.raises(ValueError, match="unverified training exit confirmation"):
+            produce._restore_training_menu(
+                danger_dir,
+                produce.ProduceState("r-danger", scenario="初", difficulty="legend", idol="葛城リーリヤ【白線】", plan="ロジック", dry_run=False),
+                danger_id,
+                (v_danger, replace(v_danger, ts=v_danger.ts + 1.0)),
+            )
+        with pytest.raises(produce_guard.GuardBlocked):
+            guard.check_tap(v_danger, "終了する", "confirm verified 特別指導 exit")
+        ag_danger = account_guard.authorize(
+            v_danger,
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "終了する", state="primary"),
+            [0.6972, 0.90625],
+            None,
+            {"kind": "exit_visit"},
+            "in_produce",
+        )
+        assert ag_danger["allowed"] is False
+
+    v_card_delete = View(
+        ts=1798776965.0,
+        elements=[
+            El("button", (0.037, 0.7073, 0.7667, 0.049), "スキルカード削除確認", state="dim"),
+            El("text", (0.08, 0.78, 0.80, 0.024), "Pポイントを消費してスキルカードを削除しますか？"),
+            El("button", (0.1259, 0.875, 0.3556, 0.0625), "×キャンセル", state="secondary"),
+            El("button", (0.5222, 0.8771, 0.35, 0.0583), "削除する", state="primary"),
+        ],
+        size=(540, 960),
+    )
+    assert produce.inspect_produce_screen(v_card_delete, guard=guard).kind != "consult"
+    assert account_guard.authorize(
+        v_card_delete,
+        El("button", (0.5222, 0.8771, 0.35, 0.0583), "削除する", state="primary"),
+        [0.6972, 0.90625],
+        None,
+        {"kind": "exit_visit"},
+        "in_produce",
+    )["allowed"] is False
+    with pytest.raises(ValueError, match="unverified training exit confirmation"):
+        produce._restore_training_menu(
+            danger_dir,
+            produce.ProduceState("r-del", scenario="初", difficulty="legend", idol="葛城リーリヤ【白線】", plan="ロジック", dry_run=False),
+            danger_id,
+            (v_card_delete, replace(v_card_delete, ts=v_card_delete.ts + 1.0)),
+        )

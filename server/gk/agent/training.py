@@ -5,12 +5,13 @@ import copy
 import json
 import math
 import re
+import unicodedata
 
 import cv2
 import numpy as np
 
 from gk.agent import ocr_norm
-from gk.agent.scene import El, View, norm
+from gk.agent.scene import El, View, fix_ocr, norm
 from gk.exam import _rust
 
 _RANK_CACHE: dict[tuple, tuple[str | None, float | None, list[dict], dict | None]] = {}
@@ -34,6 +35,14 @@ _DECLINED_PICKER_REASONS = frozenset({
     "no positive affordable verified training option",
 })
 _TRAINING_EXIT_LABELS = frozenset({"×終了", "X終了", "メ終了", "終了"})
+_EXIT_CONFIRM_HEADER_CUES = ("特別指導終了確認", "相談終了確認")
+_EXIT_CONFIRM_PROMPT_CUES = (
+    "特別指導を終了しますか",
+    "特別指導を終了してよろしいですか",
+    "相談を終了しますか",
+    "相談を終了してよろしいですか",
+)
+_EXIT_CONFIRM_EXPLICIT_PP_CUES = ("Pポイント", "Ppt")
 
 
 def clear_rank_cache() -> None:
@@ -2235,6 +2244,65 @@ def verified_exit_confirm_proof(state, *, now: float | None = None) -> str | Non
         if not 0 < float(now) - float(last["ts"]) <= 30:
             return None
     return "exit_scored" if (best.get("scored") or declined_remaining_custom(state)) else "exit"
+
+
+def _matches_ppoints_token(text: str, value: int) -> bool:
+    """True when `text` encodes `value` as a bare, compact `P`-affixed, or merged HUD P-point token."""
+    raw = unicodedata.normalize("NFKC", fix_ocr(text or "")).strip()
+    t = norm(text)
+    s = str(value)
+    if t == s:
+        return True
+    if re.fullmatch(rf"(?:P{re.escape(s)}|{re.escape(s)}P)", t, re.IGNORECASE):
+        return True
+    return bool(re.fullmatch(rf"\d+\s*/\s*\d+\s+{re.escape(s)}", raw))
+
+
+def exit_confirm_balance_ok(view: View, cs, expected_p_points: int | None) -> bool:
+    """True when an exit-confirmation modal's parsed `p_points` matches `expected_p_points`,
+    is absent, or comes solely from blurred background top-HUD text above the modal."""
+    if not cs.is_exit_confirm or cs.is_exchange_confirm or cs.is_customize_confirm:
+        return False
+    if cs.p_points is None or cs.p_points == expected_p_points:
+        return True
+    if expected_p_points is None:
+        return False
+    if any(
+        cue.lower() in norm(e.text).lower()
+        for e in view.elements
+        for cue in _EXIT_CONFIRM_EXPLICIT_PP_CUES
+    ):
+        return False
+    anchors = [
+        e for e in view.elements
+        if e.kind in ("button", "text", "dialog")
+        and e.state != "primary"
+        and any(cue in norm(e.text) for cue in _EXIT_CONFIRM_HEADER_CUES)
+    ]
+    if not anchors:
+        anchors = [
+            e for e in view.elements
+            if e.kind in ("text", "dialog")
+            and not e.state
+            and any(cue in norm(e.text) for cue in _EXIT_CONFIRM_PROMPT_CUES)
+        ]
+    if not anchors or cs.confirm_el is None:
+        return False
+    modal_top = min(e.y0 for e in anchors)
+    if modal_top >= cs.confirm_el.y0:
+        return False
+    pp_els = [e for e in view.elements if _matches_ppoints_token(e.text, cs.p_points)]
+    if not pp_els:
+        return False
+    card_tiles = [e for e in view.all("tile") if e.tile_class in ("", "card")]
+    upper_bound = min(modal_top, *(t.y0 for t in card_tiles))
+    return all(
+        e.kind == "text"
+        and not e.state
+        and e.y1 < upper_bound
+        and e.centre[1] < modal_top * 0.5
+        for e in pp_els
+    )
 
 
 def verified_prior_balance(st) -> bool:
