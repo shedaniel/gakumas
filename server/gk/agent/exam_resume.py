@@ -28,6 +28,7 @@ def identify(idol, schedule, remaining, *, bonus=None):
     if bonus is not None:
         # An extended total alone cannot distinguish a midterm from a final.
         saved_spec = bonus.spec
+        expected_mults = bonus.mults or saved_spec["mults"]
         spec = next((s for s in specs if s and s.kind == kind), None)
         if (not spec or not current or current + remaining - 1 != bonus.snapshot["state"]["max_turns"]
                 or not any(title in heading for title in ("中間試験", "最終試験"))
@@ -35,7 +36,7 @@ def identify(idol, schedule, remaining, *, bonus=None):
                     "kind", "week", "turns", "rank_threshold", "criteria", "battle_config_id",
                     "audition_difficulty_id"))
                 or schedule["pass_rank"] != spec.rank_threshold
-                or schedule["pct"] != {k: round(saved_spec["mults"][k] * 100) for k in spec.criteria}):
+                or schedule["pct"] != {k: round(expected_mults[k] * 100) for k in spec.criteria}):
             raise ValueError("inconsistent bonus exam schedule")
         return spec
     possible = [s for s in specs if s and 0 < remaining <= s.turns and (not current or current+remaining == s.turns+1)]

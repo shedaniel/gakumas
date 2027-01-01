@@ -23,6 +23,23 @@ def test_dial_and_status_follow_shift():
     assert np.linalg.norm(np.array(targets.status(g)) - (44, 231)) < 4
 
 
+def test_dial_severs_thin_dark_background_bridge_above_disc():
+    """Wave 77A regression: thin dark stage-background wisps joining the top of the dial
+    disc to the heading (`h/w > 1.25`) must be severed by morphological opening without
+    matching empty dark discs lacking a centered white numeral."""
+    f = np.zeros((960, 540, 3), np.uint8)
+    cv2.circle(f, (47, 67), 37, (100, 50, 45), -1)
+    # Dark heading band at top + thin 3px vertical bridge down into the dial rim.
+    cv2.rectangle(f, (10, 0), (84, 10), (100, 50, 45), -1)
+    cv2.rectangle(f, (44, 10), (47, 32), (100, 50, 45), -1)
+    # Fail-closed: without a centered white numeral, dial() must return None.
+    assert targets.dial(f) is None
+    cv2.putText(f, "2", (37, 77), cv2.FONT_HERSHEY_SIMPLEX, .85, (255, 255, 255), 3)
+    hit = targets.dial(f)
+    assert hit is not None
+    assert abs(hit[0] - 47) <= 2 and abs(hit[1] - 67) <= 2 and abs(hit[2] - 74) <= 4
+
+
 def test_missing_targets_never_tap():
     f = np.zeros((960, 540, 3), np.uint8)
     r = SimpleNamespace(frame=lambda: asyncio.sleep(0, result=f))

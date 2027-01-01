@@ -338,6 +338,26 @@ def _shield_bright_mask(crop: np.ndarray, level: int = 195) -> np.ndarray:
     return (luminance > level).astype(np.uint8)
 
 
+def _shield_digit_components(crop: np.ndarray, level: int = 195) -> tuple[np.ndarray, list[tuple[int, int, int]]]:
+    """Return `(labels, glyphs)` for interior digit-sized white components in a shield crop.
+
+    Each entry in `glyphs` is `(label_id, x, width)`, sorted left-to-right. Filtering by
+    interior bounds and digit geometry (`.4*h < height < .8*h` and `area > .025*h*w`)
+    excludes both border-connected background and sub-digit shield-emblem specular highlights
+    that otherwise OCR as `.` or `,` between digits (e.g. `872` → `8.72`).
+    """
+    h, w = crop.shape[:2]
+    _, labels, parts, _ = cv2.connectedComponentsWithStats(_shield_bright_mask(crop, level))
+    glyphs = [
+        (idx, int(a), int(width))
+        for idx, (a, b, width, height, area) in enumerate(parts[1:], start=1)
+        if 0 < a and a + width < w and 0 < b and b + height < h
+        and 0.4 * h < height < 0.8 * h and area > 0.025 * h * w
+    ]
+    glyphs.sort(key=lambda item: (item[1], item[2]))
+    return labels, glyphs
+
+
 async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, ...]]) -> dict[str, list[dict]]:
     """OCR several regions of `frame` in one read: crops are 2D shelf-packed onto a compact white canvas
     (padded between cells so neighbours never merge, without inflating to 540x960). A fifth number in a
@@ -353,11 +373,10 @@ async def ocr_regions(r: Run, frame: np.ndarray, regions: dict[str, tuple[int, .
         if c.size == 0:
             continue
         if len(reg) > 5 and reg[5]:  # white digits on colour: make them black on white
-            if reg[5] == 2:  # white digits inside cyan shield (drop border-connected bright background)
-                bright = _shield_bright_mask(c, 195)
-                _, labels = cv2.connectedComponents(bright)
-                border = np.unique(np.concatenate([labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]]))
-                mask = (labels > 0) & ~np.isin(labels, border)
+            if reg[5] == 2:  # white digits inside cyan shield (keep only interior digit glyphs)
+                labels, glyphs = _shield_digit_components(c, 195)
+                keep = [idx for idx, _, _ in glyphs]
+                mask = np.isin(labels, keep) if keep else np.zeros(labels.shape, dtype=bool)
             else:
                 mask = cv2.cvtColor(c, cv2.COLOR_BGR2GRAY) > 200
             c = cv2.cvtColor(np.where(mask, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
@@ -1865,11 +1884,8 @@ def _shield_digit_counts(frame, box):
         return ()
     counts = []
     for level in (195, 210):
-        _, _, parts, _ = cv2.connectedComponentsWithStats(_shield_bright_mask(crop, level))
-        glyphs = sorted((a, width) for a, b, width, height, area in parts[1:]
-                        if 0 < a and a+width < w and 0 < b and b+height < h
-                        and .4*h < height < .8*h and area > .025*h*w)
-        counts.append(0 if any(a+width > b for (a, width), (b, _) in zip(glyphs, glyphs[1:])) else len(glyphs))
+        _, glyphs = _shield_digit_components(crop, level)
+        counts.append(0 if any(a + width > b for (_, a, width), (_, b, _) in zip(glyphs, glyphs[1:])) else len(glyphs))
     return counts
 
 

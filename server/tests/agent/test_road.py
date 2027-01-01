@@ -7586,3 +7586,145 @@ def test_observe_late_hud_reports_missing_score_distinct_from_hand_and_stays_fai
     assert settled["turns_left"] == 8
     assert settled["hp"] == 32
     assert len(settled["hand"]) == 3
+
+
+def test_exam_shield_mask_drops_specular_speck_between_digits(monkeypatch):
+    """Wave 77A regression: a sub-digit specular highlight speck between digits (`872` -> `8.72`)
+    must be excluded by the shared `_shield_digit_components` helper in both `_exam_shield_region`
+    and `ocr_regions` inverse masking (`reg[5] == 2`), while genuine achromatic ambiguity and
+    border-touching glyphs still fail closed."""
+    import asyncio
+    from types import SimpleNamespace
+    import cv2
+    import numpy as np
+
+    frame = np.zeros((40, 80, 3), np.uint8)
+    box = (24, 6, 32, 28)
+    # Cyan shield fill behind the digits + border-touching bright blob on the right edge.
+    frame[6:34, 8:42] = (230, 210, 60)
+    frame[6:34, 70:80] = (255, 255, 255)
+    # Three 3-digit-shield interior white glyphs (like `8`, `7`, `2` in a 64x28 wide box).
+    for x in (18, 36, 51):
+        frame[11:27, x:x + 10] = (255, 255, 255)
+    # Baseline specular speck between digits 1 and 2 (4x8, pale cyan-white, minBGR > 195).
+    frame[20:28, 30:34] = (243, 246, 218)
+
+    wide, count = road._exam_shield_region(frame, box)
+    assert count == 3 and wide == (8, 6, 64, 28)
+
+    captured: list[np.ndarray] = []
+
+    def fake_ocr(_reader, canvas):
+        captured.append(canvas.copy())
+        return {"elements": [{"text": "872", "box": [0.1, 0.1, 0.8, 0.8]}]}
+
+    monkeypatch.setattr(road, "_read_ocr_only", fake_ocr)
+    r = SimpleNamespace(service=SimpleNamespace(reader=object()))
+    got = asyncio.run(road.ocr_regions(r, frame, {"genki_inv": (*wide, 3, 2)}))
+    assert got["genki_inv"][0]["text"] == "872"
+    assert len(captured) == 1
+    # Inverse mask renders digits as black (0) on white (255): exactly 3 digit blobs, zero speck.
+    black = (captured[0].min(axis=2) < 128).astype(np.uint8)
+    n_cc, _, stats, _ = cv2.connectedComponentsWithStats(black)
+    assert n_cc - 1 == 3
+    assert all(h >= 36 for _, _, _, h, _ in stats[1:])
+
+    # Fail-closed negative: genuine achromatic ambiguity on one digit still triggers conflict.
+    frame[11:27, 51:61] = (200, 200, 200)
+    _, disputed = road._exam_shield_region(frame, box)
+    assert road._shield_fields({"genki": [{"text": "87"}]}, disputed)["genki_conflict"]
+
+
+def test_bonus_exam_live_mult_and_snapshot_genki_drift_fail_closed(tmp_path, monkeypatch):
+    """Wave 77A regression: `verify_bonus` + `exam_resume.identify` accept small live Turn-1 mult
+    rounding (`14.78` vs pre-exam `14.64`) and small uncontaminated snapshot genki drift (`872`
+    confirmed by full-HUD replay vs `868` no-genki replay), while failing closed on large mult
+    scale errors, schedule/live-mult mismatches, clipped shields, or unreproduced snapshot genki."""
+    import json
+    from types import SimpleNamespace
+    from gk.agent import exam_checkpoint, exam_resume
+
+    spec = dict(kind="midterm", week=10, turns=10, rank_threshold=3, criteria={"vo": 1, "da": 2, "vi": 3},
+                battle_config_id="mid-stage", audition_difficulty_id="difficulty",
+                mults={"vo": 9.93, "da": 10.5, "vi": 14.64})
+    live_mults = {"vo": 9.93, "da": 10.5, "vi": 14.78}
+    master = SimpleNamespace(schedule_exam_kind=lambda _, title, *args:
+                             "midterm" if "中間試験" in title else "final" if "最終試験" in title else None)
+    monkeypatch.setattr(exam_resume.produce_master, "_rust_master", lambda: master)
+    monkeypatch.setattr(exam_resume.produce_master, "exam_spec", lambda kind, idol:
+                        SimpleNamespace(**spec) if kind == "midterm" else SimpleNamespace(kind=kind, turns=12))
+    monkeypatch.setattr(road.resolve, "card_key", lambda name: name)
+
+    schedule = dict(current=11, heading="3位以上で中間試験突破", pass_rank=3, later={1: "da"},
+                    pct={"vo": 993, "da": 1050, "vi": 1478}, events={})
+    hud = dict(turns_left=2, hp=22, score=21361, genki=872, skip=True, exact_slots=True,
+               type="da", mult=1050, hand=[("a", 1), ("b", 2)])
+    current = dict(idol="idol", stage_key="produce-midterm", trace="mid.jsonl", t=2)
+    run = dict(run_id="run", campaign_origin="run", idol="idol", dry_run=False, status="failed",
+               started_at=0, updated_at=20, last_battle_spec=spec, history=[dict(screen="lesson_or_exam")])
+    (tmp_path / "produce/runs").mkdir(parents=True)
+    (tmp_path / "produce/runs/run.json").write_text(json.dumps(run))
+    path = tmp_path / "road/traces" / current["trace"]
+    path.parent.mkdir(parents=True)
+    cfg = dict(saved=1, idol="idol", stage_key="produce-midterm", reference={"kind": "midterm"},
+               from_turn=1, turns=["da"] * 10, pass_rank=3, mults=dict(live_mults))
+    monkeypatch.setattr(road.traces, "compiled", lambda c: c)
+    road.traces.snapshot_path(path).write_text(json.dumps(cfg))
+    rows = [dict(t=i + 2, turn=i, turns_left=max(1, 11 - i), hud={"genki": 872 if i == 11 else i * 70}, play="move")
+            for i in range(1, 12)]
+    rows[-1]["sim_after"] = dict(genki=872, stamina=22, plays_left=1)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    state = dict(turn=11, max_turns=12, stamina=22, genki=872, score=21361, plays_left=1,
+                 is_lesson=False, done=False, turn_over=False, turn_types=["da"] * 12, mults=[10.5] * 12,
+                 hand=[0, 1], card_names=["a", "b"], held=[], deck=[], discard=[], removed=[])
+    snap = dict(version=1, last_row_t=13, turn=11, turns_left=1, state=state)
+    snap_path = road.traces.state_snapshot_path(path)
+    snap_path.write_text(json.dumps(snap))
+
+    live_replay_genki = [872]
+
+    def fake_run(actions, _cfg, **_kwargs):
+        no_genki = all(r["hud"]["genki"] is None for r in actions)
+        g = 868 if no_genki else live_replay_genki[0]
+        plays = [dict(at="play", ok=True, card="move", turn=i, ended=i < 11) for i in range(1, 12)]
+        return plays + [dict(at="stop", state=SimpleNamespace(**dict(state, genki=g)), rng=None)]
+
+    monkeypatch.setattr(road.traces, "run", fake_run)
+
+    # Positive: small live mult rounding (14.78 vs 14.64) + confirmed snapshot genki (872 vs 868 no-genki).
+    bonus = exam_checkpoint.verify_bonus(tmp_path, current, ("run", ["run"]), "run", "idol",
+                                         spec, schedule, hud, hud)
+    assert bonus.genki == 872 and bonus.mults == live_mults
+    assert exam_resume.identify("idol", schedule, 2, bonus=bonus).kind == "midterm"
+
+    # Negative 1: schedule pct disagreeing with verified live mults still fails closed.
+    with pytest.raises(ValueError, match="inconsistent bonus exam schedule"):
+        exam_resume.identify("idol", schedule | {"pct": {"vo": 993, "da": 1050, "vi": 1464}}, 2, bonus=bonus)
+
+    # Negative 2: unreproduced live replay genki (870 != 872) fails closed.
+    live_replay_genki[0] = 870
+    with pytest.raises(ValueError, match="bonus exam replay disagrees"):
+        exam_checkpoint.verify_bonus(tmp_path, current, ("run", ["run"]), "run", "idol",
+                                     spec, schedule, hud, hud)
+    live_replay_genki[0] = 872
+
+    # Negative 3: clipped shield (87 vs 868) fails closed even if snapshot were also mutated to 87.
+    clipped_hud = dict(hud, genki=87)
+    rows[-1]["sim_after"]["genki"] = 87
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    snap_path.write_text(json.dumps(snap | {"state": state | {"genki": 87}}))
+    live_replay_genki[0] = 87
+    with pytest.raises(ValueError, match="bonus exam replay disagrees"):
+        exam_checkpoint.verify_bonus(tmp_path, current, ("run", ["run"]), "run", "idol",
+                                     spec, schedule, clipped_hud, clipped_hud)
+
+    # Restore valid state and test Negative 4: large mult divergence (>5%) fails closed.
+    rows[-1]["sim_after"]["genki"] = 872
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    snap_path.write_text(json.dumps(snap))
+    live_replay_genki[0] = 872
+    bad_cfg = dict(cfg, mults={"vo": 9.93, "da": 10.5, "vi": 18.5})
+    road.traces.snapshot_path(path).write_text(json.dumps(bad_cfg))
+    with pytest.raises(ValueError, match="inconsistent bonus exam trace"):
+        exam_checkpoint.verify_bonus(tmp_path, current, ("run", ["run"]), "run", "idol",
+                                     spec, schedule | {"pct": {"vo": 993, "da": 1050, "vi": 1850}}, hud, hud)

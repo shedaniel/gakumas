@@ -44,7 +44,13 @@ def dial(frame: np.ndarray) -> tuple[int, int, int] | None:
     if found := find_in(cv2.morphologyEx(strict, cv2.MORPH_CLOSE, kernel)):
         return found
     shimmer = cv2.inRange(hsv, (95, 35, 0), (140, 255, 165))
-    return find_in(cv2.morphologyEx(shimmer, cv2.MORPH_CLOSE, kernel))
+    if found := find_in(cv2.morphologyEx(shimmer, cv2.MORPH_CLOSE, kernel)):
+        return found
+    # Thin dark stage geometry above the dial can bridge the disc to the heading;
+    # a small scale-invariant elliptical opening severs those wisps without shrinking the disc.
+    open_k = max(3, round(width * 0.01) | 1)
+    open_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (open_k, open_k))
+    return find_in(cv2.morphologyEx(strict, cv2.MORPH_OPEN, open_kernel))
 
 
 def status(frame: np.ndarray) -> tuple[int, int] | None:

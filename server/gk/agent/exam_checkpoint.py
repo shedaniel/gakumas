@@ -156,12 +156,29 @@ def _linked_trace(data: Path, current, scope, source, idol, spec):
     return path, cfg, rows, marks
 
 
+def _bonus_mults_compatible(cfg_mults: dict, spec_mults: dict) -> bool:
+    """Whether recorded Turn-1 exam multipliers match the pre-exam estimate closely enough
+    (allowing small in-game stat/growth rounding, while rejecting wrong exam or scale)."""
+    if not isinstance(cfg_mults, dict) or not isinstance(spec_mults, dict):
+        return False
+    if set(cfg_mults) != set(spec_mults) or not cfg_mults:
+        return False
+    return all(
+        isinstance(cfg_mults[k], (int, float)) and not isinstance(cfg_mults[k], bool)
+        and isinstance(spec_mults[k], (int, float)) and not isinstance(spec_mults[k], bool)
+        and spec_mults[k] > 0
+        and abs(cfg_mults[k] - spec_mults[k]) <= max(0.5, 0.05 * spec_mults[k])
+        for k in spec_mults
+    )
+
+
 @dataclass(frozen=True)
 class BonusExam:
     current: dict
     spec: dict
     snapshot: dict
     genki: int
+    mults: dict[str, float] | None = None
 
     def mismatch_reason(self, hud) -> str | None:
         state = self.snapshot["state"]
@@ -203,7 +220,8 @@ def verify_bonus(data, current, scope, source, idol, spec, schedule, before, hud
     total = now + left - 1
     base = spec["turns"]
     require(cfg["from_turn"] == 1 and not cfg.get("is_lesson") and len(cfg["turns"]) == base
-            and cfg["pass_rank"] == spec["rank_threshold"] and cfg["mults"] == spec["mults"]
+            and cfg["pass_rank"] == spec["rank_threshold"]
+            and _bonus_mults_compatible(cfg["mults"], spec["mults"])
             and rows and rows[0]["turn"] == 1 and not traces.final_mark(marks)
             and all(1 <= row["turn"] <= now and row["turns_left"] in (
                 max(1, base - row["turn"] + 1), total - row["turn"] + 1) for row in rows),
@@ -222,14 +240,28 @@ def verify_bonus(data, current, scope, source, idol, spec, schedule, before, hud
             == list(range(len(state["card_names"]))),
             "stale bonus exam snapshot")
     validate_hud(before, hud, dict(cfg, turns=state["turn_types"]), (spec["kind"], schedule, left))
+    def replay_matches(sim_state) -> bool:
+        return (not sim_state.done and not sim_state.turn_over
+                and sim_state.turn == now and sim_state.max_turns == total
+                and sim_state.turn_types == state["turn_types"]
+                and sim_state.mults == state["mults"]
+                and sim_state.plays_left == state["plays_left"])
+
     # Old narrow shield crops can have contaminated many consecutive turns.
     # Replay from the opening without feeding any of those values back in.
     actions = [dict(row, hud=dict(row["hud"], genki=None)) for row in rows]
     replay, _ = _replay_actions(cfg, actions, now, strict_draws=False)
-    bonus = BonusExam(current, spec, snapshot, replay.genki)
-    require(not replay.done and not replay.turn_over and replay.turn == now and replay.max_turns == total
-            and replay.turn_types == state["turn_types"] and replay.mults == state["mults"]
-            and replay.plays_left == state["plays_left"] and bonus.matches_hud(hud),
+    confirmed_genki = replay.genki
+    # When the saved snapshot already matches the live HUD and sits within a tight
+    # real-game rounding band of the no-genki replay, confirm via full-HUD replay.
+    if (confirmed_genki != hud.get("genki")
+            and state["genki"] == hud.get("genki")
+            and abs(state["genki"] - replay.genki) <= max(10, round(0.05 * replay.genki))):
+        replay_live, _ = _replay_actions(cfg, rows, now, strict_draws=False)
+        if replay_matches(replay_live) and replay_live.genki == state["genki"]:
+            confirmed_genki = replay_live.genki
+    bonus = BonusExam(current, spec, snapshot, confirmed_genki, dict(cfg["mults"]))
+    require(replay_matches(replay) and bonus.matches_hud(hud),
             "bonus exam replay disagrees with schedule or shield")
     return bonus
 
