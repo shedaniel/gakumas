@@ -4285,6 +4285,80 @@ def _is_clipped_trailing_overflow_row(rows: Sequence[OverflowDrinkRow], limit: i
     )
 
 
+def _is_clipped_overflow_sliver_button(e: El, *, last_tile: El, max_y: float) -> bool:
+    """Whether a thin full-width button strictly below the last visible held tile is a scroll-clipped row sliver."""
+    if e.kind != "button":
+        return False
+    _, by, bw, bh = e.box
+    tile_h = last_tile.box[3]
+    if bw < 0.65 or tile_h <= 0 or bh > 0.55 * tile_h or by <= last_tile.box[1] + tile_h or by + bh > max_y + 0.01:
+        return False
+    ct = _clean(e.text)
+    return not ct or (len(ct) <= 2 and not any("\u3040" <= ch <= "\u9fff" for ch in ct))
+
+
+def _inside_modal_tile_button(e: El, modal_tiles: Sequence[tuple[El, str]]) -> bool:
+    """Whether a small button sits inside a detected drink tile icon (e.g. bottle-label OCR noise)."""
+    if e.kind != "button":
+        return False
+    bx, by, bw, bh = e.box
+    return any(
+        tx - 0.01 <= bx and bx + bw <= tx + tw + 0.01
+        and ty - 0.01 <= by and by + bh <= ty + th + 0.01
+        for tile, _ in modal_tiles
+        for tx, ty, tw, th in (tile.box,)
+    )
+
+
+def _overflow_held_row_bands(
+    v: View,
+    row_buttons: Sequence[El],
+    modal_tiles: Sequence[tuple[El, str]],
+    *,
+    held_top: float,
+    max_y: float,
+    footer: El,
+    headers: Sequence[El],
+    sliver_buttons: Sequence[El],
+) -> list[tuple[float, float]]:
+    """Group non-sliver held-section elements into vertical row bands `(y1, y2)`."""
+    sliver_ids = {id(e) for e in sliver_buttons}
+    header_ids = {id(h) for h in headers}
+    full_bands: list[tuple[float, float]] = sorted(
+        (b.box[1], b.box[1] + b.box[3])
+        for b in row_buttons
+        if id(b) not in sliver_ids
+        and b.box[2] >= 0.65
+        and held_top - 0.01 <= b.centre[1] <= max_y
+    )
+
+    def _in_full_band(cy: float) -> bool:
+        return any(y1 - 0.005 <= cy <= y2 + 0.005 for y1, y2 in full_bands)
+
+    free_els = sorted(
+        (
+            e for e in v.elements
+            if e.kind in ("text", "button")
+            and e is not footer
+            and id(e) not in header_ids
+            and id(e) not in sliver_ids
+            and not _inside_modal_tile_button(e, modal_tiles)
+            and _clean(e.text)
+            and held_top - 0.005 <= e.centre[1] <= max_y + 0.005
+            and not _in_full_band(e.centre[1])
+        ),
+        key=lambda e: (e.box[1], e.box[0]),
+    )
+    clusters: list[list[float]] = []
+    for e in free_els:
+        y1, y2 = e.box[1], e.box[1] + e.box[3]
+        if clusters and y1 - clusters[-1][1] <= 0.030:
+            clusters[-1][1] = max(clusters[-1][1], y2)
+        else:
+            clusters.append([y1, y2])
+    return sorted(full_bands + [(c[0], c[1]) for c in clusters])
+
+
 def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> None:
     """Bind checkbox positions to the current frame before planning or verifying a tap."""
     overflow_rows = dp.overflow_rows
@@ -4320,26 +4394,61 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
     )
 
     # When Rust's row grouping leaves a placeholder gap (e.g. a tall multi-line row
-    # without a button element merged with the next row), reconstruct the 4 rows
-    # directly from the 4 vertically aligned drink tiles and section headers.
-    if (
-        (len(overflow_rows) != limit + 1 or not all(row.text for row in overflow_rows))
-        and footer is not None
-        and len(headers) == 2
-        and len(modal_tiles) == limit + 1
-    ):
+    # without a button element merged with the next row, or a scroll-clipped trailing
+    # row sliver emitting 5 rows / stray 1-char button text), reconstruct the 4 rows
+    # directly from the vertically aligned drink tiles and section headers.
+    sliver_buttons: list[El] = []
+    if footer is not None and len(headers) == 2 and len(modal_tiles) in (limit, limit + 1):
         recv_hdr = next((h for h in headers if _clean(h.text) == "受け取ったドリンク"), None)
         held_hdr = next((h for h in headers if _clean(h.text) == "手持ちのドリンク"), None)
         if recv_hdr is not None and held_hdr is not None and recv_hdr.centre[1] < held_hdr.centre[1]:
             recv_tiles = [t for t in modal_tiles if recv_hdr.box[1] + recv_hdr.box[3] <= t[0].centre[1] < held_hdr.box[1]]
             held_tiles = [t for t in modal_tiles if held_hdr.box[1] + held_hdr.box[3] <= t[0].centre[1] < footer.box[1]]
-            if len(recv_tiles) == 1 and len(held_tiles) == limit:
+            full_tile_rebuild = (
+                (len(overflow_rows) != limit + 1 or not all(row.text for row in overflow_rows))
+                and len(recv_tiles) == 1
+                and len(held_tiles) == limit
+            )
+            clipped_tile_bands: list[tuple[float, float]] | None = None
+            if not full_tile_rebuild and len(recv_tiles) == 1 and len(held_tiles) == limit - 1:
+                sliver_buttons = [
+                    e for e in row_buttons
+                    if _is_clipped_overflow_sliver_button(e, last_tile=held_tiles[-1][0], max_y=footer.box[1])
+                ]
+                needs_clipped_rebuild = (
+                    len(overflow_rows) != limit + 1
+                    or bool(sliver_buttons)
+                    or (sum(not row.text for row in overflow_rows) == 1 and bool(overflow_rows[-1].text))
+                )
+                if needs_clipped_rebuild:
+                    bands = _overflow_held_row_bands(
+                        v,
+                        row_buttons,
+                        modal_tiles,
+                        held_top=held_hdr.box[1] + held_hdr.box[3],
+                        max_y=footer.box[1],
+                        footer=footer,
+                        headers=headers,
+                        sliver_buttons=sliver_buttons,
+                    )
+                    if (
+                        len(bands) == len(held_tiles)
+                        and all(
+                            by1 - 0.01 <= tile.box[1] + tile.box[3] and tile.box[1] <= by2 + 0.01
+                            for (by1, by2), (tile, _) in zip(bands, held_tiles, strict=True)
+                        )
+                    ):
+                        clipped_tile_bands = bands
+            if full_tile_rebuild or clipped_tile_bands is not None:
+                sliver_ids = {id(e) for e in sliver_buttons}
                 ordered = [("received", recv_tiles[0])] + [("held", t) for t in held_tiles]
                 rebuilt: list[OverflowDrinkRow] = []
                 for idx, (section, (tile, canon)) in enumerate(ordered):
                     if section == "received":
                         band_top = recv_hdr.box[1] + recv_hdr.box[3]
                         band_bot = held_hdr.box[1]
+                    elif clipped_tile_bands is not None:
+                        band_top, band_bot = clipped_tile_bands[idx - 1]
                     else:
                         h_idx = idx - 1
                         band_top = (
@@ -4358,6 +4467,8 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
                             if e.kind in ("text", "button")
                             and e is not footer
                             and e not in headers
+                            and id(e) not in sliver_ids
+                            and not _inside_modal_tile_button(e, modal_tiles)
                             and _clean(e.text)
                             and band_top - 0.005 <= e.centre[1] <= band_bot + 0.005
                         ),
@@ -4374,11 +4485,27 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
                             drink_name=canon,
                         )
                     )
+                if clipped_tile_bands is not None:
+                    rebuilt.append(
+                        OverflowDrinkRow(
+                            index=limit,
+                            section="held",
+                            text="",
+                            point=(0.875, footer.box[1]),
+                            selected=False,
+                            drink_name=None,
+                        )
+                    )
                 dp.overflow_rows = overflow_rows = rebuilt
+                if sliver_ids:
+                    row_buttons = [e for e in row_buttons if id(e) not in sliver_ids]
 
     band_spans: list[tuple[float, float]] = []
     row_button_bands: list[tuple[float, float] | None] = []
     for row in overflow_rows:
+        if not row.text:
+            row_button_bands.append(None)
+            continue
         matched = [
             e for e in row_buttons
             if e.box[1] <= row.point[1] <= e.box[1] + e.box[3]
@@ -4514,17 +4641,27 @@ def _bind_overflow_rows(v: View, dp: DrinkPickScreen, *, frame: Any = None) -> N
                 dp.confirm_el = replace(dp.confirm_el, state="primary" if c_orange >= 0.25 else "dim")
         # If the bottom row's checkbox is completely clipped below the scroll
         # viewport (vis_end == 0) while all other rows are unclipped and verified,
-        # `あと0個選択` + primary `残す` guarantees `limit` of `limit + 1` rows
-        # are checked, so `limit - 1` checked unclipped rows implies the clipped
-        # bottom row is the remaining checked row.
+        # a consistent `あとN個選択` + `残す` primary/dim state guarantees
+        # `limit - N` of `limit + 1` rows are checked, so `(limit - N) - 1`
+        # checked unclipped rows implies the clipped bottom row is checked.
+        rem_select = dp.remaining_select
+        confirm_consistent = (
+            (rem_select == 0 and _overflow_confirm_primary(dp))
+            or (
+                rem_select is not None
+                and 0 < rem_select <= limit
+                and dp.confirm_el is not None
+                and not _overflow_confirm_primary(dp)
+            )
+        )
         if (
-            dp.remaining_select == 0
-            and _overflow_confirm_primary(dp)
+            confirm_consistent
+            and rem_select is not None
             and len(checked) == limit + 1
             and fully_clipped[-1]
             and not any(fully_clipped[:-1])
             and not checked[-1]
-            and sum(checked[:-1]) == limit - 1
+            and sum(checked[:-1]) == (limit - rem_select) - 1
         ):
             checked[-1] = True
         if dp.remaining_select in (None, limit - sum(checked)):

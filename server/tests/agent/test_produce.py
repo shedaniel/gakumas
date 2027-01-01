@@ -29372,3 +29372,311 @@ def test_parse_battle_hud_prefers_anchored_dial_over_trailing_hp_text(monkeypatc
         assert row["perfect_score"] == 210.0
         assert row["battle_spec"]["clear_score"] == 60
         assert row["battle_spec"]["perfect_score"] == 210
+
+
+def _wave77e_sliver_overflow_fixture(
+    *,
+    confirm_state: str = "primary",
+    remaining_text: str = "あと0個選択",
+    include_sliver: bool = True,
+    sliver_text: str = "D",
+    sliver_height: float = 0.0125,
+    extra_held_button: El | None = None,
+    checked_rows: tuple[int, ...] = (1, 2),
+    drop_second_held_tile: bool = False,
+):
+    """Hermetic `Pドリンク所持上限` fixture matching `/tmp/live_paused23.{jpg,json}` (5-row + `"D"` sliver)."""
+    import numpy as np
+
+    els = [
+        _el("button", "Pドリンク所持上限", 0.037, 0.0625, 0.7667, 0.049, state="dim"),
+        _el("button", "ğ", 0.0926, 0.3344, 0.1, 0.0563, state="secondary"),
+        _el("button", "手札をすべて入れ替える 体力回復2", 0.0741, 0.7188, 0.8519, 0.0833, state="dim"),
+        _el("button", "残す", 0.3259, 0.8771, 0.3519, 0.0583, state=confirm_state),
+        _el("text", "Ｐドリンク所持数が上限に達しています。", 0.0685, 0.1375, 0.6037, 0.024),
+        _el("text", "保持しておくドリンクを選んでください。", 0.0704, 0.1656, 0.6167, 0.025),
+        _el("text", "受け取ったドリンク", 0.0815, 0.2333, 0.3907, 0.0271),
+        _el("text", "次に使用するアクティブスキル", 0.2259, 0.2927, 0.5389, 0.024),
+        _el("text", "カードの効果をもう1回発動（1回・", 0.2241, 0.3219, 0.5407, 0.024),
+        _el("text", "1ターン)", 0.2222, 0.349, 0.1481, 0.025),
+        _el("text", "固定体力消費2", 0.2926, 0.3781, 0.2278, 0.024),
+        _el("text", "消費体力増加1ターン", 0.2907, 0.4042, 0.3278, 0.0271),
+        _el("text", "手持ちのドリンク", 0.0815, 0.4677, 0.3463, 0.0281),
+        _el("text", "パラメータ上昇量増加", 0.2926, 0.5271, 0.337, 0.024),
+        _el("text", "10% (5ターン)", 0.2259, 0.5563, 0.25, 0.024),
+        _el("text", "スキルカードを2枚引く", 0.2259, 0.5844, 0.3593, 0.024),
+        _el("text", "固定体力消費2", 0.2907, 0.6125, 0.2296, 0.024),
+        _el("text", "以降の5ターンの間、ターン開始後、ス", 0.2241, 0.6406, 0.5926, 0.024),
+        _el("text", "キルカードを引く", 0.2259, 0.6687, 0.2741, 0.024),
+        _el("text", remaining_text, 0.4111, 0.9333, 0.1889, 0.024),
+        produce.El("tile", (0.0833, 0.3292, 0.1185, 0.0667), "特製ハツボシエキス", tile_class="drink"),
+        produce.El("tile", (0.0833, 0.5781, 0.1185, 0.0667), "センブリソーダ", tile_class="drink"),
+        # Background HUD tile below modal footer (must never bind as an in-modal row).
+        produce.El("tile", (0.0537, 0.9083, 0.0852, 0.0521), "センブリソーダ", tile_class="drink"),
+    ]
+    if not drop_second_held_tile:
+        els.append(produce.El("tile", (0.0833, 0.7271, 0.1185, 0.0667), "ミックススムージー", tile_class="drink"))
+    if include_sliver:
+        els.append(_el("button", sliver_text, 0.0741, 0.8208, 0.85, sliver_height, state="secondary"))
+    if extra_held_button is not None:
+        els.append(extra_held_button)
+    v = _view(*els, ts=600.0)
+    frame = np.full((960, 540, 3), (235, 245, 250), dtype=np.uint8)
+    cb_x = int(round((0.0741 + 0.8519 * 0.94) * 540))
+    row_ys = {0: 0.3292 + 0.0667 / 2, 1: 0.5781 + 0.0667 / 2, 2: 0.7271 + 0.0667 / 2}
+    for idx in checked_rows:
+        cy = int(round(row_ys[idx] * 960))
+        frame[cy - 12:cy + 12, cb_x - 12:cb_x + 12] = (55, 146, 253)  # BGR orange
+    return v, frame
+
+
+def test_wave77e_overflow_5row_clipped_sliver_full_swap_and_confirm(monkeypatch):
+    """Wave 77E: 5-row overflow with tall 6-line held Row 1 + clipped `"D"` sliver Row 3
+    reconstructs all 4 rows cleanly, resolves clipped Row 3 from `st.drinks`, executes the
+    full 3-step swap (deselect visible Row 1 -> select Row 0 -> confirm `残す`), and also
+    recovers the sliver-less 4-row-with-mid-gap layout."""
+    from gk.agent import account_guard
+
+    v1, frame1 = _wave77e_sliver_overflow_fixture(checked_rows=(1, 2))
+    raw_dp = produce.parse_drink_offers(v1)
+    assert len(raw_dp.overflow_rows) == 5
+    assert raw_dp.overflow_rows[1].text == ""
+    assert raw_dp.overflow_rows[4].text == "D"
+
+    st = produce.ProduceState("w77e-swap", scenario="初", difficulty="legend", idol="藤田ことね【ガラクタロード】", plan="ロジック")
+    st.drinks = ["センブリソーダ", "ミックススムージー", "初星スペシャル青汁"]
+    desired = ("特製ハツボシエキス", "ミックススムージー", "初星スペシャル青汁")
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_drink_picks",
+        lambda *a, **kw: [SimpleNamespace(resulting_drinks=desired)],
+    )
+    guard = ProduceGuard()
+
+    # Step 1: deselect visible Row 1 (`センブリソーダ`), preserving clipped Row 3 (`初星スペシャル青汁`).
+    rep1 = produce.scout_scene(v1, st, deals=8, guard=guard, training_frame=frame1)
+    assert rep1["screen"] == "drink_pick"
+    rows1 = rep1["parsed"]["overflow_rows"]
+    assert [(r["section"], r["drink_name"], r["selected"]) for r in rows1] == [
+        ("received", "特製ハツボシエキス", False),
+        ("held", "センブリソーダ", True),
+        ("held", "ミックススムージー", True),
+        ("held", "初星スペシャル青汁", True),
+    ]
+    assert "ğ" not in rows1[0]["text"]
+    assert rows1[3]["text"] == ""
+    assert rep1["recommendation"]["action"] == "select_overflow_drink"
+    assert rep1["recommendation"]["pick"] == "センブリソーダ"
+    assert rep1["recommendation"]["row_index"] == 1
+    assert rep1["recommendation"]["deselect"] is True
+    assert rep1["planned_tap"] is not None
+    assert rep1["planned_tap"]["overflow_row"] == 1
+    assert produce._anchored_tap(v1, rep1["planned_tap"]) is True
+    pg1 = guard.check_tap(v1, rep1["planned_tap"], rep1["screen"])
+    assert pg1["decision"] == "allow"
+    ag1 = account_guard.check(
+        v1,
+        El("button", (rep1["planned_tap"]["point"][0] - 0.01, rep1["planned_tap"]["point"][1] - 0.01, 0.02, 0.02), rep1["planned_tap"]["label"]),
+        rep1["planned_tap"]["point"],
+        None,
+        account_guard.capability_for(rep1, st),
+        account_guard.lease_for(st, rep1["screen"]),
+        [],
+        dict(pg1),
+    )
+    assert ag1["account_guard"]["danger"]["dangerous"] is False
+
+    # Step 2: after unchecking Row 1 (`あと1個選択`, `残す` dim, only Row 2 visible checked),
+    # pigeonhole verifies Row 3 is still checked and selects Row 0 (`特製ハツボシエキス`).
+    v2, frame2 = _wave77e_sliver_overflow_fixture(
+        confirm_state="dim",
+        remaining_text="あと1個選択",
+        checked_rows=(2,),
+    )
+    rep2 = produce.scout_scene(v2, st, deals=8, guard=guard, training_frame=frame2)
+    assert [r["selected"] for r in rep2["parsed"]["overflow_rows"]] == [False, False, True, True]
+    assert rep2["recommendation"]["action"] == "select_overflow_drink"
+    assert rep2["recommendation"]["pick"] == "特製ハツボシエキス"
+    assert rep2["recommendation"]["row_index"] == 0
+    assert rep2["recommendation"]["deselect"] is False
+    assert produce._anchored_tap(v2, rep2["planned_tap"]) is True
+    assert guard.check_tap(v2, rep2["planned_tap"], rep2["screen"])["decision"] == "allow"
+
+    # Step 3: after selecting Row 0 (`あと0個選択`, `残す` primary, Rows 0 & 2 visible checked),
+    # confirms `残す` with both ProduceGuard and AccountGuard enforce allowing.
+    v3, frame3 = _wave77e_sliver_overflow_fixture(
+        confirm_state="primary",
+        remaining_text="あと0個選択",
+        checked_rows=(0, 2),
+    )
+    rep3 = produce.scout_scene(v3, st, deals=8, guard=guard, training_frame=frame3)
+    assert [r["selected"] for r in rep3["parsed"]["overflow_rows"]] == [True, False, True, True]
+    assert rep3["recommendation"]["action"] == "confirm_overflow"
+    assert rep3["recommendation"]["resulting_drinks"] == list(desired)
+    assert rep3["planned_tap"]["label"] == "残す"
+    assert produce._anchored_tap(v3, rep3["planned_tap"]) is True
+    assert guard.check_tap(v3, rep3["planned_tap"], rep3["screen"])["decision"] == "allow"
+    confirm_el = next(e for e in v3.elements if e.text == "残す")
+    ag3 = account_guard.authorize(
+        v3,
+        confirm_el,
+        rep3["planned_tap"]["point"],
+        None,
+        account_guard.capability_for(rep3, st),
+        account_guard.lease_for(st, rep3["screen"]),
+    )
+    assert ag3["allowed"] is True
+
+    # Variant without the `"D"` sliver button (Rust emits 4 rows with empty placeholder at idx 1).
+    v_nosliver, frame_nosliver = _wave77e_sliver_overflow_fixture(include_sliver=False, checked_rows=(1, 2))
+    rep_ns = produce.scout_scene(v_nosliver, st, deals=8, guard=guard, training_frame=frame_nosliver)
+    assert rep_ns["recommendation"]["action"] == "select_overflow_drink"
+    assert rep_ns["recommendation"]["pick"] == "センブリソーダ"
+    assert produce._anchored_tap(v_nosliver, rep_ns["planned_tap"]) is True
+
+
+def test_wave77e_overflow_clipped_sliver_fail_closed_negatives(monkeypatch):
+    """Wave 77E: strict fail-closed guards on unmatched `st.drinks`, `len(st.drinks) != 3`,
+    missing 2 held tiles, wanting to toggle off-screen Row 3, untiled full visible Row 3,
+    and inconsistent `あとN個選択`/`残す` or missing frame."""
+    v, frame = _wave77e_sliver_overflow_fixture(checked_rows=(1, 2))
+    guard = ProduceGuard()
+
+    # 1. Unmatched `st.drinks` (visible held drinks are not a sub-multiset of `st.drinks`).
+    st_mismatch = produce.ProduceState("w77e-mismatch", scenario="初", difficulty="legend", plan="ロジック")
+    st_mismatch.drinks = ["センブリソーダ", "烏龍茶", "初星スペシャル青汁"]
+    rep_mm = produce.scout_scene(v, st_mismatch, deals=8, guard=guard, training_frame=frame)
+    assert rep_mm["recommendation"] == {"action": "wait_drink", "reason": "incomplete overflow identities"}
+    assert rep_mm["planned_tap"] is None
+
+    # 2. `len(st.drinks) != 3` (2 or 4 drinks tracked).
+    for bad_drinks in (["センブリソーダ", "ミックススムージー"], ["センブリソーダ", "ミックススムージー", "初星スペシャル青汁", "烏龍茶"]):
+        st_len = produce.ProduceState("w77e-len", scenario="初", difficulty="legend", plan="ロジック")
+        st_len.drinks = bad_drinks
+        rep_len = produce.scout_scene(v, st_len, deals=8, guard=guard, training_frame=frame)
+        assert rep_len["recommendation"] == {"action": "wait_drink", "reason": "incomplete overflow identities"}
+        assert rep_len["planned_tap"] is None
+
+    # 3. Missing 2 held drink tiles (only 1 visible held tile) -> never fabricates 2 clipped rows.
+    v_missing2, f_missing2 = _wave77e_sliver_overflow_fixture(drop_second_held_tile=True, checked_rows=(1,))
+    st_ok = produce.ProduceState("w77e-ok", scenario="初", difficulty="legend", plan="ロジック")
+    st_ok.drinks = ["センブリソーダ", "ミックススムージー", "初星スペシャル青汁"]
+    rep_m2 = produce.scout_scene(v_missing2, st_ok, deals=8, guard=guard, training_frame=f_missing2)
+    assert rep_m2["recommendation"] == {"action": "wait_drink", "reason": "incomplete overflow identities"}
+    assert rep_m2["planned_tap"] is None
+
+    # 4. Ranking wants to drop off-screen Row 3 (`初星スペシャル青汁`) -> fails closed, never taps Row 3.
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_drink_picks",
+        lambda *a, **kw: [SimpleNamespace(resulting_drinks=("センブリソーダ", "ミックススムージー", "特製ハツボシエキス"))],
+    )
+    rep_off = produce.scout_scene(v, st_ok, deals=8, guard=guard, training_frame=frame)
+    assert rep_off["recommendation"] == {"action": "wait_drink", "reason": "unverified overflow selection"}
+    assert rep_off["planned_tap"] is None
+    assert produce._anchored_tap(v, {"label": "初星スペシャル青汁", "point": [0.8749, 0.8771], "overflow_row": 3}) is False
+
+    # 5. Untiled full visible 3rd held row (`集中+3`, tall button) must NOT be treated as a clipped sliver.
+    v_untiled, f_untiled = _wave77e_sliver_overflow_fixture(
+        include_sliver=False,
+        extra_held_button=_el("button", "集中+3", 0.0741, 0.81, 0.85, 0.06, state="dim"),
+        checked_rows=(1, 2),
+    )
+    dp_untiled = produce.parse_drink_offers(v_untiled)
+    produce._bind_overflow_rows(v_untiled, dp_untiled, frame=f_untiled)
+    assert dp_untiled.overflow_rows == []
+
+    # 6. Inconsistent `あと1個選択` + `primary` `残す`, `あと0個選択` + `dim` `残す`, or missing frame.
+    monkeypatch.setattr(
+        produce.produce_pick,
+        "rank_drink_picks",
+        lambda *a, **kw: [SimpleNamespace(resulting_drinks=("特製ハツボシエキス", "ミックススムージー", "初星スペシャル青汁"))],
+    )
+    v_bad1, f_bad1 = _wave77e_sliver_overflow_fixture(confirm_state="primary", remaining_text="あと1個選択", checked_rows=(2,))
+    rep_bad1 = produce.scout_scene(v_bad1, st_ok, deals=8, guard=guard, training_frame=f_bad1)
+    assert rep_bad1["recommendation"]["action"] == "wait_drink"
+    assert rep_bad1["planned_tap"] is None
+
+    v_bad0, f_bad0 = _wave77e_sliver_overflow_fixture(confirm_state="dim", remaining_text="あと0個選択", checked_rows=(1, 2))
+    rep_bad0 = produce.scout_scene(v_bad0, st_ok, deals=8, guard=guard, training_frame=f_bad0)
+    assert rep_bad0["recommendation"]["action"] == "wait_drink"
+    assert rep_bad0["planned_tap"] is None
+
+    rep_nof = produce.scout_scene(v, st_ok, deals=8, guard=guard, training_frame=None)
+    assert rep_nof["recommendation"]["action"] == "wait_drink"
+    assert rep_nof["planned_tap"] is None
+
+
+def test_wave77e_live_paused23_saved_frame_replay(tmp_path: Path, monkeypatch):
+    """Wave 77E: `tmp_path`-isolated saved-frame replay of `/tmp/live_paused23.{jpg,json}`
+    with `campaign_state.restore` verifies 4-row reconstruction, `初星スペシャル青汁` resolution,
+    `select_overflow_drink` (`センブリソーダ`), `_anchored_tap`, and `ProduceGuard == 'allow'`."""
+    scene_path = Path("/tmp/live_paused23_scene.json")
+    frame_path = Path("/tmp/live_paused23.jpg")
+    run_id = "20270101-081737-初-legend-藤田ことね_ガラクタロード_"
+    runs_dir = Path("/media/gakumas/data/produce/runs")
+    json_path = runs_dir / f"{run_id}.json"
+    jsonl_path = runs_dir / f"{run_id}.jsonl"
+    if not (scene_path.exists() and frame_path.exists() and json_path.exists() and jsonl_path.exists()):
+        return
+
+    import cv2
+    import shutil
+    from gk.agent import campaign_state, terminal
+
+    isolated_runs = tmp_path / "produce" / "runs"
+    isolated_runs.mkdir(parents=True)
+    cur_id: str | None = run_id
+    seen_ids: set[str] = set()
+    while cur_id and cur_id not in seen_ids:
+        seen_ids.add(cur_id)
+        cur_json = runs_dir / f"{cur_id}.json"
+        if not cur_json.exists():
+            return
+        shutil.copy2(cur_json, isolated_runs / cur_json.name)
+        cur_jsonl = runs_dir / f"{cur_id}.jsonl"
+        if cur_jsonl.exists():
+            shutil.copy2(cur_jsonl, isolated_runs / cur_jsonl.name)
+        rec = json.loads(cur_json.read_text(encoding="utf-8"))
+        orig = rec.get("campaign_origin")
+        if orig and orig not in seen_ids and (runs_dir / f"{orig}.json").exists():
+            shutil.copy2(runs_dir / f"{orig}.json", isolated_runs / f"{orig}.json")
+        cur_id = rec.get("campaign_parent")
+
+    raw = json.loads(scene_path.read_text(encoding="utf-8"))
+    v = produce._as_view(raw.get("payload", raw))
+    frame = cv2.imread(str(frame_path))
+    assert frame is not None
+
+    st = produce.ProduceState(
+        "w77e-replay",
+        scenario="初",
+        difficulty="legend",
+        idol="藤田ことね【ガラクタロード】",
+        plan="ロジック",
+    )
+    st.dry_run = False
+    campaign_state.restore(tmp_path, st, expected_id=run_id)
+    assert st.drinks == ["センブリソーダ", "ミックススムージー", "初星スペシャル青汁"]
+
+    seen_eval: list[tuple[list[str], list[str]]] = []
+
+    def _fake_terminal_rewards(trial, new_names, deals, kind, allow_skip):
+        seen_eval.append((list(trial.drinks), list(new_names)))
+        return (
+            [SimpleNamespace(resulting_drinks=("特製ハツボシエキス", "ミックススムージー", "初星スペシャル青汁"))],
+            {"mode": "w77e-replay"},
+        )
+
+    monkeypatch.setattr(terminal, "rewards", _fake_terminal_rewards)
+    guard = ProduceGuard()
+    rep = produce.scout_scene(v, st, deals=8, guard=guard, training_frame=frame)
+    assert seen_eval == [(["センブリソーダ", "ミックススムージー", "初星スペシャル青汁"], ["特製ハツボシエキス"])]
+    assert rep["screen"] == "drink_pick"
+    assert rep["recommendation"]["action"] == "select_overflow_drink"
+    assert rep["recommendation"]["pick"] == "センブリソーダ"
+    assert rep["recommendation"]["deselect"] is True
+    assert rep["planned_tap"] is not None
+    assert rep["planned_tap"]["overflow_row"] == 1
+    assert produce._anchored_tap(v, rep["planned_tap"]) is True
+    assert guard.check_tap(v, rep["planned_tap"], rep["screen"])["decision"] == "allow"
