@@ -26,7 +26,7 @@ from gk.agent import ap_drink, contest, day_reset, friends, inventory, memories,
 from gk.agent.frames import Grabber, Region, region_from_status
 from gk.agent.produce_evidence import Recorder, mode as evidence_mode
 from gk.agent.reader import Reader
-from gk.agent.scene import El, Home, View, like, norm
+from gk.agent.scene import El, Home, View, like, nav_home_from_menu, norm
 from gk.agent.timing import clock, nap
 from gk.agent.vision import Element, Frame, find_selected, find_tiles, scroll_shift
 from gk.config import Config
@@ -490,6 +490,154 @@ _PRODUCE_FINISH_SUMMARY_HISTORY_TOKENS: tuple[str, ...] = (
     "プロデユース履歴",
     "プース履歴",
 )
+_HOME_TRANSIENT_MAX_WAITS = 5
+_HOME_TRANSIENT_WAIT_S = 0.8
+_HOME_TRANSITION_PLV_TOKENS: frozenset[str] = frozenset({"P", "L", "V", "PL", "LV", "PI", "PLV"})
+_HOME_TRANSITION_NUMERIC_HUD_RE = re.compile(
+    r"^(?:P?L?V?|PI)?[\d,./:+×xX%\-?？!！|｜()\[\]・…]+(?:P?L?V?|PI)?$",
+    re.IGNORECASE,
+)
+_HOME_TRANSITION_FORBIDDEN_CUES: tuple[str, ...] = (
+    *(c for c in _RANKING_PT_FORBIDDEN_CUES if c not in ("ショップ", "ガシャ")),
+    "ガチャ",
+    "ガシャ詳細",
+    "メンテナンス",
+    "中間まで",
+    "最終まで",
+)
+_HOME_TRANSITION_BLOCKED_BUTTONS: frozenset[str] = frozenset({
+    *_PRODUCE_FINISH_SUMMARY_BLOCKED_BUTTONS,
+    "購入",
+    "購入する",
+    "交換",
+    "交換する",
+    "削除",
+    "削除する",
+    "戻る",
+    "リタイア",
+    "実行",
+    "引く",
+    "1回引く",
+    "10回引く",
+    "10連",
+})
+_HOME_SIDE_CHROME_LABELS: frozenset[str] = frozenset({
+    "ミッション",
+    "プレゼント",
+    "お仕事",
+    "活動費",
+    "親愛度",
+})
+_HOME_PARTIAL_BUTTON_LABELS: frozenset[str] = frozenset({
+    "プロデュース",
+    "ホーム",
+    "コミュ",
+    "アイドル",
+    "コンテスト",
+    "イベント",
+    "アチーブ",
+    "パス",
+    "TAP",
+    "NEW",
+    "PLV",
+    *_HOME_SIDE_CHROME_LABELS,
+})
+
+
+def _is_transient_numeric_hud_text(text: str) -> bool:
+    """True for empty, numeric, punctuation, or PLv-badge OCR fragments (e.g. `6`, `61`, `61 PI`,
+    `93/100 +`, `5,970 +`, `04:58`, `4%`, `?`) seen while Idle Home fades in."""
+    t = norm(text)
+    if not t:
+        return True
+    if t.upper() in _HOME_TRANSITION_PLV_TOKENS:
+        return True
+    return bool(_HOME_TRANSITION_NUMERIC_HUD_RE.fullmatch(t))
+
+
+def _has_only_transient_title_elements(v: View) -> bool:
+    """True when `v` has no sub-screen title in the top-left pill band or only numeric/PLv HUD fragments."""
+    title_els = [
+        e for e in v.elements
+        if e.kind in ("button", "text") and e.box[1] < 0.07 and e.box[0] < 0.45 and norm(e.text)
+    ]
+    return all(_is_transient_numeric_hud_text(e.text) for e in title_els)
+
+
+def _has_home_transition_forbidden_cue(v: View) -> bool:
+    """Fail-closed safety gate for `Run.home()` transient transition waiting.
+
+    Rejects any open dialog, `produce_guard.classify_danger(v)` danger, real-money price,
+    confirm/cancel/error/spend/maintenance/produce-progress cue, or blocked action button.
+    """
+    if v.dialog:
+        return True
+    if produce_guard.classify_danger(v).dangerous:
+        return True
+    raw_joined = " ".join(e.text for e in v.elements if e.text)
+    if _EVENT_PT_PRICE_RE.search(raw_joined):
+        return True
+    joined_up = "".join(norm(e.text) for e in v.elements if e.text).upper()
+    if any(cue.upper() in joined_up for cue in _HOME_TRANSITION_FORBIDDEN_CUES):
+        return True
+    for b in v.all("button"):
+        bt = norm(b.text).lstrip(_COMMU_CONFIRM_PREFIXES + "×✕Xx ")
+        if bt in _HOME_TRANSITION_BLOCKED_BUTTONS or produce_guard.is_forbidden_tap_label(b.text):
+            return True
+    return False
+
+
+def _is_partial_home_chrome(v: View) -> bool:
+    """True when `v` shows safe partial Idle Home chrome (exact `プロデュース` or >=2 exact Home
+    side-icon labels) without a sub-screen title, before `v.is_home` finishes settling."""
+    if _has_home_transition_forbidden_cue(v) or not _has_only_transient_title_elements(v):
+        return False
+    exact_labels = {norm(e.text) for e in v.elements if e.kind in ("icon", "button", "text") and norm(e.text)}
+    if "プロデュース" in exact_labels:
+        return True
+    return len(exact_labels & _HOME_SIDE_CHROME_LABELS) >= 2
+
+
+def _has_only_home_or_hud_buttons(v: View) -> bool:
+    """True when every non-dim button on `v` is blank, numeric/PLv HUD chrome, or a Home chrome label."""
+    for b in v.all("button"):
+        if b.state == "dim":
+            continue
+        bt = norm(b.text)
+        if not bt or _is_transient_numeric_hud_text(bt) or bt.upper() in _HOME_PARTIAL_BUTTON_LABELS:
+            continue
+        return False
+    return True
+
+
+def _is_transient_home_transition(v: View, *, after_nav_tap: bool = False) -> bool:
+    """True when `v` is a safe, non-dialog fade-in / transition frame that `Run.home()` should wait
+    out (bounded by `_HOME_TRANSIENT_MAX_WAITS`) instead of immediately raising `no way home`.
+
+    Handles untitled fade-ins (`「?」`), sparse buttonless frames (`<= 2` texts), numeric/PLv HUD
+    fade-ins (e.g. `「6」` from the top-left `PLv` circle during Contest → Home return), partial
+    Idle Home chrome before `v.is_home` settles, and post-nav-tap fade-ins without unfamiliar
+    non-dim action buttons. Strictly fail-closed on dialogs, guard danger, prices, spend/confirm/
+    error/maintenance cues, or non-Home screens/buttons.
+    """
+    if _has_home_transition_forbidden_cue(v):
+        return False
+    if v.name in ("「?」", "?"):
+        return True
+    buttons = v.all("button")
+    non_empty_texts = [e for e in v.elements if e.kind == "text" and norm(e.text)]
+    if not buttons and len(non_empty_texts) <= 2:
+        return True
+    if not _has_only_transient_title_elements(v):
+        return False
+    non_empty_bt = [e for e in v.elements if e.kind in ("button", "text") and norm(e.text)]
+    if non_empty_bt and all(_is_transient_numeric_hud_text(e.text) for e in non_empty_bt):
+        return True
+    if _is_partial_home_chrome(v) and _has_only_home_or_hud_buttons(v):
+        return True
+    if after_nav_tap and _has_only_home_or_hud_buttons(v):
+        return True
+    return False
 
 
 def _produce_finish_summary_button(v: View) -> El | None:
@@ -1544,6 +1692,7 @@ class Run:
         bare = 0
         dialog_waits = 0
         transient_waits = 0
+        after_nav_tap = False
         event_pt_taps = 0
         event_pt_waits = 0
         last_name = "?"
@@ -1721,22 +1870,22 @@ class Run:
             if not target and await self.round_close():
                 # An overlay (the event list) closed by a round × at the bottom centre.
                 target = El("icon", (0.455, 0.905, 0.09, 0.05), "×")
-            elif not target and v.find("menu", ("icon",)):
+            elif not target and (menu := v.find("menu", ("icon",))) and not _is_partial_home_chrome(v):
                 # Event screens restyle the nav pill (white on colour) and the home icon goes unmatched;
-                # the pill and its home button sit in the same place on every sub-screen with the menu.
-                target = El("icon", (0.08, 0.925, 0.08, 0.046), "home (by position)")
+                # derive the home button anchor-relatively from the detected menu icon.
+                target = El("icon", nav_home_from_menu(menu).box, "home (by position)")
             if not target:
-                if not v.dialog and transient_waits < 4 and (
-                    v.name in ("「?」", "?")
-                    or (not v.all("button") and len([e for e in v.elements if e.kind == "text" and norm(e.text)]) <= 2)
+                if transient_waits < _HOME_TRANSIENT_MAX_WAITS and _is_transient_home_transition(
+                    v, after_nav_tap=after_nav_tap
                 ):
                     transient_waits += 1
                     waits += 1
                     self.tapped_at = v.ts
-                    await asyncio.sleep(0.8)
+                    await asyncio.sleep(_HOME_TRANSIENT_WAIT_S)
                     continue
                 raise Failed(f"no way home from {v.name}")
             transient_waits = 0
+            after_nav_tap = True
             steps += 1
             await self.tap(target, f"leave {v.name}")
         raise Failed(f"could not reach home ({steps} steps, {waits} waits; saw {last_name})")

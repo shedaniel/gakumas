@@ -703,3 +703,225 @@ def test_wave73y_follow_confirm_never_taps_follow_when_cancel_missing_or_dim():
         ],
     })
     assert actions._follow_confirm_cancel_button(dim_cancel) is None
+
+
+class _SequentialHomeRun:
+    """Minimal Run stub serving an ordered list of Views to `Run.home()`."""
+
+    def __init__(self, views: list[View]):
+        self._views = list(views)
+        self.taps: list[tuple[str, tuple[float, float]]] = []
+        self.steps: list[str] = []
+        self.tapped_at = 0.0
+        self.reads = 0
+
+    async def scene(self, want=lambda v: True, what: str = "the screen", timeout: float = 12.0) -> View:
+        self.reads += 1
+        assert self._views, f"ran out of scripted views while waiting for {what}"
+        v = self._views.pop(0) if len(self._views) > 1 else self._views[0]
+        if want(v):
+            return v
+        raise Failed(f"waited {timeout:.0f} s for {what}, saw {v.name}")
+
+    async def step(self, text: str, kind: str = "info") -> None:
+        self.steps.append(text)
+
+    async def tap(self, el: El, why: str, point: tuple[float, float] | None = None) -> None:
+        self.taps.append((norm(el.text), point or el.centre))
+
+    async def round_close(self) -> bool:
+        return False
+
+    home = Run.home
+    close_dialog = Run.close_dialog
+
+
+def _contest_lobby_home_icon(ts: float = 1.0) -> View:
+    return View([El("icon", (0.0815, 0.925, 0.0778, 0.0458), "home")], ts=ts)
+
+
+@pytest.mark.parametrize(
+    "fade_view",
+    [
+        # Top-left PLv circle OCR'd as a single button `"6"` (exact `no way home from 「6」` case).
+        View([El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary")], ts=2.0),
+        # Top-bar numeric HUD fade-in (`6`, `93/100 +`, `5,970 +`, `04:58`).
+        View(
+            [
+                El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary"),
+                El("button", (0.4148, 0.0229, 0.2667, 0.0292), "93/100 +", "dim"),
+                El("text", (0.7833, 0.0229, 0.1722, 0.0281), "5,970 +"),
+                El("text", (0.4926, 0.0042, 0.0963, 0.0208), "04:58"),
+            ],
+            ts=2.0,
+        ),
+        # Partial Idle Home with `61 PI` + `プロデュース` before `ミッション`/`プレゼント` fade in.
+        View(
+            [
+                El("button", (0.0315, 0.0177, 0.1611, 0.0896), "61 PI", "secondary"),
+                El("button", (0.2519, 0.7417, 0.4963, 0.1021), "プロデュース", "secondary"),
+                El("text", (0.3259, 0.6625, 0.3333, 0.026), "親愛度LVを17にしよう"),
+            ],
+            ts=2.0,
+        ),
+        # Post-`home`-tap fade-in with `"6"` + passive home banner copy before `プロデュース` appears.
+        View(
+            [
+                El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary"),
+                El("button", (0.0407, 0.2208, 0.163, 0.0333), "ta+", "dim"),
+                El("text", (0.2759, 0.6594, 0.1704, 0.076), "キャンペーン中"),
+                El("text", (0.8204, 0.6417, 0.1074, 0.0219), "期間限定"),
+            ],
+            ts=2.0,
+        ),
+    ],
+)
+def test_wave78m_home_settles_through_numeric_and_partial_home_fade_in_after_home_tap(fade_view: View):
+    """Wave 78M: tapping `home` from Contest (`「?」`) into transient `「6」` / partial Home
+    fade-in frames (including optional `LOADING`) waits boundedly and settles onto Idle Home."""
+    loading = View([El("text", (0.35, 0.82, 0.30, 0.04), "LOADING")], ts=1.5)
+    settled_home = View(_home_elements(), ts=4.0)
+    run = _SequentialHomeRun([_contest_lobby_home_icon(ts=1.0), loading, fade_view, settled_home])
+    end = asyncio.run(run.home())
+    assert end.is_home
+    assert [label for label, _ in run.taps] == ["home"]
+
+
+def test_wave78m_home_settles_when_entered_directly_on_numeric_6_fade_in():
+    """Direct `Run.home()` entry on a bare `「6」` fade-in frame settles onto Idle Home with zero taps."""
+    fade_6 = View([El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary")], ts=1.0)
+    settled_home = View(_home_elements(), ts=2.0)
+    run = _SequentialHomeRun([fade_6, fade_6, settled_home])
+    end = asyncio.run(run.home())
+    assert end.is_home
+    assert run.taps == []
+    assert run.reads == 3
+
+
+def test_wave78m_partial_home_with_menu_icon_waits_instead_of_tapping_info_button():
+    """If `menu` fades in on partial Idle Home (`6` + `プロデュース` + `menu`, before `ミッション`/
+    `プレゼント`), `Run.home()` must wait for Home to settle instead of tapping `home (by position)`."""
+    partial_home_with_menu = View(
+        [
+            El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary"),
+            El("button", (0.2519, 0.7417, 0.4963, 0.1021), "プロデュース", "secondary"),
+            El("icon", (0.8704, 0.9292, 0.0704, 0.0396), "menu"),
+        ],
+        ts=2.0,
+    )
+    run = _SequentialHomeRun([
+        _contest_lobby_home_icon(ts=1.0),
+        partial_home_with_menu,
+        View(_home_elements(), ts=3.0),
+    ])
+    end = asyncio.run(run.home())
+    assert end.is_home
+    assert [label for label, _ in run.taps] == ["home"]
+
+
+def test_wave78m_persistent_stuck_6_screen_fails_closed_after_bounded_waits():
+    """A truly stuck `「6」` screen that never reaches Home aborts cleanly after bounded waits with zero taps."""
+    from gk.agent import actions
+
+    stuck_6 = View([El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary")], ts=2.0)
+    run = _SequentialHomeRun([_contest_lobby_home_icon(ts=1.0), stuck_6])
+    with pytest.raises(Failed, match="no way home from 「6」"):
+        asyncio.run(run.home())
+    assert [label for label, _ in run.taps] == ["home"]
+    # 1 initial contest read + _HOME_TRANSIENT_MAX_WAITS transient waits + 1 final failing read.
+    assert run.reads == 1 + actions._HOME_TRANSIENT_MAX_WAITS + 1
+
+
+def test_wave78m_non_home_action_button_or_title_fails_immediately_even_after_home_tap():
+    """Even after tapping `home`, a stuck non-home screen with an unfamiliar action button or real
+    sub-screen title fails closed immediately (zero transition waits, zero extra taps)."""
+    stuck_with_6_and_btn = View(
+        [
+            El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary"),
+            El("button", (0.30, 0.70, 0.40, 0.06), "詳細を見る", "secondary"),
+        ],
+        ts=2.0,
+    )
+    run1 = _SequentialHomeRun([_contest_lobby_home_icon(ts=1.0), stuck_with_6_and_btn])
+    with pytest.raises(Failed, match="no way home from 「6」"):
+        asyncio.run(run1.home())
+    assert [label for label, _ in run1.taps] == ["home"]
+    assert run1.reads == 2  # failed immediately on the first post-tap read
+
+    stuck_named = View(
+        [
+            El("text", (0.08, 0.03, 0.25, 0.03), "謎の画面"),
+            El("text", (0.20, 0.40, 0.60, 0.04), "進行不可"),
+            El("text", (0.20, 0.50, 0.60, 0.04), "再起動してください"),
+            El("text", (0.20, 0.60, 0.60, 0.04), "サポートまで"),
+        ],
+        ts=2.0,
+    )
+    run2 = _SequentialHomeRun([_contest_lobby_home_icon(ts=1.0), stuck_named])
+    with pytest.raises(Failed, match="no way home from 「謎の画面」"):
+        asyncio.run(run2.home())
+    assert [label for label, _ in run2.taps] == ["home"]
+    assert run2.reads == 2
+
+
+@pytest.mark.parametrize(
+    "danger_els",
+    [
+        [
+            El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary"),
+            El("text", (0.15, 0.40, 0.70, 0.04), "有償ジュエルを消費して購入しますか"),
+        ],
+        [
+            El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary"),
+            El("text", (0.20, 0.45, 0.50, 0.04), "パック価格 ¥480"),
+        ],
+        [
+            El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary"),
+            El("button", (0.35, 0.75, 0.30, 0.06), "購入する", "primary"),
+        ],
+        [
+            El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary"),
+            El("text", (0.20, 0.45, 0.60, 0.04), "メモリー削除"),
+        ],
+        [
+            El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary"),
+            El("text", (0.20, 0.45, 0.60, 0.04), "メンテナンス中"),
+        ],
+        [
+            El("dialog", (0.05, 0.25, 0.90, 0.50), "ジュエル購入確認"),
+            El("text", (0.15, 0.40, 0.70, 0.04), "ジュエルを100消費して購入しますか?"),
+            El("button", (0.12, 0.68, 0.35, 0.06), "キャンセル", "secondary"),
+            El("button", (0.52, 0.68, 0.35, 0.06), "購入する", "primary"),
+        ],
+    ],
+)
+def test_wave78m_dangerous_and_modal_screens_fail_closed_immediately_after_home_tap(danger_els: list[El]):
+    """Dangerous, jewel, price, purchase, destructive, maintenance, and confirm screens fail closed
+    immediately with zero transition waits and zero taps on the dangerous screen."""
+    danger_v = View(danger_els, ts=2.0)
+    run = _SequentialHomeRun([_contest_lobby_home_icon(ts=1.0), danger_v])
+    with pytest.raises(Failed):
+        asyncio.run(run.home())
+    assert [label for label, _ in run.taps] == ["home"]
+    assert run.reads == 2
+
+
+def test_wave78m_menu_fallback_derives_anchor_relative_home_box():
+    """On a real non-home sub-screen with only a bottom-right `menu` icon, `Run.home()` derives the
+    home target anchor-relatively via `nav_home_from_menu(menu)` instead of hardcoded coordinates."""
+    from gk.agent.scene import nav_home_from_menu
+
+    menu = El("icon", (0.85, 0.91, 0.08, 0.04), "menu")
+    sub_screen = View(
+        [
+            El("text", (0.08, 0.03, 0.25, 0.03), "イベント"),
+            menu,
+        ],
+        ts=1.0,
+    )
+    run = _SequentialHomeRun([sub_screen, View(_home_elements(), ts=2.0)])
+    end = asyncio.run(run.home())
+    assert end.is_home
+    assert len(run.taps) == 1
+    assert run.taps[0][0] == "home(byposition)"
+    assert run.taps[0][1] == pytest.approx(nav_home_from_menu(menu).centre, abs=1e-4)

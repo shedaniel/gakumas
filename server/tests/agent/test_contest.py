@@ -721,3 +721,53 @@ def test_contest_recovery_fails_closed_on_dangerous_and_maintenance_dialogs(monk
     with pytest.raises(Failed, match="unsafe transition"):
         asyncio.run(contest.open_contest(r_spend))
     assert [t[0] for t in r_spend.taps] == ["THE IDOLM@STER"]
+
+
+def test_contest_post_battle_home_return_settles_through_numeric_6_fade_in(monkeypatch):
+    """Wave 78M: end-to-end `contest()` post-battle `r.home()` taps `home` on the exhausted
+    Contest lobby, waits out transient `「6」` fade-in frames, lands on Idle Home (`プロデュース`),
+    and still fails closed on a dangerous/jewel modal during the return transition."""
+    from gk.agent import actions
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(actions.asyncio, "sleep", _fast_sleep)
+
+    exhausted_with_home = View(
+        [
+            El("text", (0.12, 0.56, 0.76, 0.04), "本日の挑戦権をすべて消費しました"),
+            El("icon", (0.0815, 0.925, 0.0778, 0.0458), "home"),
+        ],
+        ts=1.0,
+    )
+    fade_6 = View(
+        [El("button", (0.0315, 0.0177, 0.1611, 0.0896), "6", "secondary")],
+        ts=2.0,
+    )
+    home_v = _home_with_contest_tab(ts=3.0)
+
+    class _ContestRealHomeRun(_RealHomeRun):
+        def __init__(self, scenes: list[View]):
+            super().__init__(scenes)
+            self.args = {"opponent": "3", "fights": "all"}
+
+    r = _ContestRealHomeRun([exhausted_with_home, exhausted_with_home, fade_6, home_v])
+    summary = asyncio.run(contest.contest(r))
+    assert summary == "no contest attempts left"
+    assert [t[0] for t in r.taps] == ["home"]
+
+    # Negative: dangerous jewel dialog after tapping `home` fails closed with zero taps on the modal.
+    jewel_modal = View(
+        [
+            El("dialog", (0.05, 0.25, 0.90, 0.50), "ジュエル購入確認"),
+            El("text", (0.15, 0.40, 0.70, 0.04), "ジュエルを消費して挑戦回数を回復しますか"),
+            El("button", (0.12, 0.68, 0.35, 0.06), "キャンセル", "secondary"),
+            El("button", (0.52, 0.68, 0.35, 0.06), "回復する", "primary"),
+        ],
+        ts=2.0,
+    )
+    r_bad = _ContestRealHomeRun([exhausted_with_home, exhausted_with_home, jewel_modal])
+    with pytest.raises(Failed, match="dangerous dialog"):
+        asyncio.run(contest.contest(r_bad))
+    assert [t[0] for t in r_bad.taps] == ["home"]
