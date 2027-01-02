@@ -43,6 +43,10 @@ TARGET_PRESET = 20
 PRESET_SETTLE_TIMEOUT_S = 12.0
 PRESET_SETTLE_POLL_S = 0.4
 HEADER_PAGE_TIMEOUT_S = 12.0
+MAX_GRID_SCROLLS = 120
+MAX_TOP_SCROLLS = 40
+WHEEL_TOP_PROBE_NOTCHES = 6
+WHEEL_TOP_BURST_NOTCHES = 60
 
 # Words a tap here must never carry. The inventory scrape's list (inv.FORBIDDEN_TAPS) minus what setting a
 # formation needs: 決定 (a picker's confirm), OK (only on the キャンセル確認 dialog, see `_cancel_picker`), and
@@ -1398,7 +1402,7 @@ def grid_tiles(frame: np.ndarray, band: tuple[float, float]) -> list[tuple[float
     f = cv2.resize(frame, (540, round(h * s))) if w != 540 else frame
     fh = f.shape[0]
     y0, y1 = round(band[0] * fh), round(band[1] * fh)
-    nw = 1 - inv._white(f)[y0:y1].mean(axis=0)
+    nw = 1 - inv._white(f[y0:y1]).mean(axis=0)
     cols, x = [], 0
     while x < 540:
         if nw[x] > 0.3:
@@ -1423,6 +1427,50 @@ def list_shift(before: np.ndarray, after: np.ndarray, band: tuple[float, float])
     fh = a.shape[0]
     geom = inv.ListGeom(band=(round(band[0] * fh), round(band[1] * fh)), drag_at=(270, 0))
     return inv.measure_shift(a, b, geom)
+
+
+def _band_changed(before: np.ndarray, after: np.ndarray, band: tuple[float, float]) -> bool:
+    """True when pixels inside `band` changed meaningfully between `before` and `after`."""
+    if before.shape != after.shape or not before.size:
+        return True
+    h = before.shape[0]
+    y0, y1 = max(0, int(band[0] * h)), min(h, int(band[1] * h))
+    if y1 <= y0:
+        return True
+    return float(np.abs(before[y0:y1].astype(np.int16) - after[y0:y1].astype(np.int16)).mean()) > 1.5
+
+
+def _grid_scroll_metrics(
+    band: tuple[float, float],
+    frame: np.ndarray,
+    tiles: list[tuple[float, float, float, float]],
+) -> tuple[float, float, int, int, float]:
+    """Compute `(fh, band_h_px, max_safe_shift, target_shift, row_pitch_norm)` from anchor-derived `band` and
+    detected `tiles` (all pixel values at 540 px canonical width, matching `grid_tiles` / `list_shift`).
+
+    `max_safe_shift = band_h_px - tile_h_px - 8` guarantees every row appears wholly inside `band` on at least
+    one frame regardless of scroll phase (zero skipped rows).
+    """
+    fh = frame.shape[0] * 540.0 / frame.shape[1]
+    band_h_px = max(1.0, (band[1] - band[0]) * fh)
+    if tiles:
+        tile_h_norm = float(np.median([t[3] - t[1] for t in tiles]))
+        tile_h_px = tile_h_norm * fh
+    else:
+        tile_h_px = 0.36 * band_h_px
+        tile_h_norm = tile_h_px / fh
+    max_safe_shift = max(60, int(band_h_px - tile_h_px - 8))
+    target_shift = max(60, int(max_safe_shift * 0.88))
+    # Distinct row tops (separated by > 0.5 * tile_h_norm) yield the exact row pitch.
+    row_tops: list[float] = []
+    for y in sorted(t[1] for t in tiles):
+        if not row_tops or y - row_tops[-1] > 0.5 * tile_h_norm:
+            row_tops.append(y)
+    if len(row_tops) >= 2:
+        row_pitch_norm = float(np.median(np.diff(row_tops)))
+    else:
+        row_pitch_norm = (tile_h_px * 1.15) / fh
+    return fh, band_h_px, max_safe_shift, target_shift, row_pitch_norm
 
 
 # ───────────────────────────── live flow ─────────────────────────────
@@ -1456,6 +1504,8 @@ class Writer:
     log_step: Callable[[str], Any] | None = None
     master_dir: Path | None = None
     taps: int = 0
+    _wheel_px_per_notch: float | None = field(default=None, init=False, repr=False)
+    _wheel_disabled: bool = field(default=False, init=False, repr=False)
     _guard: _ChallengeBadgeGuardProxy = field(init=False)
     scraper: inv.Scraper = field(init=False)
 
@@ -1716,60 +1766,278 @@ class Writer:
             raise Stop("no tiles found in the picker list")
         return band, tiles
 
-    async def _scroll_grid(self, band: tuple[float, float], down: bool) -> int | None:
+    def _can_wheel(self) -> bool:
+        return not self._is_adb() and callable(getattr(self.r, "wheel", None))
+
+    async def _wait_band_still(
+        self,
+        band: tuple[float, float],
+        before: np.ndarray,
+        *,
+        hold: float = 0.12,
+        timeout: float = 0.6,
+        fallback_sleep: float = 0.25,
+    ) -> None:
+        if callable(getattr(self.r, "still", None)):
+            h, w = before.shape[:2]
+            y0, y1 = max(0, int(band[0] * h)), min(h, int(band[1] * h))
+            if y1 > y0:
+                await self.r.still((0, y0, w, y1 - y0), hold=hold, timeout=timeout, moved_from=before[y0:y1])
+                return
+        await asyncio.sleep(fallback_sleep)
+
+    async def _drag_grid(
+        self,
+        band: tuple[float, float],
+        down: bool,
+        *,
+        target_shift: int | None = None,
+    ) -> int | None:
         before = await self.r.frame()
-        y0, y1 = band[0] + 0.75 * (band[1] - band[0]), band[0] + 0.25 * (band[1] - band[0])
+        if target_shift is not None and before.size:
+            fh = before.shape[0] * 540.0 / before.shape[1]
+            band_h_px = max(1.0, (band[1] - band[0]) * fh)
+            drag_frac = min(0.62, max(0.50, (target_shift + 8.0) / band_h_px))
+        else:
+            drag_frac = 0.50
+        mid = (band[0] + band[1]) / 2
+        half = 0.5 * drag_frac * (band[1] - band[0])
+        y0, y1 = mid + half, mid - half
         await self.drag(0.5, y0 if down else y1, y1 if down else y0, "scroll the picker list")
-        await asyncio.sleep(0.6)
+        await self._wait_band_still(band, before, hold=0.15, timeout=0.9, fallback_sleep=0.35)
         after = await self.r.frame()
         return list_shift(before, after, band) if down else list_shift(after, before, band)
 
-    async def _search_grid(self, scene: dict, matches, what: str, *, thumbnail=None) -> dict | None:
+    async def _scroll_grid(
+        self,
+        band: tuple[float, float],
+        down: bool,
+        *,
+        target_shift: int | None = None,
+        max_safe_shift: int | None = None,
+    ) -> int | None:
+        """Scroll the picker grid by one verified non-skipping stride.
+
+        On DMM / x11, uses self-calibrating mouse wheel bursts (zero fling) and verifies the picker grid is
+        still present and `list_shift` stays within `max_safe_shift`. If the grid disappears or scroll tracking
+        is lost (`shift is None`), returns `None` immediately with zero undo/drag input so `_search_grid` runs
+        a guarded `self.read()`. Only when `grid_tiles` confirms the grid is still present and `shift` exceeds
+        `max_safe_shift` does it undo the burst, disable wheel, and fall back to calibrated drag.
+        """
+        if self._can_wheel() and not self._wheel_disabled:
+            before = await self.r.frame()
+            h, w = before.shape[:2]
+            if self._wheel_px_per_notch is None:
+                # Probe with 1 notch first to calibrate scrollSensitivity safely without row aliasing.
+                notches = 1
+            else:
+                want_px = target_shift if target_shift is not None else 120
+                limit_px = min(want_px, max_safe_shift) if max_safe_shift is not None else want_px
+                notches = max(1, min(8, int(limit_px // self._wheel_px_per_notch)))
+            cx, cy = 0.5 * (w - 1), (band[0] + band[1]) / 2 * (h - 1)
+            await self.r.wheel(cx, cy, notches if down else -notches)
+            await self._wait_band_still(band, before, hold=0.12, timeout=0.6, fallback_sleep=0.18)
+            after = await self.r.frame()
+            if down and not grid_tiles(after, band):
+                # Picker grid vanished (e.g. modal/dialog appeared): stop with zero extra input.
+                return None
+            shift = list_shift(before, after, band) if down else list_shift(after, before, band)
+            if down and shift is None:
+                # Lost tracking: fail closed without sending an unguarded undo wheel or drag.
+                return None
+            if down and max_safe_shift is not None and shift > max_safe_shift:
+                await self.r.wheel(cx, cy, -notches)
+                await self._wait_band_still(band, after, hold=0.12, timeout=0.6, fallback_sleep=0.18)
+                self._wheel_disabled = True
+                return await self._drag_grid(band, down=down, target_shift=target_shift)
+            if down and shift == 0 and self._wheel_px_per_notch is None:
+                # Wheel has not been verified to move this list yet: confirm with one drag before assuming end.
+                drag_shift = await self._drag_grid(band, down=True, target_shift=target_shift)
+                if drag_shift is not None and drag_shift > 0:
+                    self._wheel_disabled = True
+                return drag_shift
+            if shift is not None and shift > 0:
+                observed_px_per_notch = shift / notches
+                if self._wheel_px_per_notch is None:
+                    self._wheel_px_per_notch = observed_px_per_notch
+                elif observed_px_per_notch > self._wheel_px_per_notch:
+                    # Never lower calibration from a potentially bottom-clamped multi-notch scroll.
+                    self._wheel_px_per_notch = observed_px_per_notch
+            return shift
+        return await self._drag_grid(band, down=down, target_shift=target_shift)
+
+    async def _scroll_to_top(self, band: tuple[float, float], *, expect_moved: bool = False) -> bool:
+        """Scroll the picker grid to the very top. Returns True iff the list actually moved upward."""
+        if self._can_wheel() and not self._wheel_disabled:
+            before = await self.r.frame()
+            h, w = before.shape[:2]
+            cx, cy = 0.5 * (w - 1), (band[0] + band[1]) / 2 * (h - 1)
+            first_n = WHEEL_TOP_BURST_NOTCHES if expect_moved else WHEEL_TOP_PROBE_NOTCHES
+            await self.r.wheel(cx, cy, -first_n)
+            await self._wait_band_still(band, before, hold=0.10, timeout=0.25 if not expect_moved else 0.55,
+                                        fallback_sleep=0.15)
+            after = await self.r.frame()
+            if not _band_changed(before, after, band):
+                if expect_moved:
+                    # We know the list was scrolled down, yet wheel had no effect: fall back to drag.
+                    self._wheel_disabled = True
+                else:
+                    return False
+            else:
+                prev = after
+                for _ in range(8):
+                    await self.r.wheel(cx, cy, -WHEEL_TOP_BURST_NOTCHES)
+                    await self._wait_band_still(band, prev, hold=0.10, timeout=0.35, fallback_sleep=0.18)
+                    cur = await self.r.frame()
+                    if not _band_changed(prev, cur, band):
+                        break
+                    prev = cur
+                return True
+        moved = False
+        for _ in range(MAX_TOP_SCROLLS):
+            if (await self._drag_grid(band, down=False)) in (0, None):
+                break
+            moved = True
+        return moved
+
+    async def _fast_forward_grid(
+        self,
+        band: tuple[float, float],
+        target_offset: float,
+        fh: float,
+        max_safe_shift: int,
+    ) -> float:
+        """Advance downward from top toward `target_offset` (normalised content y) without inspecting tiles or
+        running OCR. Returns the estimated normalised offset advanced."""
+        if target_offset <= 0.0:
+            return 0.0
+        # On DMM / x11 with calibrated wheel, jump in a single burst for long skips.
+        if self._can_wheel() and not self._wheel_disabled and self._wheel_px_per_notch:
+            notches = int((target_offset * fh) / self._wheel_px_per_notch)
+            if notches >= 4:
+                before = await self.r.frame()
+                h, w = before.shape[:2]
+                cx, cy = 0.5 * (w - 1), (band[0] + band[1]) / 2 * (h - 1)
+                await self.r.wheel(cx, cy, notches)
+                await self._wait_band_still(band, before, hold=0.12, timeout=0.7, fallback_sleep=0.22)
+                after = await self.r.frame()
+                if _band_changed(before, after, band):
+                    if grid_tiles(after, band):
+                        return (notches * self._wheel_px_per_notch) / fh
+                    # Band changed but picker grid vanished (e.g. modal/dialog appeared):
+                    # stop immediately with zero extra wheels/drags so `_search_grid` calls guarded `self.read()`.
+                    return 0.0
+                self._wheel_disabled = True
+        jumped = 0.0
+        for _ in range(MAX_GRID_SCROLLS):
+            rem_px = (target_offset - jumped) * fh
+            if rem_px < 40.0:
+                break
+            step_px = min(max_safe_shift, int(rem_px))
+            shift = await self._scroll_grid(band, down=True, target_shift=step_px, max_safe_shift=max_safe_shift)
+            if shift is None or shift <= 0:
+                break
+            jumped += shift / fh
+        return jumped
+
+    async def _search_grid(
+        self,
+        scene: dict,
+        matches,
+        what: str,
+        *,
+        thumbnail=None,
+        thumbnails: list[np.ndarray] | tuple[np.ndarray, ...] | None = None,
+        skip_to_offset: float = 0.0,
+        expect_scrolled: bool = False,
+        progress: dict[str, float] | None = None,
+    ) -> dict | None:
         """Tap the picker's tiles from the top of the list until `await matches(scene)` is true for the header;
         that scene, or None when the list ended without a match. Skips tiles badged 編成中 / プラン不一致 /
         レンタル中. Tiles are keyed by (column, content y): the content offset grows by each scroll's measured
-        shift, so no tile is tapped twice."""
+        shift, so no tile is tapped twice.
+
+        When `thumbnail` / `thumbnails` are supplied, non-matching scroll pages skip perception OCR round-trips
+        and only refresh the guarded scene immediately before checking badges / tapping a shortlisted tile (or
+        failing closed on empty tiles / lost scroll tracking)."""
+        icons = (
+            [ic for ic in thumbnails if ic is not None]
+            if thumbnails is not None
+            else ([thumbnail] if thumbnail is not None else [])
+        )
         if await matches(scene):
+            if progress is not None:
+                progress["offset"] = 0.0
             return scene
-        band, _ = await self._picker_grid(scene)
-        for _ in range(12):  # to the top of the list
-            if (await self._scroll_grid(band, down=False)) in (0, None):
-                break
-        self.r.tapped_at = time.time() - 0.4
-        s = await self.read(what=f"the {what} picker")
+        band, initial_tiles = await self._picker_grid(scene)
+        moved_up = await self._scroll_to_top(band, expect_moved=expect_scrolled)
+        if moved_up:
+            self.r.tapped_at = time.time() - 0.4
+            s = await self.read(lambda active: list_band(active) is not None, what=f"the {what} picker")
+            band, initial_tiles = await self._picker_grid(s)
+        else:
+            s = scene
+        frame0 = await self.r.frame()
+        fh, _, max_safe_shift, target_shift, row_pitch_norm = _grid_scroll_metrics(band, frame0, initial_tiles)
+        base_offset = 0.0
+        scene_stale = False
+        if skip_to_offset > 0.0:
+            base_offset = await self._fast_forward_grid(band, skip_to_offset, fh, max_safe_shift)
+            if base_offset > 0.0:
+                scene_stale = True
         seen: list[tuple[float, float]] = []
         offset, still = 0.0, 0
-        for _ in range(40):
-            band, tiles = await self._picker_grid(s)
-            if thumbnail is not None:
-                tiles = memory_thumbnail.shortlist(await self.r.frame(), tiles, thumbnail)
+        for _ in range(MAX_GRID_SCROLLS):
+            frame = await self.r.frame()
+            tiles = grid_tiles(frame, band)
+            if not tiles:
+                # Fail closed through `self.read` so any dialog or danger screen is caught by ProduceGuard.
+                self.r.tapped_at = time.time() - 0.4
+                s = await self.read(what=f"the {what} picker")
+                band, tiles = await self._picker_grid(s)
+                scene_stale = False
+                frame = await self.r.frame()
+            fh, _, max_safe_shift, target_shift, row_pitch_norm = _grid_scroll_metrics(band, frame, tiles)
+            unseen: list[tuple[float, float, float, float]] = []
             for t in tiles:
                 key = (t[0], t[1] + offset)
                 if any(abs(key[0] - a) < 0.03 and abs(key[1] - b) < 0.03 for a, b in seen):
                     continue
                 seen.append(key)
-                if tile_badges(s, t):
-                    continue
-                if what == "memory":
-                    # Tapping the orange selection again can immediately write it.
-                    frame = await self.r.frame()
-                    near = [box for box in grid_tiles(frame, band)
-                            if max(abs(a-b) for a,b in zip(box, t)) < (t[3]-t[1])*.09]
-                    if len(near) != 1 or memory_thumbnail.selected(frame, near[0]):
+                unseen.append(t)
+            to_inspect = memory_thumbnail.shortlist_any(frame, unseen, icons) if icons else unseen
+            if to_inspect:
+                if scene_stale:
+                    self.r.tapped_at = time.time() - 0.4
+                    s = await self.read(lambda active: list_band(active) is not None, what=f"the {what} picker")
+                    band = list_band(s) or band
+                    scene_stale = False
+                for t in to_inspect:
+                    if tile_badges(s, t):
                         continue
-                await self.tap(s, (t[0] + t[2]) / 2, (t[1] + t[3]) / 2, f"{what}タイル",
-                               f"select a {what} tile to read it")
-                await asyncio.sleep(0.3)
-                # A selected tile can close or replace the picker while the
-                # former geometry still exists. Never send the next stale tap.
-                s = await self.read(lambda active:list_band(active) is not None,
-                                    what=f"the {what} picker after selection")
-                if await matches(s):
-                    return s
-            frame = await self.r.frame()
-            fh = frame.shape[0] * 540 / frame.shape[1]
-            shift = await self._scroll_grid(band, down=True)
+                    if what == "memory":
+                        # Tapping the orange selection again can immediately write it.
+                        frame = await self.r.frame()
+                        near = [box for box in grid_tiles(frame, band)
+                                if max(abs(a - b) for a, b in zip(box, t)) < (t[3] - t[1]) * 0.09]
+                        if len(near) != 1 or memory_thumbnail.selected(frame, near[0]):
+                            continue
+                    await self.tap(s, (t[0] + t[2]) / 2, (t[1] + t[3]) / 2, f"{what}タイル",
+                                   f"select a {what} tile to read it")
+                    await asyncio.sleep(0.3)
+                    # A selected tile can close or replace the picker while the
+                    # former geometry still exists. Never send the next stale tap.
+                    s = await self.read(lambda active: list_band(active) is not None,
+                                        what=f"the {what} picker after selection")
+                    if await matches(s):
+                        if progress is not None:
+                            progress["offset"] = base_offset + offset
+                            progress["row_pitch"] = row_pitch_norm
+                        return s
+            shift = await self._scroll_grid(band, down=True, target_shift=target_shift, max_safe_shift=max_safe_shift)
             if shift is None:
+                self.r.tapped_at = time.time() - 0.4
+                await self.read(what=f"the {what} picker")
                 raise Stop(f"lost track of the {what} list while scrolling")
             if shift == 0:
                 still += 1
@@ -1778,8 +2046,7 @@ class Writer:
                 continue
             still = 0
             offset += shift / fh
-            self.r.tapped_at = time.time() - 0.4
-            s = await self.read(what=f"the {what} picker")
+            scene_stale = True
         return None
 
     async def _open_slot(self, s: dict, grid: SlotGrid, i: int, what: str, ready: Callable[[dict], bool]) -> dict:
@@ -1791,8 +2058,39 @@ class Writer:
         await self.tap(s, x, y, f"{what}{i + 1}", f"open {what} slot {i + 1} of preset {TARGET_PRESET}")
         return await self.read(ready, f"the {what} picker")
 
+    def _fast_forward_backoff(self, row_pitch: float) -> float:
+        rows = 2.0 if (self._can_wheel() and not self._wheel_disabled and self._wheel_px_per_notch) else 1.0
+        return rows * row_pitch
+
+    async def _search_grid_with_skip(
+        self,
+        picker_scene: dict,
+        matches,
+        what: str,
+        ready: Callable[[dict], bool],
+        *,
+        thumbnails: list[np.ndarray] | tuple[np.ndarray, ...] | None = None,
+        skip_to_offset: float = 0.0,
+    ) -> tuple[dict | None, dict[str, float]]:
+        """Run `_search_grid` with an optional monotonic `skip_to_offset` hint; if a skipped pass reaches
+        the end without a match, fail closed by retrying cleanly from offset 0."""
+        prog: dict[str, float] = {}
+        hit = await self._search_grid(
+            picker_scene, matches, what, thumbnails=thumbnails, skip_to_offset=skip_to_offset, progress=prog
+        )
+        if hit is None and skip_to_offset > 0.0:
+            self.r.tapped_at = time.time() - 0.4
+            fresh = await self.read(ready, f"{what} picker before retry from top")
+            prog = {}
+            hit = await self._search_grid(
+                fresh, matches, what, thumbnails=thumbnails, skip_to_offset=0.0, expect_scrolled=True, progress=prog
+            )
+        return hit, prog
+
     async def write_supports(self, step_scene: dict, targets: list[dict], resolve_name: Callable[[str], dict | None]) -> None:
         """Make the five own support slots of preset 20 exactly `targets` (supports.json records)."""
+        if len({t["id"] for t in targets}) != len(targets):
+            raise Stop("duplicate target support in loadout")
         grid = setup_slot_grid(step_scene, memory=False)
         if grid is None:
             raise Stop("support slots not found (preset counter / リセット / おまかせ)")
@@ -1815,22 +2113,37 @@ class Writer:
         for i, cid in enumerate(current):
             if cid in want and cid not in keep.values():
                 keep[i] = cid
-        missing = [t for tid, t in want.items() if tid not in keep.values()]
+        remaining = [t for tid, t in want.items() if tid not in keep.values()]
         todo = [i for i in range(5) if i not in keep]
         await self.say(f"supports: keep slots {sorted(k + 1 for k in keep)}, write "
-                       f"{', '.join(t.get('name') or t['id'] for t in missing) or 'nothing'}")
-        for i, t in zip(todo, missing):
+                       f"{', '.join(t.get('name') or t['id'] for t in remaining) or 'nothing'}")
+        cleared_offset = 0.0
+        cleared_row_pitch = 0.11
+        for i in todo:
+            if not remaining:
+                break
             grid = setup_slot_grid(s, memory=False) or grid
             p = await self._open_slot(s, grid, i, "support", ready)
+            remaining_by_id = {t["id"]: t for t in remaining}
+            matched: dict[str, dict | None] = {"rec": None}
 
-            async def is_target(scene: dict, tid=t["id"]) -> bool:
+            async def is_any_target(scene: dict, rem=remaining_by_id, box=matched) -> bool:
                 res = resolve_name(support_header_name(scene) or "")
-                return bool(res and res["id"] == tid)
+                if res and res.get("id") in rem:
+                    box["rec"] = rem[res["id"]]
+                    return True
+                return False
 
-            hit = await self._search_grid(p, is_target, "support")
-            if hit is None:
+            skip = max(0.0, cleared_offset - self._fast_forward_backoff(cleared_row_pitch)) if cleared_offset > 0 else 0.0
+            hit, prog = await self._search_grid_with_skip(p, is_any_target, "support", ready, skip_to_offset=skip)
+            t = matched["rec"]
+            if hit is None or t is None:
                 await self._cancel_picker(await self.read(what="the support picker"), "support picker")
-                raise Stop(f"support {t.get('name')} ({t['id']}) not found in the picker")
+                names = ", ".join(f"{x.get('name')} ({x['id']})" for x in remaining)
+                raise Stop(f"support {names} not found in the picker")
+            if prog.get("offset", 0.0) > 0.0:
+                cleared_offset = max(cleared_offset, prog["offset"])
+                cleared_row_pitch = prog.get("row_pitch", cleared_row_pitch)
             if not plan_allows(self.idol_plan, t.get("plan")):
                 raise Stop(f"plan guard: support {t.get('name')} is {t.get('plan')}, the idol is {self.idol_plan}")
             _, confirm = picker_footer_buttons(hit)
@@ -1840,8 +2153,10 @@ class Writer:
                 await self.say(f"support {t.get('name')} ({t['id']}) already equipped in slot {i + 1} (決定 dim); cancelling picker")
                 s = await self._cancel_picker(hit, "support picker",
                                               returned=lambda sc: is_setup_step_screen(sc, memory=False))
+                remaining = [x for x in remaining if x["id"] != t["id"]]
                 continue
             await self.tap_el(hit, confirm, f"put {t.get('name')} in support slot {i + 1} of preset 20")
+            remaining = [x for x in remaining if x["id"] != t["id"]]
             s = await self.read(lambda s: setup_slot_grid(s, False) is not None, "step 2 after the pick", allow_dialog=True)
             if View.parse(s).dialog is not None:
                 raise Stop(f"unexpected dialog after picking {t.get('name')}: {View.parse(s).name}")
@@ -1849,10 +2164,13 @@ class Writer:
     async def write_memories(self, step_scene: dict, targets: list[dict], inventory: list[dict],
                              resolve_card: Callable[[str], dict | None]) -> None:
         """Make the four memory slots of preset 20 exactly `targets` (memories.json records)."""
+        if len({m["idx"] for m in targets}) != len(targets):
+            raise Stop("duplicate target memory in loadout")
         grid = setup_slot_grid(step_scene, memory=True)
         if grid is None:
             raise Stop("memory slots not found (preset counter / リセット / おまかせ)")
         ready = lambda s: memory_header(s) is not None and list_band(s) is not None  # noqa: E731
+        want_idxs = {m["idx"] for m in targets}
         s = step_scene
         current: list[int | None] = []
         for i in range(4):
@@ -1860,41 +2178,80 @@ class Writer:
                 current.append(None)
                 continue
             p = await self._open_slot(s, grid, i, "memory", ready)
-            idx = await self._identify_memory(p, inventory, resolve_card)
+            idx, p_cur = await self._identify_memory_with_scene(p, inventory, resolve_card, target_idxs=want_idxs)
             current.append(idx)
             await self.say(f"memory slot {i + 1}: {(memory_header(p) or {}).get('card')} → #{idx}")
-            s = await self._cancel_picker(await self.read(what="the memory picker"), "memory picker",
+            s = await self._cancel_picker(p_cur, "memory picker",
                                           returned=lambda sc: is_setup_step_screen(sc, memory=True))
         want = [m["idx"] for m in targets]
         keep: dict[int, int] = {}
         for i, idx in enumerate(current):
             if idx in want and idx not in keep.values():
                 keep[i] = idx
-        missing = [m for m in targets if m["idx"] not in keep.values()]
+        remaining = [m for m in targets if m["idx"] not in keep.values()]
         todo = [i for i in range(4) if i not in keep]
         await self.say(f"memories: keep slots {sorted(k + 1 for k in keep)}, write "
-                       f"{', '.join('#%s %s' % (m['idx'], memory_card(m).get('name')) for m in missing) or 'nothing'}")
-        for i, m in zip(todo, missing):
+                       f"{', '.join('#%s %s' % (m['idx'], memory_card(m).get('name')) for m in remaining) or 'nothing'}")
+        arts = {m["idx"]: memory_thumbnail.reference(self.r, memory_card(m).get("name")) for m in remaining}
+        cleared_offset = 0.0
+        cleared_row_pitch = 0.11
+        cleared_mode: str | None = None
+        for i in todo:
+            if not remaining:
+                break
             grid = setup_slot_grid(s, memory=True) or grid
             p = await self._open_slot(s, grid, i, "memory", ready)
             own = first(find(p, lambda t: "所持メモリ" in t, ("button", "text")))
             if own is None:
                 raise Stop("no 所持メモリー tab on the memory picker")
+            remaining_by_idx = {m["idx"]: m for m in remaining}
+            remaining_idxs = set(remaining_by_idx)
+            matched: dict[str, dict | None] = {"rec": None}
 
-            async def check(scene: dict, target=m) -> bool:
-                return (
-                    await self._identify_memory(scene, inventory, resolve_card, target_idx=target["idx"])
-                ) == target["idx"]
+            async def check_any(scene: dict, rem=remaining_by_idx, rem_idxs=remaining_idxs, box=matched) -> bool:
+                found = await self._identify_memory(scene, inventory, resolve_card, target_idxs=rem_idxs)
+                if found in rem:
+                    box["rec"] = rem[found]
+                    return True
+                return False
 
-            art = memory_thumbnail.reference(self.r, memory_card(m).get("name"))
-            hit = await self._search_grid(p, check, "memory", thumbnail=art)
-            if hit is None and art is not None:
-                # Art is a shortcut only. Always retain exact header verification.
-                p = await self.read(ready, "memory picker before full scan")
-                hit = await self._search_grid(p, check, "memory")
-            if hit is None:
+            thumb_icons = [arts[m["idx"]] for m in remaining if arts.get(m["idx"]) is not None]
+            if thumb_icons:
+                can_skip = cleared_offset > 0.0 and cleared_mode in ("thumb", "full")
+                skip = max(0.0, cleared_offset - self._fast_forward_backoff(cleared_row_pitch)) if can_skip else 0.0
+                hit, prog = await self._search_grid_with_skip(
+                    p, check_any, "memory", ready, thumbnails=thumb_icons, skip_to_offset=skip
+                )
+                if hit is None:
+                    # Art is a shortcut only. Always retain exact header verification.
+                    cleared_offset = 0.0
+                    self.r.tapped_at = time.time() - 0.4
+                    p = await self.read(ready, "memory picker before full scan")
+                    prog = {}
+                    hit = await self._search_grid(
+                        p, check_any, "memory", skip_to_offset=0.0, expect_scrolled=True, progress=prog
+                    )
+                    if hit is not None and prog.get("offset", 0.0) > 0.0:
+                        cleared_offset = prog["offset"]
+                        cleared_row_pitch = prog.get("row_pitch", cleared_row_pitch)
+                        cleared_mode = "full"
+                elif prog.get("offset", 0.0) > 0.0:
+                    cleared_offset = max(cleared_offset, prog["offset"])
+                    cleared_row_pitch = prog.get("row_pitch", cleared_row_pitch)
+                    cleared_mode = "thumb"
+            else:
+                can_skip = cleared_offset > 0.0 and cleared_mode == "full"
+                skip = max(0.0, cleared_offset - self._fast_forward_backoff(cleared_row_pitch)) if can_skip else 0.0
+                hit, prog = await self._search_grid_with_skip(p, check_any, "memory", ready, skip_to_offset=skip)
+                if hit is not None and prog.get("offset", 0.0) > 0.0:
+                    cleared_offset = max(cleared_offset, prog["offset"])
+                    cleared_row_pitch = prog.get("row_pitch", cleared_row_pitch)
+                    cleared_mode = "full"
+            m = matched["rec"]
+            if hit is None or m is None:
                 await self._cancel_picker(await self.read(what="the memory picker"), "memory picker")
-                raise Stop(f"memory #{m['idx']} ({memory_card(m).get('name')}) not found in the picker")
+                names = ", ".join(f"#{x['idx']} ({memory_card(x).get('name')})" for x in remaining)
+                raise Stop(f"memory {names} not found in the picker")
             hdr = memory_header(hit) or {}
             if hdr.get("plan") and not plan_allows(self.idol_plan, hdr["plan"]):
                 raise Stop(f"plan guard: memory #{m['idx']} reads {hdr['plan']}のみ, the idol is {self.idol_plan}")
@@ -1912,21 +2269,29 @@ class Writer:
                 await self.say(f"memory #{m['idx']} ({memory_card(m).get('name')}) already equipped in slot {i + 1} (決定 dim); cancelling picker")
                 s = await self._cancel_picker(hit, "memory picker",
                                               returned=lambda sc: is_setup_step_screen(sc, memory=True))
+                remaining = [x for x in remaining if x["idx"] != m["idx"]]
                 continue
             await self.tap_el(hit, confirm, f"put memory #{m['idx']} in slot {i + 1} of preset 20")
+            remaining = [x for x in remaining if x["idx"] != m["idx"]]
             s = await self.read(lambda s: setup_slot_grid(s, True) is not None, "step 3 after the pick", allow_dialog=True)
             if View.parse(s).dialog is not None:
                 raise Stop(f"unexpected dialog after picking memory #{m['idx']}: {View.parse(s).name}")
 
-    async def _identify_memory(self, scene: dict, inventory: list[dict],
-                               resolve_card: Callable[[str], dict | None],
-                               target_idx: int | None = None) -> int | None:
-        """The inventory idx of the memory selected in the picker: its produce card (name, upgrade, phase); when
-        several owned memories share it, header page 2's ability lines decide (best text match). When `target_idx`
-        is given and is absent from `cands`, returns None immediately without flipping to header page 2."""
+    async def _identify_memory_with_scene(
+        self,
+        scene: dict,
+        inventory: list[dict],
+        resolve_card: Callable[[str], dict | None],
+        target_idx: int | None = None,
+        target_idxs: set[int] | frozenset[int] | None = None,
+    ) -> tuple[int | None, dict]:
+        """Return `(matched_idx, settled_page1_scene)` for the memory selected in the picker.
+
+        When `target_idx` / `target_idxs` is given and none of those indices appear in `cands`, returns
+        `(None, scene)` immediately without flipping to header page 2."""
         hdr = memory_header(scene)
         if not hdr or not hdr.get("card"):
-            return None
+            return None, scene
         res = resolve_card(hdr["card"])
         base = res["name"].rstrip("+＋") if res else hdr["card"].rstrip("+＋")
         cands = []
@@ -1941,13 +2306,14 @@ class Writer:
                 if hdr.get("plan") and hdr["plan"] != FREE and m_plan and hdr["plan"] != m_plan:
                     continue
                 cands.append(m)
-        if target_idx is not None and all(m["idx"] != target_idx for m in cands):
-            return None
+        allowed = target_idxs if target_idxs is not None else ({target_idx} if target_idx is not None else None)
+        if allowed is not None and all(m["idx"] not in allowed for m in cands):
+            return None, scene
         if len(cands) <= 1:
-            return cands[0]["idx"] if cands else None
+            return (cands[0]["idx"] if cands else None), scene
         pi = page_indicator(scene)
         if pi is None:
-            return None
+            return None, scene
         # the header's › arrow sits right of the page indicator, about 1.6 of its widths from its centre
         await self.tap(scene, pi.cx + 1.6 * pi.w, pi.cy, "›", "show the memory's abilities (header page 2)")
         await asyncio.sleep(0.4)
@@ -1956,7 +2322,7 @@ class Writer:
         pi2 = page_indicator(s2) or pi
         await self.tap(s2, pi2.cx - 1.6 * pi2.w, pi2.cy, "‹", "back to the memory's header page 1")
         await asyncio.sleep(0.4)
-        await self.read(is_header_page_1, "header page 1", timeout=HEADER_PAGE_TIMEOUT_S)
+        s1 = await self.read(is_header_page_1, "header page 1", timeout=HEADER_PAGE_TIMEOUT_S)
 
         def score(m: dict) -> float:
             texts = [_n(a.get("text")) for a in m.get("abilities") or []]
@@ -1964,7 +2330,23 @@ class Writer:
 
         ranked = sorted(cands, key=score, reverse=True)
         if len(ranked) > 1 and score(ranked[0]) - score(ranked[1]) < 0.3:
-            return None
-        return ranked[0]["idx"]
+            return None, s1
+        return ranked[0]["idx"], s1
+
+    async def _identify_memory(
+        self,
+        scene: dict,
+        inventory: list[dict],
+        resolve_card: Callable[[str], dict | None],
+        target_idx: int | None = None,
+        target_idxs: set[int] | frozenset[int] | None = None,
+    ) -> int | None:
+        """The inventory idx of the memory selected in the picker: its produce card (name, upgrade, phase); when
+        several owned memories share it, header page 2's ability lines decide (best text match). When `target_idx`
+        or `target_idxs` is given and absent from `cands`, returns None immediately without flipping to header page 2."""
+        idx, _ = await self._identify_memory_with_scene(
+            scene, inventory, resolve_card, target_idx=target_idx, target_idxs=target_idxs
+        )
+        return idx
 
 

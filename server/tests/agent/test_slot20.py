@@ -2827,3 +2827,655 @@ def test_wave72s_dim_button_challenge_badge_sanitizer_strictly_fail_closed():
         assert guard.classify(z.sanitize_challenge_badge_scene(sc_price)).dangerous
 
 
+# ── 2027-01-02 Wave 78G: Slot-20 memory picker traversal speedup & fail-closed guards ──
+
+
+class _SyntheticMemoryGrid150:
+    """Hermetic 150-memory (50 rows x 3 cols) scrollable picker using real `grid_tiles`, `list_shift`,
+    `memory_thumbnail.shortlist_any`, `memory_thumbnail.selected`, and `ProduceGuard`."""
+
+    COLS = ((24, 184), (190, 350), (356, 516))
+    TILE_H = 90
+    ROW_PITCH = 103
+    BAND_Y0 = 414
+    BAND_Y1 = 660
+    W, H = 540, 960
+
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        n_memories: int = 150,
+        wheel_px_per_notch: float | None = 40.0,
+        write_icons_for: set[int] | None = None,
+        duplicate_card_rows: dict[int, tuple[str, str]] | None = None,
+        inject_danger_at_scroll: int | None = None,
+        danger_textured: bool = False,
+        inject_danger_on_fast_forward: bool = False,
+        reorder_after_first_pick: tuple[int, int] | None = None,
+        override_plan_header: dict[int, str] | None = None,
+        initial_slots: list[int | None] | None = None,
+    ):
+        import numpy as np
+
+        self.n_memories = n_memories
+        self.wheel_px_per_notch = wheel_px_per_notch
+        self.inject_danger_at_scroll = inject_danger_at_scroll
+        self.danger_textured = danger_textured
+        self.inject_danger_on_fast_forward = inject_danger_on_fast_forward
+        self.danger_triggered = False
+        self.danger_trigger_wheel_calls: int | None = None
+        self.wheel_notches_log: list[int] = []
+        self.reorder_after_first_pick = reorder_after_first_pick
+        self.override_plan_header = override_plan_header or {}
+        self.ts = 1.0
+        self.tapped_at = 0.0
+        self.in_picker = False
+        self.active_slot: int | None = None
+        self.scroll_y = 0
+        self.selected_idx = 0
+        self.slots: list[int | None] = list(initial_slots) if initial_slots is not None else [None, None, None, None]
+        self.order: list[int] = list(range(n_memories))
+        self.picks_done = 0
+
+        # Telemetry
+        self.wheel_calls = 0
+        self.drag_calls = 0
+        self.tile_taps = 0
+        self.ocr_reads = 0
+        self.header_flips = 0
+        self.cancel_taps = 0
+        self.confirm_taps = 0
+        self.header_page = 1
+
+        # Build deterministic distinct icons + inventory records
+        rng = np.random.default_rng(7807)
+        self.icons: dict[int, np.ndarray] = {}
+        self.inventory: list[dict] = []
+        zukan_cards: list[dict] = []
+        icons_dir = tmp_path / "zukan" / "icons" / "card"
+        icons_dir.mkdir(parents=True, exist_ok=True)
+        dup_map = duplicate_card_rows or {}
+        shared_icon_by_name: dict[str, np.ndarray] = {}
+        for idx in range(n_memories):
+            if idx in dup_map:
+                cname, ability = dup_map[idx]
+            else:
+                cname = f"カード{idx:03d}+"
+                ability = f"アビリティ効果{idx:03d}パラメータ+3.0%"
+            if cname in shared_icon_by_name:
+                icon = shared_icon_by_name[cname]
+            else:
+                # High-contrast unique 64x64 patch per distinct card so list_shift & template match are exact.
+                icon = rng.integers(30, 225, (16, 16, 3), dtype=np.uint8)
+                icon = cv2.resize(icon, (64, 64), interpolation=cv2.INTER_NEAREST)
+                shared_icon_by_name[cname] = icon
+            self.icons[idx] = icon
+            self.inventory.append({
+                "idx": idx,
+                "plan": "ロジック",
+                "phase": "ProduceStart",
+                "cards": [{"name": cname, "upgraded": cname.endswith("+"), "produce": True}],
+                "abilities": [{"id": f"ab-{idx:03d}", "text": ability}],
+            })
+            if write_icons_for is None or idx in write_icons_for:
+                if not any(c["name"] == cname for c in zukan_cards):
+                    cid = 1000 + idx
+                    zukan_cards.append({"id": cid, "name": cname})
+                    cv2.imwrite(str(icons_dir / f"{cid:04d}.png"), icon)
+        (tmp_path / "zukan" / "zukan.json").write_text(json.dumps({"kinds": {"card": zukan_cards}}))
+
+        # Pre-render the full scrollable canvas so rendering any scroll_y is an O(1) slice.
+        n_rows = (n_memories + 2) // 3
+        self.canvas_h = 25 + n_rows * self.ROW_PITCH + 200
+        self.max_scroll = max(0, 25 + n_rows * self.ROW_PITCH - (self.BAND_Y1 - self.BAND_Y0) + 12)
+        self._canvas = self._render_canvas()
+        self.service = SimpleNamespace(scene_raw=None, cfg=SimpleNamespace(data=tmp_path))
+        self._step3_base = scene("step3-memory-20-empty")
+        self._step3_grid = z.setup_slot_grid(self._step3_base, memory=True)
+        assert self._step3_grid is not None
+        if wheel_px_per_notch is not None:
+            self.wheel = self._wheel_impl  # expose wheel only on DMM/x11 mode
+
+    def _render_canvas(self) -> "np.ndarray":
+        import numpy as np
+
+        canvas = np.full((self.canvas_h, self.W, 3), 245, dtype=np.uint8)
+        rng = np.random.default_rng(12345)
+        for pos, mem_idx in enumerate(self.order):
+            row, col = divmod(pos, 3)
+            x0, x1 = self.COLS[col]
+            y0 = 25 + row * self.ROW_PITCH
+            y1 = y0 + self.TILE_H
+            # Tile background (non-white card body with unique texture for strip matching)
+            tile = np.full((self.TILE_H, x1 - x0, 3), 60, dtype=np.uint8)
+            tile[:, :, 0] = 55 + (mem_idx * 17) % 120
+            tile[:, :, 1] = 55 + (mem_idx * 31) % 120
+            tile[:, :, 2] = 55 + (mem_idx * 47) % 120
+            noise = rng.integers(0, 45, (self.TILE_H // 6, (x1 - x0) // 6, 3), dtype=np.uint8)
+            tile = np.clip(tile.astype(np.int16) + cv2.resize(noise, (x1 - x0, self.TILE_H), interpolation=cv2.INTER_NEAREST), 0, 210).astype(np.uint8)
+            # Embed 62x62 card icon inside lower-left area matching memory_thumbnail.shortlist crop
+            sz = 62
+            icon_rs = cv2.resize(self.icons[mem_idx], (sz, sz), interpolation=cv2.INTER_AREA)
+            iy0 = self.TILE_H - sz - 3
+            ix0 = 6
+            tile[iy0:iy0 + sz, ix0:ix0 + sz] = icon_rs
+            canvas[y0:y1, x0:x1] = tile
+        return canvas
+
+    def _current_step3_scene(self) -> dict:
+        els = [e for e in self._step3_base["elements"]]
+        for i, val in enumerate(self.slots):
+            if val is not None:
+                x0, y0, x1, y1 = self._step3_grid.cells[i]
+                # Remove centered empty `+` marker and put a populated label
+                els = [
+                    e for e in els
+                    if not (
+                        x0 <= e["box"][0] + e["box"][2] / 2 <= x1
+                        and y0 <= e["box"][1] + e["box"][3] / 2 <= y1
+                    )
+                ]
+                els.append({
+                    "kind": "text",
+                    "box": [x0 + 0.02, y0 + 0.02, 0.20, 0.03],
+                    "text": f"MEM{val}",
+                })
+        return {"ts": self.ts, "elements": els}
+
+    def _is_danger_active(self) -> bool:
+        if self.danger_triggered:
+            return True
+        return self.inject_danger_at_scroll is not None and (self.wheel_calls + self.drag_calls) >= self.inject_danger_at_scroll
+
+    def _current_picker_scene(self) -> dict:
+        if self._is_danger_active():
+            return {
+                "ts": self.ts,
+                "elements": [
+                    {"kind": "dialog", "box": [0.08, 0.28, 0.84, 0.44], "text": "ジュエル購入確認"},
+                    {"kind": "text", "box": [0.15, 0.40, 0.70, 0.05], "text": "有償ジュエル300円を購入しますか？"},
+                    {"kind": "button", "box": [0.52, 0.62, 0.30, 0.06], "text": "購入する", "state": "primary"},
+                ],
+            }
+        rec = self.inventory[self.selected_idx]
+        cname = z.memory_card(rec)["name"]
+        plan_hdr = self.override_plan_header.get(self.selected_idx, "ロジックのみ")
+        els: list[dict] = [
+            {"kind": "text", "box": [0.08, 0.16, 0.30, 0.025], "text": "獲得可能スキルカード"},
+            {"kind": "text", "box": [0.42, 0.16, 0.28, 0.025], "text": "開始時に獲得"},
+            {"kind": "text", "box": [0.08, 0.20, 0.36, 0.028], "text": cname},
+            {"kind": "text", "box": [0.08, 0.24, 0.24, 0.024], "text": plan_hdr},
+            {"kind": "text", "box": [0.448, 0.400, 0.104, 0.031], "text": f"{self.header_page}/2"},
+            {"kind": "text", "box": [0.796, 0.688, 0.154, 0.021], "text": "プラン適正"},
+            {"kind": "button", "box": [0.074, 0.779, 0.852, 0.059], "text": "所持メモリー レンタル", "state": "secondary"},
+            {"kind": "button", "box": [0.126, 0.875, 0.356, 0.063], "text": "×キャンセル", "state": "secondary"},
+            {"kind": "button", "box": [0.518, 0.875, 0.356, 0.063], "text": "決定", "state": "primary"},
+        ]
+        if self.header_page == 2:
+            # Replace page-1 card header with page-2 ability lines
+            els = [e for e in els if e["text"] not in ("獲得可能スキルカード", "開始時に獲得", cname)]
+            for k, ab in enumerate(rec.get("abilities") or []):
+                els.append({"kind": "text", "box": [0.08, 0.18 + k * 0.04, 0.75, 0.03], "text": ab["text"]})
+        # Emit 編成中 badges on tiles currently equipped in any slot
+        equipped_set = {v for v in self.slots if v is not None}
+        for pos, mem_idx in enumerate(self.order):
+            if mem_idx not in equipped_set:
+                continue
+            row, col = divmod(pos, 3)
+            x0, x1 = self.COLS[col]
+            y0 = self.BAND_Y0 + 25 + row * self.ROW_PITCH - self.scroll_y
+            y1 = y0 + self.TILE_H
+            if y0 >= self.BAND_Y0 and y1 <= self.BAND_Y1:
+                els.append({
+                    "kind": "text",
+                    "box": [x0 / self.W + 0.02, y0 / self.H + 0.01, 0.10, 0.025],
+                    "text": "編成中",
+                })
+        return {"ts": self.ts, "elements": els}
+
+    async def frame(self, part=None):
+        import numpy as np
+
+        img = np.full((self.H, self.W, 3), 245, dtype=np.uint8)
+        if not self.in_picker:
+            return img
+        if self._is_danger_active():
+            if self.danger_textured:
+                # High-contrast textured modal dialog (strip.std() >= 8) covering the list band with no tile grid.
+                band_h = self.BAND_Y1 - self.BAND_Y0
+                yy, xx = np.indices((band_h, self.W))
+                modal = np.full((band_h, self.W, 3), 45, dtype=np.uint8)
+                modal[(xx // 12 + yy // 12) % 2 == 0] = (140, 95, 70)
+                modal[30:band_h - 30, 50:self.W - 50] = (230, 225, 220)
+                modal[55:75, 90:self.W - 90] = (30, 30, 180)
+                modal[110:155, 110:self.W - 110] = (40, 140, 240)
+                img[self.BAND_Y0:self.BAND_Y1, :] = modal
+            else:
+                # Dialog covers the list band completely (dark overlay)
+                img[self.BAND_Y0:self.BAND_Y1, :] = 35
+            return img
+        band_h = self.BAND_Y1 - self.BAND_Y0
+        img[self.BAND_Y0:self.BAND_Y1, :] = self._canvas[self.scroll_y:self.scroll_y + band_h, :]
+        # Draw orange selection ring around `self.selected_idx` if currently visible
+        pos = self.order.index(self.selected_idx)
+        row, col = divmod(pos, 3)
+        x0, x1 = self.COLS[col]
+        y0 = self.BAND_Y0 + 25 + row * self.ROW_PITCH - self.scroll_y
+        y1 = y0 + self.TILE_H
+        if y0 >= self.BAND_Y0 + 2 and y1 <= self.BAND_Y1 - 2:
+            # BGR orange border along the tile perimeter (leaving the white column gutters intact)
+            cv2.rectangle(img, (x0 + 1, y0 + 1), (x1 - 1, y1 - 1), (0, 128, 255), 3)
+        return img
+
+    async def scene(self, want=lambda v: True, what="", timeout=12.0) -> View:
+        self.ts += 1.0
+        self.ocr_reads += 1
+        s = self._current_picker_scene() if self.in_picker else self._current_step3_scene()
+        self.service.scene_raw = s
+        return View.parse(s)
+
+    async def step(self, text, kind="info"):
+        pass
+
+    async def still(self, region, hold=0.12, timeout=3.0, moved_from=None):
+        return await self.frame()
+
+    async def _wheel_impl(self, x: float, y: float, notches: int) -> None:
+        self.wheel_calls += 1
+        self.wheel_notches_log.append(notches)
+        if self.inject_danger_on_fast_forward and notches >= 4 and not self.danger_triggered:
+            self.danger_triggered = True
+            self.danger_trigger_wheel_calls = self.wheel_calls
+        dy = round(notches * (self.wheel_px_per_notch or 0.0))
+        self.scroll_y = max(0, min(self.max_scroll, self.scroll_y + dy))
+        self.tapped_at = self.ts
+
+    async def drag(self, start, end, why="", **kw) -> None:
+        self.drag_calls += 1
+        dy_px = round((start[1] - end[1]) * self.H)
+        # Match real Unity drag touch slop (~8 px)
+        if dy_px > 0:
+            dy_px = max(0, dy_px - 8)
+        elif dy_px < 0:
+            dy_px = min(0, dy_px + 8)
+        self.scroll_y = max(0, min(self.max_scroll, self.scroll_y + dy_px))
+        self.tapped_at = self.ts
+
+    async def tap(self, el, why, point=None) -> None:
+        x, y = point or el.centre
+        self.tapped_at = self.ts
+        if not self.in_picker:
+            for i, (x0, y0, x1, y1) in enumerate(self._step3_grid.cells):
+                if x0 <= x <= x1 and y0 <= y <= y1:
+                    self.in_picker = True
+                    self.active_slot = i
+                    self.scroll_y = 0  # real game resets scroll to top on every open
+                    self.header_page = 1
+                    cur = self.slots[i]
+                    self.selected_idx = cur if cur is not None else self.order[0]
+                    return
+            raise AssertionError(f"tap outside step3 grid: {el.text} ({x},{y})")
+        if "キャンセル" in el.text:
+            self.cancel_taps += 1
+            self.in_picker = False
+            self.active_slot = None
+            return
+        if "決定" in el.text:
+            self.confirm_taps += 1
+            assert self.active_slot is not None
+            self.slots[self.active_slot] = self.selected_idx
+            self.in_picker = False
+            self.active_slot = None
+            self.picks_done += 1
+            if self.picks_done == 1 and self.reorder_after_first_pick is not None:
+                a_idx, new_pos = self.reorder_after_first_pick
+                self.order.remove(a_idx)
+                self.order.insert(new_pos, a_idx)
+                self._canvas = self._render_canvas()
+            return
+        if el.text == "›":
+            self.header_flips += 1
+            self.header_page = 2
+            return
+        if el.text == "‹":
+            self.header_flips += 1
+            self.header_page = 1
+            return
+        if "タイル" in el.text:
+            self.tile_taps += 1
+            px, py = x * self.W, y * self.H
+            for pos, mem_idx in enumerate(self.order):
+                row, col = divmod(pos, 3)
+                x0, x1 = self.COLS[col]
+                y0 = self.BAND_Y0 + 25 + row * self.ROW_PITCH - self.scroll_y
+                y1 = y0 + self.TILE_H
+                if x0 <= px <= x1 and y0 <= py <= y1:
+                    self.selected_idx = mem_idx
+                    self.header_page = 1
+                    return
+            raise AssertionError(f"tile tap missed all tiles: ({px},{py}) scroll_y={self.scroll_y}")
+
+
+def test_wave78g_memory_picker_150_grid_speedup_wheel_and_drag(tmp_path, monkeypatch):
+    """Wave 78G: On a realistic 150-memory (50-row) grid with 4 targets including deep row 48 (#145, beyond
+    the old `range(40)` cap) and two targets sharing the same row, verify:
+    1) DMM/x11 wheel + multi-target + cleared_offset + no per-scroll OCR selects all 4 targets cleanly with
+       dramatically fewer scrolls, tile taps, and OCR reads than the old 4-pass 118 px/scroll baseline;
+    2) Drag-only (no wheel, no thumbnails) multi-target + cleared_offset cuts tile checks by ~2x vs naive
+       per-target full scans (49 rows inspected instead of 3+15+30+48 = 96 rows)."""
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(z.asyncio, "sleep", _fast_sleep)
+
+    # Targets at rows 3 (#10), 15 (#46), 30 (#90 & #92 sharing row 30!), and 48 (#145, past old 40-scroll cap!)
+    # Wait: 4 targets across rows 3, 15, 30, 48 -> put #145 first to verify multi-target picks closest first!
+    target_idxs = [145, 92, 10, 46]
+
+    # Case 1: DMM/x11 wheel + thumbnails
+    d1 = tmp_path / "dmm"
+    d1.mkdir()
+    g_dmm = _SyntheticMemoryGrid150(d1, n_memories=150, wheel_px_per_notch=40.0)
+    w_dmm = z.Writer(g_dmm, ProduceGuard(), "ロジック")
+    targets = [g_dmm.inventory[i] for i in target_idxs]
+    asyncio.run(w_dmm.write_memories(g_dmm._current_step3_scene(), targets, g_dmm.inventory, lambda n: {"name": n}))
+
+    assert sorted(g_dmm.slots) == sorted(target_idxs)
+    # Old baseline on this exact 150-memory layout: ~115+ scrolls (range(40) cap + Pass 2), ~70+ tile taps, ~120+ OCR reads.
+    # New Wave 78G: single pass with calibrated wheel jumps -> <= 58 wheel calls (~11 s), 4 tile taps, <= 20 OCR reads!
+    assert g_dmm.tile_taps == 4
+    assert g_dmm.wheel_calls <= 58
+    assert g_dmm.drag_calls == 0
+    assert g_dmm.ocr_reads <= 20
+
+    # Case 2: Same-row pair (#90 col 0 and #92 col 2 on row 30) + deep #145 (row 48) + #10 (row 3)
+    d_same = tmp_path / "same_row"
+    d_same.mkdir()
+    same_targets_idx = [145, 90, 92, 10]
+    g_same = _SyntheticMemoryGrid150(d_same, n_memories=150, wheel_px_per_notch=40.0)
+    w_same = z.Writer(g_same, ProduceGuard(), "ロジック")
+    asyncio.run(w_same.write_memories(
+        g_same._current_step3_scene(),
+        [g_same.inventory[i] for i in same_targets_idx],
+        g_same.inventory,
+        lambda n: {"name": n},
+    ))
+    assert sorted(g_same.slots) == sorted(same_targets_idx)
+    assert g_same.tile_taps == 4
+
+    # Case 3: Drag-only (ADB) WITHOUT thumbnails — verifies ~2x reduction in tile checks from multi-target + cleared_offset!
+    # Naive per-target full scan for rows 3, 15, 30, 48 would check (4+16+31+49)*3 = 300 tiles!
+    d2 = tmp_path / "adb_nothumb"
+    d2.mkdir()
+    g_adb = _SyntheticMemoryGrid150(d2, n_memories=150, wheel_px_per_notch=None, write_icons_for=set())
+    w_adb = z.Writer(g_adb, ProduceGuard(), "ロジック")
+    targets_adb = [g_adb.inventory[i] for i in target_idxs]
+    asyncio.run(w_adb.write_memories(g_adb._current_step3_scene(), targets_adb, g_adb.inventory, lambda n: {"name": n}))
+
+    assert sorted(g_adb.slots) == sorted(target_idxs)
+    # Single-pass monotonic traversal checks each row ~once (+1 overlap row per pick): <= 170 tile taps (vs ~300 naive).
+    assert g_adb.tile_taps <= 170
+
+
+def test_wave78g_initial_slot_scan_skips_non_target_page2_and_extra_read(tmp_path, monkeypatch):
+    """Wave 78G: Initial 4-slot scan passes `target_idxs` so non-target ambiguous slots do 0 header page-2
+    flips, and reuses the settled page-1 scene instead of doing an extra `self.read()` before cancel."""
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(z.asyncio, "sleep", _fast_sleep)
+
+    # Slots 0 & 1 hold ambiguous non-target memories (#2 & #3 share card name); target is #4 & #5 (also sharing a card name).
+    dups = {
+        2: ("重複非ターゲット+", "【ロジック専用】レッスン開始時、元気+4"),
+        3: ("重複非ターゲット+", "ボーカルパラメータボーナス+3.5%"),
+        4: ("重複ターゲット+", "【ロジック専用】1次オーディション開始時、50%の確率でやる気+2"),
+        5: ("重複ターゲット+", "ビジュアルレッスンボーナス+6.0%"),
+    }
+    g = _SyntheticMemoryGrid150(
+        tmp_path,
+        n_memories=18,
+        wheel_px_per_notch=40.0,
+        duplicate_card_rows=dups,
+        initial_slots=[2, 4, None, None],
+    )
+    w = z.Writer(g, ProduceGuard(), "ロジック")
+    targets = [g.inventory[4], g.inventory[5]]
+    asyncio.run(w.write_memories(g._current_step3_scene(), targets, g.inventory, lambda n: {"name": n}))
+
+    # Slot 1 (#4) was kept (1 page-2 flip pair = 2 taps: › and ‹); slot 0 (#2) did 0 page-2 flips!
+    # Then slot 0 wrote #5 (1 more page-2 flip pair = 2 taps: › and ‹) -> total 4 flip taps.
+    assert g.slots[1] == 4
+    assert 5 in g.slots
+    assert g.header_flips == 4
+
+
+def test_wave78g_fail_closed_safety_invariants(tmp_path, monkeypatch):
+    """Wave 78G: Strictly verify all fail-closed safety invariants:
+    1) Wheel overshoot (> max_safe_shift) undoes, disables wheel, falls back to drag with zero skipped rows;
+    2) Wheel no-op (0 px/notch) probes with drag, disables wheel, completes cleanly;
+    3) Re-ordered list invalidating `cleared_offset` falls back to top and still finds all targets;
+    4) Duplicate target memory refuses immediately with Stop (0 taps);
+    5) Missing memory exhausts fallback, cancels picker cleanly, raises Stop;
+    6) Wrong-plan memory header refuses before 決定 (plan guard intact);
+    7) Danger/billing dialog appearing mid-scroll stops immediately via ProduceGuard (0 taps on dialog)."""
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(z.asyncio, "sleep", _fast_sleep)
+
+    # 1a. High-sensitivity wheel (120 px/notch <= max_safe_shift 148 px) -> 1-notch probe auto-calibrates safely!
+    d1a = tmp_path / "high_sens_wheel"
+    d1a.mkdir()
+    g1a = _SyntheticMemoryGrid150(d1a, n_memories=30, wheel_px_per_notch=120.0)
+    w1a = z.Writer(g1a, ProduceGuard(), "ロジック")
+    asyncio.run(w1a.write_memories(g1a._current_step3_scene(), [g1a.inventory[25]], g1a.inventory, lambda n: {"name": n}))
+    assert w1a._wheel_disabled is False
+    assert w1a._wheel_px_per_notch is not None and 115.0 <= w1a._wheel_px_per_notch <= 125.0
+    assert 25 in g1a.slots
+
+    # 1b. Wheel overshoot (180 px/notch > max_safe_shift 148 px) -> 1-notch probe detects overshoot, undoes, falls back to drag!
+    d1 = tmp_path / "overshoot"
+    d1.mkdir()
+    g1 = _SyntheticMemoryGrid150(d1, n_memories=30, wheel_px_per_notch=180.0)
+    w1 = z.Writer(g1, ProduceGuard(), "ロジック")
+    asyncio.run(w1.write_memories(g1._current_step3_scene(), [g1.inventory[25]], g1.inventory, lambda n: {"name": n}))
+    assert w1._wheel_disabled is True
+    assert g1.drag_calls > 0
+    assert 25 in g1.slots
+
+    # 2. Wheel no-op (0 px/notch) -> first-scroll probe detects no movement and switches to drag
+    d2 = tmp_path / "noop_wheel"
+    d2.mkdir()
+    g2 = _SyntheticMemoryGrid150(d2, n_memories=30, wheel_px_per_notch=0.0)
+    w2 = z.Writer(g2, ProduceGuard(), "ロジック")
+    asyncio.run(w2.write_memories(g2._current_step3_scene(), [g2.inventory[22]], g2.inventory, lambda n: {"name": n}))
+    assert w2._wheel_disabled is True
+    assert g2.drag_calls > 0
+    assert 22 in g2.slots
+
+    # 3. List re-orders between opens so remaining target moves ABOVE cleared_offset -> retry from top finds it!
+    d3 = tmp_path / "reorder"
+    d3.mkdir()
+    # Pick #1 finds #24 (row 8 -> cleared_offset ~row 8); after pick #1, #27 moves to row 0 (above cleared_offset!)
+    g3 = _SyntheticMemoryGrid150(d3, n_memories=36, wheel_px_per_notch=40.0, reorder_after_first_pick=(27, 1))
+    w3 = z.Writer(g3, ProduceGuard(), "ロジック")
+    asyncio.run(w3.write_memories(
+        g3._current_step3_scene(),
+        [g3.inventory[24], g3.inventory[27]],
+        g3.inventory,
+        lambda n: {"name": n},
+    ))
+    assert sorted(v for v in g3.slots if v is not None) == [24, 27]
+
+    # 4. Duplicate target memory -> fails closed immediately with 0 taps
+    d4 = tmp_path / "dupe"
+    d4.mkdir()
+    g4 = _SyntheticMemoryGrid150(d4, n_memories=12, wheel_px_per_notch=40.0)
+    w4 = z.Writer(g4, ProduceGuard(), "ロジック")
+    with pytest.raises(z.Stop, match="duplicate"):
+        asyncio.run(w4.write_memories(
+            g4._current_step3_scene(),
+            [g4.inventory[3], g4.inventory[3]],
+            g4.inventory,
+            lambda n: {"name": n},
+        ))
+    assert w4.taps == 0
+
+    # 5. Missing memory -> exhausts fallback, cancels picker cleanly, raises Stop
+    d5 = tmp_path / "missing"
+    d5.mkdir()
+    g5 = _SyntheticMemoryGrid150(d5, n_memories=15, wheel_px_per_notch=40.0)
+    w5 = z.Writer(g5, ProduceGuard(), "ロジック")
+    ghost = {
+        "idx": 999,
+        "plan": "ロジック",
+        "phase": "ProduceStart",
+        "cards": [{"name": "存在しないカード+", "upgraded": True, "produce": True}],
+        "abilities": [],
+    }
+    with pytest.raises(z.Stop, match="not found"):
+        asyncio.run(w5.write_memories(
+            g5._current_step3_scene(), [ghost], [*g5.inventory, ghost], lambda n: {"name": n}
+        ))
+    assert g5.cancel_taps >= 1
+    assert g5.confirm_taps == 0
+
+    # 6a. Header/inventory plan mismatch -> `_identify_memory` refuses match (0 confirms)
+    d6a = tmp_path / "plan_mismatch_hdr"
+    d6a.mkdir()
+    g6a = _SyntheticMemoryGrid150(d6a, n_memories=12, wheel_px_per_notch=40.0, override_plan_header={8: "センスのみ"})
+    w6a = z.Writer(g6a, ProduceGuard(), "ロジック")
+    with pytest.raises(z.Stop, match="not found"):
+        asyncio.run(w6a.write_memories(g6a._current_step3_scene(), [g6a.inventory[8]], g6a.inventory, lambda n: {"name": n}))
+    assert g6a.confirm_taps == 0
+
+    # 6b. Wrong-plan memory (センス memory for ロジック idol) -> post-match plan guard refuses before 決定!
+    d6 = tmp_path / "wrong_plan"
+    d6.mkdir()
+    g6 = _SyntheticMemoryGrid150(d6, n_memories=12, wheel_px_per_notch=40.0, override_plan_header={8: "センスのみ"})
+    g6.inventory[8]["plan"] = "センス"
+    w6 = z.Writer(g6, ProduceGuard(), "ロジック")
+    with pytest.raises(z.Stop, match="plan guard"):
+        asyncio.run(w6.write_memories(g6._current_step3_scene(), [g6.inventory[8]], g6.inventory, lambda n: {"name": n}))
+    assert g6.confirm_taps == 0
+
+    # 7a. Danger / billing modal (solid overlay) appearing mid-scroll -> stops immediately with ZERO undo/drag!
+    d7 = tmp_path / "danger_mid_scroll"
+    d7.mkdir()
+    g7 = _SyntheticMemoryGrid150(d7, n_memories=45, wheel_px_per_notch=40.0, inject_danger_at_scroll=3)
+    w7 = z.Writer(g7, ProduceGuard(), "ロジック")
+    with pytest.raises(z.Stop, match="unexpected screen"):
+        asyncio.run(w7.write_memories(g7._current_step3_scene(), [g7.inventory[40]], g7.inventory, lambda n: {"name": n}))
+    assert g7.wheel_calls == 3
+    assert g7.drag_calls == 0
+    assert g7.confirm_taps == 0
+
+    # 7b. Textured danger modal (strip.std() >= 8) appearing mid-scroll -> stops immediately with ZERO undo/drag!
+    d7b = tmp_path / "danger_textured_mid_scroll"
+    d7b.mkdir()
+    g7b = _SyntheticMemoryGrid150(
+        d7b, n_memories=45, wheel_px_per_notch=40.0, inject_danger_at_scroll=3, danger_textured=True
+    )
+    w7b = z.Writer(g7b, ProduceGuard(), "ロジック")
+    with pytest.raises(z.Stop, match="unexpected screen"):
+        asyncio.run(w7b.write_memories(g7b._current_step3_scene(), [g7b.inventory[40]], g7b.inventory, lambda n: {"name": n}))
+    assert g7b.wheel_calls == 3
+    assert g7b.drag_calls == 0
+    assert g7b.confirm_taps == 0
+
+    # 7c. Danger modal appearing during `_fast_forward_grid` coarse burst -> ZERO extra wheels, ZERO drags!
+    d7c = tmp_path / "danger_fast_forward"
+    d7c.mkdir()
+    g7c = _SyntheticMemoryGrid150(
+        d7c,
+        n_memories=75,
+        wheel_px_per_notch=40.0,
+        danger_textured=True,
+        inject_danger_on_fast_forward=True,
+    )
+    w7c = z.Writer(g7c, ProduceGuard(), "ロジック")
+    # Pick #1 equips #30 (row 10, calibrating wheel & advancing cleared_offset); Pick #2 fast-forwards (notches >= 4)
+    # which triggers the modal -> must stop immediately on `_search_grid`'s guarded `self.read()` with 0 extra inputs!
+    with pytest.raises(z.Stop, match="unexpected screen"):
+        asyncio.run(w7c.write_memories(
+            g7c._current_step3_scene(),
+            [g7c.inventory[30], g7c.inventory[65]],
+            g7c.inventory,
+            lambda n: {"name": n},
+        ))
+    assert g7c.danger_triggered is True
+    assert g7c.danger_trigger_wheel_calls is not None
+    assert g7c.wheel_calls == g7c.danger_trigger_wheel_calls
+    assert g7c.drag_calls == 0
+    assert g7c.confirm_taps == 1
+
+
+def test_wave78g_wheel_calibration_ignores_bottom_clamped_scroll(tmp_path, monkeypatch):
+    """Wave 78G: A bottom-clamped multi-notch scroll (moving fewer px than `notches * px_per_notch`)
+    must never lower `_wheel_px_per_notch` or cause subsequent scrolls to overshoot."""
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr(z.asyncio, "sleep", _fast_sleep)
+
+    g = _SyntheticMemoryGrid150(tmp_path, n_memories=30, wheel_px_per_notch=40.0)
+    g.in_picker = True
+    band = (g.BAND_Y0 / g.H, g.BAND_Y1 / g.H)
+    w = z.Writer(g, ProduceGuard(), "ロジック")
+
+    # 1. Calibrate on normal 1-notch probe -> 40.0 px/notch.
+    shift1 = asyncio.run(w._scroll_grid(band, down=True, target_shift=130, max_safe_shift=148))
+    assert shift1 == 40
+    assert w._wheel_px_per_notch == 40.0
+
+    # 2. Park 70 px above `max_scroll` so a 3-notch scroll (nominal 120 px) clamps to 70 px (23.3 px/notch).
+    g.scroll_y = g.max_scroll - 70
+    shift2 = asyncio.run(w._scroll_grid(band, down=True, target_shift=130, max_safe_shift=148))
+    assert shift2 == 70
+    assert g.wheel_notches_log[-1] == 3
+    # Calibration must NOT drop to 70 / 3 = 23.3 px/notch!
+    assert w._wheel_px_per_notch == 40.0
+
+    # 3. Back at top, the next scroll must still request 3 notches (120 px), never 5 notches (200 px)!
+    g.scroll_y = 0
+    shift3 = asyncio.run(w._scroll_grid(band, down=True, target_shift=130, max_safe_shift=148))
+    assert g.wheel_notches_log[-1] == 3
+    assert shift3 == 120
+    assert w._wheel_disabled is False
+
+
+def test_wave78g_memory_thumbnail_normalized_and_ocr_zukan_lookup(tmp_path):
+    """Wave 78G: `memory_thumbnail.reference()` resolves fullwidth/OCR-variant zukan names (`輝くキミへ+` →
+    `輝くキ三へ+`, `届いて！+` → `届いて!+`, `200%スマイル+` → `200％スマイル+`) when their icon files exist,
+    while still falling back to base icons if the upgraded icon file is absent."""
+    import numpy as np
+    from gk.agent import memory_thumbnail as mt
+
+    root = tmp_path / "zukan"
+    icons = root / "icons" / "card"
+    icons.mkdir(parents=True)
+    (root / "zukan.json").write_text(json.dumps({
+        "kinds": {
+            "card": [
+                {"id": 237, "name": "届いて！"},
+                {"id": 700, "name": "届いて!+"},
+                {"id": 701, "name": "輝くキ三へ+"},
+                {"id": 698, "name": "200％スマイル+"},
+            ]
+        }
+    }))
+    for cid, val in ((237, 23), (700, 70), (701, 71), (698, 68)):
+        cv2.imwrite(str(icons / f"{cid:04d}.png"), np.full((32, 32, 3), val, dtype=np.uint8))
+
+    run = SimpleNamespace(service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)))
+    ref_todoite = mt.reference(run, "届いて！+")
+    assert ref_todoite is not None and int(ref_todoite[0, 0, 0]) == 70
+    ref_kagayaku = mt.reference(run, "輝くキミへ+")
+    assert ref_kagayaku is not None and int(ref_kagayaku[0, 0, 0]) == 71
+    ref_smile = mt.reference(run, "200%スマイル+")
+    assert ref_smile is not None and int(ref_smile[0, 0, 0]) == 68
+    assert mt.reference(run, "完全未知カード+") is None
+
+
