@@ -1127,6 +1127,15 @@ impl Inventory {
         Ok(Self { supports, memories })
     }
 
+    /// Filenames consulted by [`Inventory::load`].
+    pub const WATCHED_FILES: &'static [&'static str] = &["supports.json", "memories.json"];
+
+    /// Exact ordered list of on-disk paths consulted by [`Inventory::load`].
+    pub fn watched_files(dir: impl AsRef<Path>) -> Vec<std::path::PathBuf> {
+        let d = dir.as_ref();
+        Self::WATCHED_FILES.iter().map(|f| d.join(f)).collect()
+    }
+
     /// Load `supports.json` and `memories.json` from `dir` (a missing file is an empty list).
     pub fn load(dir: impl AsRef<Path>) -> Result<Self, ProduceError> {
         let d = dir.as_ref();

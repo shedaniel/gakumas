@@ -2226,6 +2226,41 @@ impl ProduceSimEnv {
         })
     }
 
+    /// Master-directory filenames consulted by [`ProduceSimEnv::load`].
+    pub const WATCHED_MASTER_FILES: &'static [&'static str] = &[
+        "produce_hajime_legend.json",
+        "customs.json",
+        "cards.json",
+        "supports.json",
+        "memories.json",
+    ];
+
+    /// Rules-directory filenames consulted by [`ProduceSimEnv::load`].
+    pub const WATCHED_RULES_FILES: &'static [&'static str] = &[
+        "cards.json",
+        "overrides.json",
+        "drinks.json",
+        "items.json",
+    ];
+
+    /// Exact ordered list of on-disk paths consulted by [`ProduceSimEnv::load`].
+    pub fn watched_files(
+        master_dir: impl AsRef<Path>,
+        rules_dir: impl AsRef<Path>,
+    ) -> Vec<std::path::PathBuf> {
+        let mdir = master_dir.as_ref();
+        let rdir = rules_dir.as_ref();
+        let mut out =
+            Vec::with_capacity(Self::WATCHED_MASTER_FILES.len() + Self::WATCHED_RULES_FILES.len());
+        for f in Self::WATCHED_MASTER_FILES {
+            out.push(mdir.join(f));
+        }
+        for f in Self::WATCHED_RULES_FILES {
+            out.push(rdir.join(f));
+        }
+        out
+    }
+
     /// Load static data from `master_dir` (`produce_hajime_legend.json` + optional `customs.json`)
     /// and `rules_dir` (`cards.json`, `overrides.json`, `drinks.json`, `items.json`).
     pub fn load(

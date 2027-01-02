@@ -15,6 +15,7 @@
 //! crate so `[profile.dev-release]` keeps `gk-produce` at `-O3` while compiling UI glue at `-O0`.
 
 pub mod box_v1;
+pub mod cache;
 pub mod farm;
 pub mod formation;
 pub mod master;

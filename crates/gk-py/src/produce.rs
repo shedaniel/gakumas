@@ -766,12 +766,12 @@ pub fn produce_final_visit<'py>(
     seed: u64,
     model: Option<&PyDistillModel>,
 ) -> PyResult<Py<PyAny>> {
-    use gk_produce::sim::{final_visit, ProduceSimEnv};
+    use gk_produce::sim::final_visit;
     let obs = serde_json::from_str(observation_json)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let model = model.map(|m| Arc::clone(&m.inner));
     let result = py.allow_threads(move || {
-        let env = ProduceSimEnv::load(master_dir, rules_dir)?;
+        let (_, env) = gk_produce::cache::load_cached_produce_env(master_dir, rules_dir)?;
         final_visit::forecast(&env, obs, model.as_deref(), deals, seed)
     }).map_err(|e| PyValueError::new_err(e.to_string()))?;
     to_py_json(py, &result)
@@ -2267,77 +2267,6 @@ impl PyMasterResolver {
     }
 }
 
-const TERMINAL_SHARED_CACHE_CAP: usize = 8;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct TerminalSharedCacheKey {
-    master_dir: String,
-    rules_dir: String,
-    idol: String,
-    model_id: u64,
-    config_hash: u64,
-}
-
-fn terminal_shared_cache_key(
-    master_dir: &str,
-    rules_dir: &str,
-    config: &gk_produce::sim::ProduceSimConfig,
-    model_id: u64,
-) -> Result<TerminalSharedCacheKey, String> {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    let config_bytes = serde_json::to_vec(config).map_err(|e| e.to_string())?;
-    let mut hasher = DefaultHasher::new();
-    config_bytes.hash(&mut hasher);
-    std::env::var("GK_DISTILL_PLANS").ok().hash(&mut hasher);
-    Ok(TerminalSharedCacheKey {
-        master_dir: master_dir.to_string(),
-        rules_dir: rules_dir.to_string(),
-        idol: config.idol.clone(),
-        model_id,
-        config_hash: hasher.finish(),
-    })
-}
-
-fn get_or_insert_terminal_shared_cache_in(
-    lru: &mut std::collections::VecDeque<(
-        TerminalSharedCacheKey,
-        Arc<gk_produce::sim::terminal::SharedCaches>,
-    )>,
-    key: TerminalSharedCacheKey,
-    cap: usize,
-) -> Arc<gk_produce::sim::terminal::SharedCaches> {
-    if let Some(pos) = lru.iter().position(|(k, _)| *k == key) {
-        let entry = lru.remove(pos).unwrap();
-        let shared = Arc::clone(&entry.1);
-        lru.push_back(entry);
-        return shared;
-    }
-    if cap > 0 && lru.len() >= cap {
-        lru.pop_front();
-    }
-    let shared = Arc::new(gk_produce::sim::terminal::SharedCaches::default());
-    if cap > 0 {
-        lru.push_back((key, Arc::clone(&shared)));
-    }
-    shared
-}
-
-fn get_or_insert_terminal_shared_cache(
-    key: TerminalSharedCacheKey,
-) -> Arc<gk_produce::sim::terminal::SharedCaches> {
-    use std::collections::VecDeque;
-    use std::sync::{Mutex, OnceLock};
-
-    static CACHE: OnceLock<
-        Mutex<VecDeque<(TerminalSharedCacheKey, Arc<gk_produce::sim::terminal::SharedCaches>)>>,
-    > = OnceLock::new();
-    let mutex = CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(TERMINAL_SHARED_CACHE_CAP)));
-    let mut lru = mutex.lock().unwrap_or_else(|e| e.into_inner());
-    get_or_insert_terminal_shared_cache_in(&mut lru, key, TERMINAL_SHARED_CACHE_CAP)
-}
-
 #[pyfunction]
 #[pyo3(signature = (master_dir, rules_dir, request_json, setup_json, model = None))]
 pub fn produce_terminal(
@@ -2348,96 +2277,23 @@ pub fn produce_terminal(
     setup_json: String,
     model: Option<&PyDistillModel>,
 ) -> PyResult<Py<PyAny>> {
-    use gk_produce::sim::{terminal, ProduceSimEnv};
+    use gk_produce::sim::terminal;
     let model_id = model.map_or(0, |m| m.id);
     let model = model.map(|m| Arc::clone(&m.inner));
-    let mut request: terminal::Request =
+    let request: terminal::Request =
         serde_json::from_str(&request_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let result = py.allow_threads(move || {
-        let env = ProduceSimEnv::load(&master_dir, &rules_dir)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let root = std::path::Path::new(&master_dir)
-            .parent()
-            .ok_or_else(|| PyValueError::new_err("missing data directory"))?;
-        gk_produce::formation::restore_setup(
-            &env,
-            &root.join("inventory"),
-            &mut request.config,
+        gk_produce::cache::evaluate_terminal_cached(
+            &master_dir,
+            &rules_dir,
+            request,
             &setup_json,
+            model.as_deref(),
+            model_id,
         )
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let cache_key =
-            terminal_shared_cache_key(&master_dir, &rules_dir, &request.config, model_id)
-                .map_err(PyValueError::new_err)?;
-        let shared = get_or_insert_terminal_shared_cache(cache_key);
-        terminal::evaluate_with_model_and_shared(&env, request, model.as_deref(), Some(shared))
-            .map_err(|e| PyValueError::new_err(e.to_string()))
+        .map_err(|e| PyValueError::new_err(e.to_string()))
     })?;
     to_py_json(py, &result)
-}
-
-#[cfg(test)]
-mod terminal_shared_cache_tests {
-    use super::*;
-    use std::collections::VecDeque;
-
-    #[test]
-    fn shared_cache_key_changes_with_every_relevant_dimension() {
-        let cfg = gk_produce::sim::ProduceSimConfig::default();
-        let k0 = terminal_shared_cache_key("/m", "/r", &cfg, 0).unwrap();
-        assert_eq!(k0, terminal_shared_cache_key("/m", "/r", &cfg, 0).unwrap());
-
-        let mut cfg_deals = cfg.clone();
-        cfg_deals.deals += 1;
-        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg_deals, 0).unwrap());
-
-        let mut cfg_idol = cfg.clone();
-        cfg_idol.idol = "葛城リーリヤ【白線】".into();
-        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg_idol, 0).unwrap());
-
-        let mut cfg_level = cfg.clone();
-        cfg_level.producer_level += 1;
-        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg_level, 0).unwrap());
-
-        let mut cfg_weights = cfg.clone();
-        cfg_weights.plan_weights = Some(gk_exam::PlanWeights::sense());
-        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg_weights, 0).unwrap());
-
-        let mut cfg_policy = cfg.clone();
-        cfg_policy.battle_policy = Some(gk_exam::BattlePolicyMode::Heuristic);
-        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg_policy, 0).unwrap());
-
-        assert_ne!(k0, terminal_shared_cache_key("/m2", "/r", &cfg, 0).unwrap());
-        assert_ne!(k0, terminal_shared_cache_key("/m", "/r2", &cfg, 0).unwrap());
-        assert_ne!(k0, terminal_shared_cache_key("/m", "/r", &cfg, 1).unwrap());
-    }
-
-    #[test]
-    fn shared_cache_lru_reuses_promotes_and_evicts_oldest() {
-        let mut lru = VecDeque::new();
-        let mk = |n: u64| TerminalSharedCacheKey {
-            master_dir: "/m".into(),
-            rules_dir: "/r".into(),
-            idol: format!("idol-{n}"),
-            model_id: 0,
-            config_hash: n,
-        };
-        let a = get_or_insert_terminal_shared_cache_in(&mut lru, mk(1), 2);
-        let b = get_or_insert_terminal_shared_cache_in(&mut lru, mk(2), 2);
-        assert!(!Arc::ptr_eq(&a, &b));
-        // Hit on mk(1) returns exact same Arc and promotes it ahead of mk(2).
-        let a2 = get_or_insert_terminal_shared_cache_in(&mut lru, mk(1), 2);
-        assert!(Arc::ptr_eq(&a, &a2));
-        // Inserting mk(3) evicts mk(2), keeping mk(1).
-        let _c = get_or_insert_terminal_shared_cache_in(&mut lru, mk(3), 2);
-        assert_eq!(lru.len(), 2);
-        assert!(Arc::ptr_eq(
-            &a,
-            &get_or_insert_terminal_shared_cache_in(&mut lru, mk(1), 2)
-        ));
-        let b2 = get_or_insert_terminal_shared_cache_in(&mut lru, mk(2), 2);
-        assert!(!Arc::ptr_eq(&b, &b2));
-    }
 }
 
 fn farm_input<T: serde::de::DeserializeOwned>(raw: &str) -> PyResult<T> {
@@ -2450,8 +2306,8 @@ pub fn farm_validate_policy(py: Python<'_>, policy_json: &str) -> PyResult<Py<Py
     let master: PathBuf = py.import("gk.exam.master")?.call_method0("master_dir")?.extract()?;
     let rules: PathBuf = py.import("gk.exam.rulelang")?.call_method0("rules_dir")?.extract()?;
     py.allow_threads(|| {
-        gk_produce::ProduceSimEnv::load(master, rules)
-            .and_then(|env| policy.validate(&env))
+        gk_produce::cache::load_cached_produce_env(master, rules)
+            .and_then(|(_, env)| policy.validate(&env))
             .map_err(|e| PyValueError::new_err(e.to_string()))
     })?;
     to_py_json(py, &policy)

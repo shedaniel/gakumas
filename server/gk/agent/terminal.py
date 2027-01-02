@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import copy, deepcopy
@@ -1927,27 +1928,132 @@ def _tap_labels_match(before_label: str, after_label: str, *, screen: str | None
     return False
 
 
-_STATIC_SCREEN_THUMB_DIFF = 1.2
+_STATIC_SCREEN_BOX_DIFF = 1.2
+_STATIC_SCREEN_LUMA_SHIFT = 6.0
+_STATIC_HUD_MAX_CY = 0.16
+_STATIC_UI_MIN_ANCHORS = 2
+_STATIC_UI_KINDS = frozenset(("button", "tile", "icon", "badge"))
 _INPUT_CHANGE_REPLAN_LIMIT = 2  # at most 2 retries (3 total planning attempts) on settled input change
 
 
-def _frame_thumb(bgr):
-    """Lightweight 54x96 grayscale thumbnail matching `perception.thumb`, or None."""
-    if bgr is None or getattr(bgr, "ndim", 0) < 2 or min(bgr.shape[:2]) <= 0:
+def _valid_norm_box(raw) -> tuple[float, float, float, float] | None:
+    if not isinstance(raw, (tuple, list)) or len(raw) != 4:
         return None
+    try:
+        x, y, bw, bh = (float(v) for v in raw)
+    except (TypeError, ValueError):
+        return None
+    if bw <= 0.0 or bh <= 0.0:
+        return None
+    return (x, y, bw, bh)
+
+
+def _norm_box_to_pixels(
+    box: tuple[float, float, float, float],
+    width: int,
+    height: int,
+) -> tuple[int, int, int, int] | None:
+    x, y, bw, bh = box
+    x0 = max(0, min(width, int(round(x * width))))
+    y0 = max(0, min(height, int(round(y * height))))
+    x1 = max(0, min(width, int(round((x + bw) * width))))
+    y1 = max(0, min(height, int(round((y + bh) * height))))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return (x0, y0, x1, y1)
+
+
+def _ui_regions_static(pre_frame, post_frame, view, report, *, guard=None) -> bool:
+    """Fail-closed check that anchor-derived UI/HUD/offer regions stayed static across simulation.
+
+    Ignores unanchored background motion (e.g. animated 3D idol center torso) while failing closed
+    whenever `view.dialog` is present, `guard.classify(view).dangerous` is True, fewer than 2 UI
+    anchor boxes exist, `planned_tap` has no backing anchor box, global mean luminance shifts by
+    `>= 6.0` (dark modal scrim / fade), or any checked UI/HUD/offer box has mean abs diff `>= 1.2`.
+    """
+    if (
+        pre_frame is None
+        or post_frame is None
+        or getattr(pre_frame, "ndim", 0) not in (2, 3)
+        or getattr(post_frame, "ndim", 0) not in (2, 3)
+        or pre_frame.shape != post_frame.shape
+        or pre_frame.shape[0] <= 0
+        or pre_frame.shape[1] <= 0
+    ):
+        return False
+    if view is None or getattr(view, "dialog", None) is not None:
+        return False
+    elements = getattr(view, "elements", None)
+    if not elements:
+        return False
+    if any(getattr(el, "kind", "") == "dialog" for el in elements):
+        return False
+    if guard is not None:
+        if guard.classify(view).dangerous:
+            return False
+    else:
+        from gk.agent.produce_guard import classify_danger
+        from gk.agent.scene import View
+
+        if isinstance(view, View) and classify_danger(view).dangerous:
+            return False
+
+    h, w = pre_frame.shape[:2]
+    pixel_boxes: set[tuple[int, int, int, int]] = set()
+    all_elem_boxes: list[tuple[tuple[float, float, float, float], tuple[int, int, int, int]]] = []
+    for el in elements:
+        box = _valid_norm_box(getattr(el, "box", None))
+        if box is None:
+            continue
+        px_box = _norm_box_to_pixels(box, w, h)
+        if px_box is None:
+            continue
+        all_elem_boxes.append((box, px_box))
+        kind = getattr(el, "kind", "")
+        cy = box[1] + box[3] * 0.5
+        if cy < _STATIC_HUD_MAX_CY or kind in _STATIC_UI_KINDS:
+            pixel_boxes.add(px_box)
+
+    planned_tap = report.get("planned_tap") if isinstance(report, Mapping) else None
+    if isinstance(planned_tap, Mapping):
+        tap_matched = False
+        tap_box = _valid_norm_box(planned_tap.get("box"))
+        if tap_box is not None:
+            px_box = _norm_box_to_pixels(tap_box, w, h)
+            if px_box is not None:
+                pixel_boxes.add(px_box)
+                tap_matched = True
+        else:
+            pt = planned_tap.get("point")
+            if isinstance(pt, (list, tuple)) and len(pt) == 2:
+                try:
+                    px, py = float(pt[0]), float(pt[1])
+                except (TypeError, ValueError):
+                    return False
+                for (bx, by, bw, bh), px_box in all_elem_boxes:
+                    if bx <= px <= bx + bw and by <= py <= by + bh:
+                        pixel_boxes.add(px_box)
+                        tap_matched = True
+        if not tap_matched:
+            return False
+
+    if len(pixel_boxes) < _STATIC_UI_MIN_ANCHORS:
+        return False
+
     import cv2
     import numpy as np
 
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
-    return cv2.resize(gray, (54, 96), interpolation=cv2.INTER_AREA).astype(np.int16)
+    pre_gray = cv2.cvtColor(pre_frame, cv2.COLOR_BGR2GRAY) if pre_frame.ndim == 3 else pre_frame
+    post_gray = cv2.cvtColor(post_frame, cv2.COLOR_BGR2GRAY) if post_frame.ndim == 3 else post_frame
+    if abs(float(pre_gray.mean()) - float(post_gray.mean())) >= _STATIC_SCREEN_LUMA_SHIFT:
+        return False
 
-
-def _thumb_diff(a, b) -> float:
-    import numpy as np
-
-    if a is None or b is None or a.shape != b.shape:
-        return 255.0
-    return float(np.abs(a - b).mean())
+    for x0, y0, x1, y1 in pixel_boxes:
+        pre_roi = pre_frame[y0:y1, x0:x1].astype(np.int16)
+        post_roi = post_frame[y0:y1, x0:x1].astype(np.int16)
+        if float(np.abs(pre_roi - post_roi).mean()) >= _STATIC_SCREEN_BOX_DIFF:
+            return False
+    return True
 
 
 def _has_local_grabber(run) -> bool:
@@ -1965,13 +2071,15 @@ def _grab_local_frame(service):
     return grab()
 
 
-async def _grab_thumb(run):
-    """Capture a lightweight local frame thumbnail if `run.service.grabber` is available."""
+async def _grab_frame(run):
+    """Capture a raw local BGR frame if `run.service.grabber` is available."""
     if not _has_local_grabber(run):
         return None
     try:
         frame = await asyncio.wait_for(asyncio.to_thread(_grab_local_frame, run.service), 2.0)
-        return _frame_thumb(frame)
+        if frame is None or getattr(frame, "ndim", 0) not in (2, 3) or min(frame.shape[:2]) <= 0:
+            return None
+        return frame
     except Exception:
         return None
 
@@ -1994,97 +2102,101 @@ async def _scout(run, view, state, deals, guard):
     try:
         for replan in range(_INPUT_CHANGE_REPLAN_LIMIT + 1):
             session.update(keys=[], fresh=False, miss=False)
-            pre_thumb = await _grab_thumb(run)
-            trial = _trial_state(state)
-            task = asyncio.create_task(produce._scout_live_scene(run, view, trial, deals, guard))
-            started = time.monotonic()
+            pre_frame = None
+            post_frame = None
             try:
-                while not (await asyncio.wait([task], timeout=10))[0]:
-                    await run.step(f"campaign simulation W{trial.week} to W{trial.total_weeks} "
-                                   f"({len(session['keys'])} comparisons started, {time.monotonic()-started:.0f}s)")
-                report = task.result()
+                pre_frame = await _grab_frame(run)
+                trial = _trial_state(state)
+                task = asyncio.create_task(produce._scout_live_scene(run, view, trial, deals, guard))
+                started = time.monotonic()
+                try:
+                    while not (await asyncio.wait([task], timeout=10))[0]:
+                        await run.step(f"campaign simulation W{trial.week} to W{trial.total_weeks} "
+                                       f"({len(session['keys'])} comparisons started, {time.monotonic()-started:.0f}s)")
+                    report = task.result()
+                finally:
+                    if not task.done():
+                        task.cancel()
+                static_safe = False
+                if session["miss"] and report.get("planned_tap"):
+                    post_frame = await _grab_frame(run) if pre_frame is not None else None
+                    static_safe = _ui_regions_static(
+                        pre_frame, post_frame, view, report, guard=guard
+                    )
             finally:
-                if not task.done():
-                    task.cancel()
-            if session["miss"] and report.get("planned_tap"):
-                post_thumb = await _grab_thumb(run) if pre_thumb is not None else None
-                static_safe = (
-                    pre_thumb is not None
-                    and post_thumb is not None
-                    and _thumb_diff(pre_thumb, post_thumb) < _STATIC_SCREEN_THUMB_DIFF
-                    and not guard.classify(view).dangerous
-                )
-                if not static_safe:
-                    before = list(session["keys"])
-                    after = max(view.ts, time.time())
-                    await run.step("campaign simulation complete, checking fresh offers and balance")
-                    fresh = checked = None
-                    input_changed = False
-                    input_changed_streak = 0
-                    offer_mismatch_streak = 0
-                    for attempt in range(6):
-                        fresh = await run.scene(lambda v: v.ts > after, "fresh post-simulation screen")
-                        if fresh.ts <= after or guard.classify(fresh).dangerous:
-                            raise Failed("unsafe or stale post-simulation screen")
-                        after = fresh.ts
-                        session.update(fresh=True, keys=[])
-                        trial = _trial_state(state)
-                        try:
-                            checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
-                        except _InputsChanged:
-                            input_changed_streak += 1
-                            offer_mismatch_streak = 0
-                            if input_changed_streak < 2 and attempt < 5:
-                                continue
-                            input_changed = True
-                            break
-                        if not checked or checked.get("screen") == "danger":
-                            raise Failed("campaign offer changed during calculation")
-                        input_changed_streak = 0
-                        rec_kind = (checked.get("recommendation") or {}).get("kind") or ""
-                        if (checked["screen"] == report["screen"] and not checked.get("planned_tap")
-                                and rec_kind.startswith("wait")):
-                            offer_mismatch_streak = 0
+                pre_frame = None
+                post_frame = None
+            if session["miss"] and report.get("planned_tap") and not static_safe:
+                before = list(session["keys"])
+                after = max(view.ts, time.time())
+                await run.step("campaign simulation complete, checking fresh offers and balance")
+                fresh = checked = None
+                input_changed = False
+                input_changed_streak = 0
+                offer_mismatch_streak = 0
+                for attempt in range(6):
+                    fresh = await run.scene(lambda v: v.ts > after, "fresh post-simulation screen")
+                    if fresh.ts <= after or guard.classify(fresh).dangerous:
+                        raise Failed("unsafe or stale post-simulation screen")
+                    after = fresh.ts
+                    session.update(fresh=True, keys=[])
+                    trial = _trial_state(state)
+                    try:
+                        checked = await produce._scout_live_scene(run, fresh, trial, deals, guard)
+                    except _InputsChanged:
+                        input_changed_streak += 1
+                        offer_mismatch_streak = 0
+                        if input_changed_streak < 2 and attempt < 5:
                             continue
-                        same_tap = _same_planned_tap(report, checked)
-                        if (
-                            checked
-                            and checked["screen"] == report["screen"]
-                            and checked.get("planned_tap")
-                            and (before != session["keys"] or not same_tap)
-                        ):
-                            offer_mismatch_streak += 1
-                            if offer_mismatch_streak < 2 and attempt < 5:
-                                continue
+                        input_changed = True
                         break
-                    if input_changed:
-                        if replan < _INPUT_CHANGE_REPLAN_LIMIT:
-                            await run.step(
-                                f"campaign inputs changed during calculation, re-planning on fresh screen "
-                                f"({replan + 1}/{_INPUT_CHANGE_REPLAN_LIMIT})"
-                            )
-                            view = fresh
+                    if not checked or checked.get("screen") == "danger":
+                        raise Failed("campaign offer changed during calculation")
+                    input_changed_streak = 0
+                    rec_kind = (checked.get("recommendation") or {}).get("kind") or ""
+                    if (checked["screen"] == report["screen"] and not checked.get("planned_tap")
+                            and rec_kind.startswith("wait")):
+                        offer_mismatch_streak = 0
+                        continue
+                    same_tap = _same_planned_tap(report, checked)
+                    if (
+                        checked
+                        and checked["screen"] == report["screen"]
+                        and checked.get("planned_tap")
+                        and (before != session["keys"] or not same_tap)
+                    ):
+                        offer_mismatch_streak += 1
+                        if offer_mismatch_streak < 2 and attempt < 5:
                             continue
-                        checked = {"screen": produce.inspect_produce_screen(fresh, guard=guard).kind
-                                   if hasattr(fresh, "elements") else report["screen"]}
-                    if (input_changed or before != session["keys"] or checked["screen"] != report["screen"]
-                            or not _same_planned_tap(report, checked)):
-                        if guard.classify(fresh).dangerous or checked["screen"] == "danger":
-                            raise Failed("campaign offer changed during calculation")
-                        screen_info = dict(checked.get("screen_info") or {})
-                        screen_info.setdefault("kind", checked["screen"])
-                        screen_info.setdefault("summary", "")
-                        return fresh, {
-                            "screen": checked["screen"],
-                            "screen_info": screen_info,
-                            "parsed": checked.get("parsed", {}),
-                            "recommendation": {
-                                "action": "wait_offer_changed",
-                                "reason": "campaign offer changed during calculation",
-                            },
-                            "planned_tap": None,
-                        }
-                    view, report = fresh, checked
+                    break
+                if input_changed:
+                    if replan < _INPUT_CHANGE_REPLAN_LIMIT:
+                        await run.step(
+                            f"campaign inputs changed during calculation, re-planning on fresh screen "
+                            f"({replan + 1}/{_INPUT_CHANGE_REPLAN_LIMIT})"
+                        )
+                        view = fresh
+                        continue
+                    checked = {"screen": produce.inspect_produce_screen(fresh, guard=guard).kind
+                               if hasattr(fresh, "elements") else report["screen"]}
+                if (input_changed or before != session["keys"] or checked["screen"] != report["screen"]
+                        or not _same_planned_tap(report, checked)):
+                    if guard.classify(fresh).dangerous or checked["screen"] == "danger":
+                        raise Failed("campaign offer changed during calculation")
+                    screen_info = dict(checked.get("screen_info") or {})
+                    screen_info.setdefault("kind", checked["screen"])
+                    screen_info.setdefault("summary", "")
+                    return fresh, {
+                        "screen": checked["screen"],
+                        "screen_info": screen_info,
+                        "parsed": checked.get("parsed", {}),
+                        "recommendation": {
+                            "action": "wait_offer_changed",
+                            "reason": "campaign offer changed during calculation",
+                        },
+                        "planned_tap": None,
+                    }
+                view, report = fresh, checked
             commit_trial(state, trial)
             return view, report
     finally:

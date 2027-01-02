@@ -866,21 +866,27 @@ def test_scout_fast_static_screen_check_and_fallbacks():
             scene=unexpected_scene,
             step=step,
         )
-        old_view = NS(ts=1.0, danger=False)
+        from gk.agent.scene import El
+
+        anchor_els = [
+            El("text", (0.50, 0.08, 0.10, 0.03), "150"),
+            El("button", (0.35, 0.80, 0.30, 0.10), "カスタマイズ", "primary"),
+        ]
+        old_view = NS(ts=1.0, danger=False, dialog=None, elements=anchor_els)
         with patch.object(produce, "_scout_live_scene", scout_fn):
             out_view, rep = asyncio.run(terminal.scout(run_static, old_view, state, 32, guard))
         assert out_view is old_view
         assert rep["planned_tap"]["label"] == "カスタマイズ"
         assert len(scout_calls) == 1 and scene_calls == []
 
-        # 2. Changed screen (thumb_diff >= 1.2) falls back to full fresh run.scene + second parse.
+        # 2. Changed screen (global scrim / UI diff >= 1.2) falls back to full fresh run.scene + second parse.
         frames_changed = [img_a, img_b]
         scout_calls.clear()
         scene_calls.clear()
 
         async def read_fresh(want, what):
             scene_calls.append(what)
-            v = NS(ts=time.time() + 1.0, danger=False)
+            v = NS(ts=time.time() + 1.0, danger=False, dialog=None, elements=anchor_els)
             assert want(v)
             return v
 
@@ -906,7 +912,7 @@ def test_scout_fast_static_screen_check_and_fallbacks():
 
         # 4. Dangerous guard on static screen never takes the fast path (re-reads and raises Failed).
         frames_danger = [img_a, img_a.copy()]
-        danger_view = NS(ts=1.0, danger=True)
+        danger_view = NS(ts=1.0, danger=True, dialog=None, elements=anchor_els)
 
         async def read_danger(want, what):
             v = NS(ts=time.time() + 1.0, danger=True)
@@ -5338,3 +5344,207 @@ def test_w17_training_deck_actions_budget_effort_floor_and_training_used(monkeyp
         assert len(req_w9["seeds"]) == 16
         assert "adaptive_max_seeds" not in req_w9
         assert "training_used" not in req_w9
+
+
+def _make_static_ui_fixture():
+    """Build a synthetic 540x960 BGR frame, View, and report with top HUD + bottom offers."""
+    import numpy as np
+    from gk.agent.scene import El, View
+
+    frame = np.full((960, 540, 3), 120, dtype=np.uint8)
+    # Paint distinct HUD & offer regions so diffs/dims are unambiguous.
+    # Top HUD stamina (cy < 0.16)
+    frame[48:78, 240:320] = (220, 220, 220)
+    # Top HUD P-points (cy < 0.16)
+    frame[82:112, 270:340] = (240, 230, 200)
+    # Bottom offer tiles & primary confirm button
+    frame[620:760, 40:180] = (180, 140, 90)
+    frame[620:760, 200:340] = (90, 180, 140)
+    frame[800:865, 180:360] = (40, 140, 245)  # orange primary button
+
+    view = View(
+        [
+            El("text", (240 / 540, 48 / 960, 80 / 540, 30 / 960), "24/32"),
+            El("text", (270 / 540, 82 / 960, 70 / 540, 30 / 960), "590"),
+            El("tile", (40 / 540, 620 / 960, 140 / 540, 140 / 960), "ハイタッチ", tile_class="card"),
+            El("tile", (200 / 540, 620 / 960, 140 / 540, 140 / 960), "存在感", tile_class="card"),
+            El("button", (180 / 540, 800 / 960, 180 / 540, 65 / 960), "受け取る", "primary"),
+        ],
+        ts=1.0,
+        size=(540, 960),
+    )
+    report = {
+        "screen": "card_pick",
+        "planned_tap": {"label": "受け取る", "point": [270 / 540, 832.5 / 960]},
+    }
+    return frame, view, report
+
+
+def test_ui_regions_static_allows_animated_3d_center_and_fails_closed_on_ui_or_scrim():
+    import numpy as np
+    from gk.agent.scene import El, View
+
+    pre, view, report = _make_static_ui_fixture()
+    safe_guard = NS(classify=lambda v: NS(dangerous=False))
+    danger_guard = NS(classify=lambda v: NS(dangerous=True))
+
+    # 1. Positive control: dramatic animated 3D idol center background (zero-mean checkerboard
+    #    flip of +/-80 across 260x360 center pixels) with untouched UI/HUD/offer regions.
+    post_anim = pre.copy()
+    yy, xx = np.indices((360, 260))
+    pattern = np.where((yy + xx) % 2 == 0, 200, 40).astype(np.uint8)
+    post_anim[200:560, 140:400, 0] = pattern
+    post_anim[200:560, 140:400, 1] = np.roll(pattern, 1, axis=1)
+    post_anim[200:560, 140:400, 2] = 240 - pattern
+    # Full-frame mean abs diff would have been >> 1.2 (~14.5), yet anchor-masked check stays True.
+    assert float(np.abs(pre.astype(np.int16) - post_anim.astype(np.int16)).mean()) > 10.0
+    assert terminal._ui_regions_static(pre, post_anim, view, report, guard=safe_guard) is True
+    assert terminal._ui_regions_static(pre, post_anim, view, report) is True
+
+    # 2. Negative control: dark modal scrim (full-frame dim).
+    post_scrim = (pre.astype(np.float32) * 0.55).astype(np.uint8)
+    assert terminal._ui_regions_static(pre, post_scrim, view, report, guard=safe_guard) is False
+
+    # 3. Negative control: background-only dark scrim outside all UI boxes shifting global luma >= 6.0.
+    post_bg_scrim = pre.copy()
+    post_bg_scrim[160:600, :] = np.maximum(0, post_bg_scrim[160:600, :].astype(np.int16) - 25).astype(np.uint8)
+    assert terminal._ui_regions_static(pre, post_bg_scrim, view, report, guard=safe_guard) is False
+
+    # 4. Negative control: HUD P-point digit change inside top HUD box (cy < 0.16).
+    post_hud = pre.copy()
+    post_hud[88:106, 285:325] = (40, 40, 40)
+    assert terminal._ui_regions_static(pre, post_hud, view, report, guard=safe_guard) is False
+
+    # 5. Negative control: offer tile change inside a card offer box.
+    post_tile = pre.copy()
+    post_tile[640:740, 60:160] = (60, 60, 220)
+    assert terminal._ui_regions_static(pre, post_tile, view, report, guard=safe_guard) is False
+
+    # 6. Negative control: planned_tap button dims/shifts (orange primary -> gray dim).
+    post_tap_dim = pre.copy()
+    post_tap_dim[800:865, 180:360] = (140, 140, 140)
+    assert terminal._ui_regions_static(pre, post_tap_dim, view, report, guard=safe_guard) is False
+
+    # 7. Negative control: planned_tap targeting a non-HUD text element below y=0.16 catches change.
+    text_choice_view = View(
+        list(view.elements) + [El("text", (80 / 540, 480 / 960, 380 / 540, 50 / 960), "映画館に行こうかと")],
+        ts=1.0,
+        size=(540, 960),
+    )
+    text_tap_report = {
+        "screen": "event_choice",
+        "planned_tap": {"label": "映画館に行こうかと", "point": [270 / 540, 505 / 960]},
+    }
+    post_choice_shift = pre.copy()
+    post_choice_shift[485:525, 100:440] = (200, 180, 160)
+    assert terminal._ui_regions_static(pre, post_choice_shift, text_choice_view, text_tap_report, guard=safe_guard) is False
+
+    # 8. Negative control: planned_tap with point not backed by any element box fails closed.
+    unbacked_report = {
+        "screen": "card_pick",
+        "planned_tap": {"label": "phantom", "point": [0.95, 0.50]},
+    }
+    assert terminal._ui_regions_static(pre, pre.copy(), view, unbacked_report, guard=safe_guard) is False
+
+    # 9. Negative control: view.dialog present fails closed even with identical frames.
+    dialog_view = View(
+        list(view.elements) + [El("dialog", (0.05, 0.35, 0.90, 0.40), "確認")],
+        ts=1.0,
+        size=(540, 960),
+    )
+    assert terminal._ui_regions_static(pre, pre.copy(), dialog_view, report, guard=safe_guard) is False
+
+    # 10. Negative control: guard.classify(view).dangerous fails closed.
+    assert terminal._ui_regions_static(pre, pre.copy(), view, report, guard=danger_guard) is False
+
+    # 11. Negative control: fewer than 2 UI anchor boxes fails closed.
+    one_anchor_view = View([view.elements[-1]], ts=1.0, size=(540, 960))
+    assert terminal._ui_regions_static(pre, pre.copy(), one_anchor_view, report, guard=safe_guard) is False
+
+    # 12. Negative control: missing or shape-mismatched frames fail closed.
+    assert terminal._ui_regions_static(None, pre, view, report, guard=safe_guard) is False
+    assert terminal._ui_regions_static(pre, None, view, report, guard=safe_guard) is False
+    assert terminal._ui_regions_static(pre, pre[:100, :100], view, report, guard=safe_guard) is False
+
+
+def test_scout_skips_fresh_scene_on_animated_center_and_falls_back_on_ui_change():
+    import asyncio
+    import time
+    import numpy as np
+    from gk.agent import produce
+
+    pre, view, base_report = _make_static_ui_fixture()
+    post_anim = pre.copy()
+    yy, xx = np.indices((360, 260))
+    pattern = np.where((yy + xx) % 2 == 0, 200, 40).astype(np.uint8)
+    post_anim[200:560, 140:400, 0] = pattern
+    post_anim[200:560, 140:400, 1] = 240 - pattern
+    post_hud_changed = pre.copy()
+    post_hud_changed[88:106, 285:325] = (30, 30, 30)
+
+    def run_case(frames_seq):
+        scene_calls = 0
+        eval_calls = 0
+        idx = {"n": 0}
+
+        def grab():
+            f = frames_seq[min(idx["n"], len(frames_seq) - 1)]
+            idx["n"] += 1
+            return f
+
+        async def read_scene(want, what):
+            nonlocal scene_calls
+            scene_calls += 1
+            fresh = NS(
+                ts=time.time() + 1.0 + scene_calls * 0.01,
+                elements=view.elements,
+                dialog=None,
+            )
+            assert want(fresh)
+            return fresh
+
+        async def step(text):
+            pass
+
+        def fake_terminal(master_dir, rules_dir, request, setup, model):
+            nonlocal eval_calls
+            eval_calls += 1
+            return {"ranked": []}
+
+        async def fake_scout_live(run, v, trial, deals, guard):
+            await asyncio.to_thread(terminal.evaluate, trial, [{"kind": "save"}], deals)
+            return dict(base_report)
+
+        state = ProduceState(
+            "w78l1-static",
+            terminal_version=1,
+            p_points=590,
+            growth_reading={"growth_pct": {"vo": 20, "da": 21, "vi": 22}},
+        )
+        guard = NS(classify=lambda v: NS(dangerous=False))
+        run = NS(
+            service=NS(grabber=NS(grab=grab)),
+            scene=read_scene,
+            step=step,
+        )
+        with (
+            patch.object(terminal, "setup_for", return_value={}),
+            patch.object(terminal._rust, "resolve_policy_model", return_value=object()),
+            patch.object(terminal._rust, "load", return_value=_stub_rust(produce_terminal=fake_terminal)),
+            patch.object(produce, "_scout_live_scene", fake_scout_live),
+        ):
+            out_view, out_report = asyncio.run(terminal.scout(run, view, state, 16, guard))
+        return scene_calls, eval_calls, out_view, out_report
+
+    # Animated center background: 0 fresh run.scene() calls, 1 eval call (0 re-plans).
+    scene_calls, eval_calls, out_view, out_report = run_case([pre, post_anim])
+    assert scene_calls == 0
+    assert eval_calls == 1
+    assert out_view is view
+    assert out_report["planned_tap"] == base_report["planned_tap"]
+
+    # Changed HUD P-point digits: fails closed -> runs fresh run.scene() verification.
+    scene_calls2, eval_calls2, out_view2, _ = run_case([pre, post_hud_changed])
+    assert scene_calls2 == 1
+    assert eval_calls2 == 1
+    assert out_view2.ts > view.ts

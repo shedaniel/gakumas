@@ -247,7 +247,7 @@ def test_scout_passes_farm_budget_to_planner_thread(monkeypatch):
         farm.refresh(trial, {"passes": 6, "seeds_evaluated": 8})
         return {"screen": "week_schedule"}
 
-    monkeypatch.setattr(terminal, "_grab_thumb", AsyncMock(return_value=None))
+    monkeypatch.setattr(terminal, "_grab_frame", AsyncMock(return_value=None))
     monkeypatch.setattr(produce, "_scout_live_scene", plan)
     s = state()
     asyncio.run(terminal.scout(NS(), View([], ts=1), s, 8, produce.ProduceGuard()))

@@ -156,19 +156,40 @@ struct Setup {
     battle_policy: Option<BattlePolicyMode>,
 }
 
-/// Restore a recorded setup using its original support levels and memory identities
+/// Resolved formation loadout ready to apply onto a [`ProduceSimConfig`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RestoredSetup {
+    pub support: SupportLoadout,
+    pub challenge: Option<ChallengeLoadout>,
+    pub producer_level: u32,
+    pub plan_weights: Option<PlanWeights>,
+    pub battle_policy: Option<BattlePolicyMode>,
+}
+
+impl RestoredSetup {
+    /// Apply all resolved loadout fields onto `config`.
+    pub fn apply(&self, config: &mut ProduceSimConfig) {
+        config.support = Some(self.support.clone());
+        config.challenge = self.challenge.clone();
+        config.producer_level = self.producer_level;
+        config.plan_weights = self.plan_weights;
+        config.battle_policy = self.battle_policy;
+    }
+}
+
+/// Resolve a recorded setup using its original support levels and memory identities
 /// from an already-loaded [`crate::loadout::Inventory`].
-pub fn restore_setup_with_inventory(
+pub fn resolve_setup_with_inventory(
     env: &ProduceSimEnv,
     inv: &crate::loadout::Inventory,
-    config: &mut ProduceSimConfig,
+    idol: &str,
     json: &str,
-) -> Result<(), ProduceError> {
+) -> Result<RestoredSetup, ProduceError> {
     let setup: Setup = parse(json)?;
     let info = env
         .master
-        .idol_plan(&config.idol)
-        .filter(|_| setup.idol == config.idol)
+        .idol_plan(idol)
+        .filter(|_| setup.idol == idol)
         .ok_or_else(|| InvalidConfig("setup idol mismatch".into()))?;
     let cats = env
         .catalogs
@@ -202,15 +223,40 @@ pub fn restore_setup_with_inventory(
         }
         spec.memories.push(mem);
     }
-    config.support = Some(build_loadout(cats, &spec, &info.plan)?);
-    config.challenge = if setup.challenge.is_empty() {
-        None
-    } else {
-        Some(ChallengeLoadout::from_items(setup.challenge, info))
-    };
-    config.producer_level = setup.producer_level;
-    config.plan_weights = setup.plan_weights;
-    config.battle_policy = setup.battle_policy;
+    Ok(RestoredSetup {
+        support: build_loadout(cats, &spec, &info.plan)?,
+        challenge: if setup.challenge.is_empty() {
+            None
+        } else {
+            Some(ChallengeLoadout::from_items(setup.challenge, info))
+        },
+        producer_level: setup.producer_level,
+        plan_weights: setup.plan_weights,
+        battle_policy: setup.battle_policy,
+    })
+}
+
+/// Resolve a recorded setup using its original support levels and memory identities.
+pub fn resolve_setup(
+    env: &ProduceSimEnv,
+    inventory: &std::path::Path,
+    idol: &str,
+    json: &str,
+) -> Result<RestoredSetup, ProduceError> {
+    let inv = crate::loadout::Inventory::load(inventory)?;
+    resolve_setup_with_inventory(env, &inv, idol, json)
+}
+
+/// Restore a recorded setup using its original support levels and memory identities
+/// from an already-loaded [`crate::loadout::Inventory`].
+pub fn restore_setup_with_inventory(
+    env: &ProduceSimEnv,
+    inv: &crate::loadout::Inventory,
+    config: &mut ProduceSimConfig,
+    json: &str,
+) -> Result<(), ProduceError> {
+    let restored = resolve_setup_with_inventory(env, inv, &config.idol, json)?;
+    restored.apply(config);
     Ok(())
 }
 
