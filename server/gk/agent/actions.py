@@ -327,14 +327,23 @@ _ANNOUNCEMENT_FORBIDDEN_BUTTON_CUES: tuple[str, ...] = (
     "使う",
     "回復",
 )
+_ANNOUNCEMENT_CURRENCY_CHARS: tuple[str, ...] = ("¥", "￥", "$", "円")
 _ANNOUNCEMENT_BASE_CUES: frozenset[str] = frozenset({"ガシャ"})
 _ANNOUNCEMENT_TABBED_BANNER_CUES: frozenset[str] = frozenset({"ガシャ", "ジュエル", "ショップ"})
+_ANNOUNCEMENT_TABBED_HEADLINE_CUES: frozenset[str] = frozenset({"ショップ", "ジュエル"})
+_ANNOUNCEMENT_NON_BARE_JEWEL_CUES: tuple[str, ...] = tuple(
+    cue for cue in ap_drink._JEWEL_CUES if cue != "ジュエル"
+)
 _ANNOUNCEMENT_BASE_DANGER: frozenset[tuple[str, str]] = frozenset({("gacha", "ガシャ")})
 _ANNOUNCEMENT_TABBED_BANNER_DANGER: frozenset[tuple[str, str]] = frozenset({
     ("gacha", "ガシャ"),
     ("jewel_spend", "ジュエル"),
     ("premium_shop", "ショップ"),
 })
+
+
+def _has_non_bare_jewel_cue(text: str) -> bool:
+    return any(cue.upper() in text for cue in _ANNOUNCEMENT_NON_BARE_JEWEL_CUES)
 
 
 def _has_announcement(v: View) -> bool:
@@ -345,8 +354,8 @@ def _has_announcement(v: View) -> bool:
     )
 
 
-def _has_announcement_tabs(v: View, d: El, close: El) -> bool:
-    """True when `v` shows the authentic お知らせ sheet tab bar (`不具合` and `PR`) inside `d` above `close`."""
+def _announcement_tabs_top(v: View, d: El, close: El) -> float | None:
+    """Return the top y coordinate of the authentic お知らせ tab bar (`不具合` and `PR`) inside `d` above `close`, or None."""
     tabs = [
         e for e in v.elements
         if e.kind in ("text", "button")
@@ -356,11 +365,28 @@ def _has_announcement_tabs(v: View, d: El, close: El) -> bool:
     ]
     bug_tabs = [e for e in tabs if norm(e.text) == "不具合"]
     pr_tabs = [e for e in tabs if norm(e.text).upper() == "PR"]
-    return any(
-        bug.cx < pr.cx and abs(bug.cy - pr.cy) <= d.h * 0.06
+    pairs = [
+        min(bug.y0, pr.y0)
         for bug in bug_tabs
         for pr in pr_tabs
-    )
+        if bug.cx < pr.cx and abs(bug.cy - pr.cy) <= d.h * 0.06
+    ]
+    return min(pairs) if pairs else None
+
+
+def _is_tabbed_announcement_headline_card(b: El, d: El, tabs_top: float, bt: str) -> bool:
+    """True when `b` is a full-width non-primary passive news headline card strictly above the tab bar."""
+    if b.state == "primary":
+        return False
+    if not (d.x0 <= b.x0 < d.cx < b.x1 <= d.x1 and b.w >= d.w * 0.75):
+        return False
+    if not (d.y0 < b.y0 and b.y1 < tabs_top):
+        return False
+    if bt in _ANNOUNCEMENT_TABBED_HEADLINE_CUES or bt.endswith(("へ", "ヘ")):
+        return False
+    if any(sym in b.text or sym in bt for sym in _ANNOUNCEMENT_CURRENCY_CHARS):
+        return False
+    return True
 
 
 def _announcement_close_button(v: View) -> El | None:
@@ -377,15 +403,18 @@ def _announcement_close_button(v: View) -> El | None:
             or not 0 < close.h < d.h or not close.y0 - close.h <= d.y1 <= close.y1
             or any(b is not close and b.cy >= close.y0 for b in v.dialog_buttons())):
         return None
-    has_tabs = _has_announcement_tabs(v, d, close)
+    tabs_top = _announcement_tabs_top(v, d, close)
+    has_tabs = tabs_top is not None
     allowed_danger = _ANNOUNCEMENT_TABBED_BANNER_DANGER if has_tabs else _ANNOUNCEMENT_BASE_DANGER
     report = produce_guard.classify_danger(v)
     if report.dangerous and (
         not report.matches or any((m.category, m.pattern) not in allowed_danger for m in report.matches)
     ):
         return None
-    # Non-close buttons must never carry spend/confirm/shop/jewel/price/gacha-action cues
-    # (only the exact bare 「ガシャ」 category tag pill is tolerated on news cards).
+    # Non-close buttons must never carry spend/confirm/price/gacha-action cues.
+    # Only the exact bare 「ガシャ」 category tag pill is tolerated unconditionally;
+    # on verified tabbed sheets, full-width non-primary passive news headline cards
+    # strictly above the tab bar may passively mention 「ショップ」 or 「ジュエル」.
     for b in v.all("button"):
         if b is close or not b.text:
             continue
@@ -393,9 +422,17 @@ def _announcement_close_button(v: View) -> El | None:
         if bt == "ガシャ":
             continue
         if (ap_drink._has_currency_price(b.text) or ap_drink._has_currency_price(bt)
-                or ap_drink._has_jewel_cue(bt)
-                or any(cue.upper() in bt for cue in _RANKING_PT_FORBIDDEN_CUES)
                 or any(cue.upper() in bt for cue in _ANNOUNCEMENT_FORBIDDEN_BUTTON_CUES)):
+            return None
+        if tabs_top is not None and _is_tabbed_announcement_headline_card(b, d, tabs_top, bt):
+            if _has_non_bare_jewel_cue(bt):
+                return None
+            btn_allowed_cues = _ANNOUNCEMENT_TABBED_HEADLINE_CUES
+        else:
+            if ap_drink._has_jewel_cue(bt):
+                return None
+            btn_allowed_cues = frozenset()
+        if any(cue.upper() in bt for cue in _RANKING_PT_FORBIDDEN_CUES if cue not in btn_allowed_cues):
             return None
     labels = [norm(e.text).upper() for e in v.elements if e.text]
     joined = "".join(labels)
@@ -404,7 +441,7 @@ def _announcement_close_button(v: View) -> El | None:
             or ap_drink._has_currency_price(joined)):
         return None
     if has_tabs:
-        if any(cue.upper() in joined for cue in ap_drink._JEWEL_CUES if cue != "ジュエル"):
+        if _has_non_bare_jewel_cue(joined):
             return None
         allowed_cues = _ANNOUNCEMENT_TABBED_BANNER_CUES
     else:
