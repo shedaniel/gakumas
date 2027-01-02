@@ -1824,3 +1824,10 @@ cargo build --release -p gk-produce --bin produce_sim
 python3 tools/kotone_loadout.py target/kotone-76b
 python3 tools/kotone_loadout.py target/kotone-76b --report-only
 ```
+
+Reproduce the [Wave 78J `白線` loadout & rental CRN study](waves/wave-78j.md) (reusing `tools/loadout_crn.py`, read-only on `loadout_hakusen.json`, with 16-seed `--resume` checkpoints):
+
+```sh
+python3 tools/hakusen_loadout_study.py target/wave-78j --workers 4 --nice 10
+python3 tools/hakusen_loadout_study.py target/wave-78j --report-only
+```
