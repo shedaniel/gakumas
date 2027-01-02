@@ -1,5 +1,9 @@
 """End-to-end P-item compiler regressions. No game connection required."""
+import importlib.util
 import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -123,3 +127,96 @@ def test_unsupported_upgrade_conditions_or_other_rewards_stay_partial(name):
     item = rulelang.item_db()[name]
     assert item["status"] == "partial" and not item["item_spec"]["map_trigger"]
     assert compiler.compile_stage({"items": [item["source_text"]]})["rules"]["partial"]
+
+
+def test_checked_in_items_json_preserves_item_spec():
+    """rules/items.json stays synchronized with the Rust P-item parser and preserves item_spec."""
+    db = rulelang.item_db()
+    with_spec = [name for name, entry in db.items() if "item_spec" in entry]
+    assert len(with_spec) >= 300, f"expected >= 300 items with item_spec, got {len(with_spec)}"
+    stale = []
+    for name, stored in db.items():
+        fresh = compiler.compile_item(
+            {"name": stored.get("alias_of", name), "effects": stored["source_text"]},
+            require_parser=True,
+        )
+        if any(stored.get(k) != fresh.get(k) for k in ("rules", "status", "item_spec")):
+            stale.append(name)
+    assert not stale, (
+        f"rules/items.json is stale or missing item_spec for {len(stale)} items "
+        f"(e.g. {stale[:5]}): rebuild gk-py and run tools/exam/compile_rules.py"
+    )
+
+
+def test_regenerating_items_preserves_item_spec_and_fails_closed(monkeypatch, tmp_path):
+    """Regenerating items.json preserves item_spec and refuses silent degradation without gk_py."""
+    mirror_lines = rulelang.item_db()["メイクアップミラー"]["source_text"]
+    master_items = [
+        {"id": "pitem_test_album", "name": "仲良しアルバム", "plan": "フリー", "rarity": "Sr", "lines": ALBUM},
+        {"id": "pitem_test_mirror", "name": "メイクアップミラー", "plan": "フリー", "rarity": "Sr", "lines": mirror_lines},
+    ]
+    _, compiled_master = compiler.compile_master([], master_items)
+    assert compiled_master["仲良しアルバム"]["status"] == "ok"
+    assert compiled_master["仲良しアルバム"]["item_spec"]["map_trigger"] is True
+    assert compiled_master["メイクアップミラー"]["status"] == "ok"
+    assert compiled_master["メイクアップミラー"]["item_spec"]["challenge_path"] == "deck"
+
+    out_path = tmp_path / "items.json"
+    compiler.write_json(out_path, compiled_master)
+    reloaded = json.loads(out_path.read_text())
+    assert reloaded["仲良しアルバム"]["item_spec"] == compiled_master["仲良しアルバム"]["item_spec"]
+    assert reloaded["メイクアップミラー"]["item_spec"] == compiled_master["メイクアップミラー"]["item_spec"]
+
+    zukan = {"kinds": {"card": [], "item": [{"name": "仲良しアルバム", "effects": ALBUM, "type": "フリー", "rarity": "SR"}]}}
+    _, compiled_zukan = compiler.compile_catalogue(zukan)
+    assert compiled_zukan["仲良しアルバム"]["item_spec"] == compiled_master["仲良しアルバム"]["item_spec"]
+
+    # Missing gk_py must fail closed for DB compilers while keeping runtime compile_item tolerant.
+    def missing_ext():
+        raise RuntimeError("gk_py extension not built")
+
+    monkeypatch.setattr(_rust, "load", missing_ext)
+    with pytest.raises(RuntimeError, match="gk_py extension not built"):
+        compiler.require_item_parser()
+    with pytest.raises(RuntimeError, match="gk_py extension not built"):
+        compiler.compile_master([], master_items)
+    with pytest.raises(RuntimeError, match="gk_py extension not built"):
+        compiler.compile_catalogue(zukan)
+    with pytest.raises(RuntimeError, match="gk_py extension not built"):
+        compiler.compile_item({"name": "仲良しアルバム", "effects": ALBUM}, require_parser=True)
+    degraded = compiler.compile_item({"name": "仲良しアルバム", "effects": ALBUM})
+    assert degraded["status"] == "partial" and "item_spec" not in degraded
+
+    # An outdated gk_py missing either P-item export must also fail closed.
+    monkeypatch.setattr(_rust, "load", lambda: SimpleNamespace(parse_p_item=lambda text: None))
+    with pytest.raises(RuntimeError, match="p_item_challenge_path"):
+        compiler.require_item_parser()
+    with pytest.raises(RuntimeError, match="p_item_challenge_path"):
+        compiler.compile_master([], master_items)
+
+    monkeypatch.setattr(_rust, "load", lambda: SimpleNamespace(p_item_challenge_path=lambda name, text: None))
+    with pytest.raises(RuntimeError, match="parse_p_item"):
+        compiler.require_item_parser()
+
+
+def test_compile_rules_cli_fails_closed_without_overwriting(monkeypatch, tmp_path):
+    """tools/exam/compile_rules.py exits non-zero and leaves existing items.json untouched if gk_py is absent."""
+    script = Path(__file__).resolve().parents[3] / "tools" / "exam" / "compile_rules.py"
+    spec = importlib.util.spec_from_file_location("compile_rules_cli", script)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    out_dir = tmp_path / "rules"
+    out_dir.mkdir()
+    sentinel = '{"sentinel": true}\n'
+    (out_dir / "items.json").write_text(sentinel)
+
+    def missing_ext():
+        raise RuntimeError("gk_py extension not built")
+
+    monkeypatch.setattr(_rust, "load", missing_ext)
+    monkeypatch.setattr(sys, "argv", ["compile_rules.py", "--out", str(out_dir)])
+    with pytest.raises(SystemExit, match="cannot compile rules/items.json without Rust P-item parser"):
+        mod.main()
+    assert (out_dir / "items.json").read_text() == sentinel

@@ -71,6 +71,27 @@ def _canonical_lines(lines):
     return lines, ""
 
 
+def require_item_parser():
+    """Load the Rust P-item parser and challenge-path classifier, failing closed if absent.
+
+    Compiling persistent rule DBs (`rules/items.json`) without `gk_py`'s P-item exports
+    would silently strip every `item_spec` and downgrade supported map/Challenge items to
+    `partial`. DB compilers must fail closed rather than emit degraded JSON.
+    """
+    from . import _rust
+
+    mod = _rust.load()
+    parse = getattr(mod, "parse_p_item", None)
+    challenge = getattr(mod, "p_item_challenge_path", None)
+    if parse is None or challenge is None:
+        missing = [name for name, fn in (("parse_p_item", parse), ("p_item_challenge_path", challenge)) if fn is None]
+        raise RuntimeError(
+            f"gk_py extension is missing {', '.join(missing)}; "
+            "rebuild gk-py (cargo build --release -p gk-py or tools/exam/build_rust.py --fast)"
+        )
+    return parse, challenge
+
+
 def item_parser():
     from . import _rust
 
@@ -80,25 +101,29 @@ def item_parser():
         return None
 
 
-def item_description(text, name: str = "") -> dict | None:
+def item_description(text, name: str = "", *, require_parser: bool = False) -> dict | None:
     """Rust P-item grammar. Only complete descriptions return a specification."""
-    parser = item_parser()
-    if parser is None:  # rolling update with an older host extension
-        return None
+    if require_parser:
+        parser, challenge_check = require_item_parser()
+    else:
+        parser = item_parser()
+        if parser is None:  # rolling update with an older host extension
+            return None
+        from . import _rust
+
+        challenge_check = getattr(_rust.load(), "p_item_challenge_path", None)
     raw = parser("".join(text))
     if raw is None:
         return None
     result = json.loads(raw)
     spec = {**result["description"], "map_trigger": result["map"] is not None}
     if name and (spec["hard"] or spec["event"] == "常時"):
-        from . import _rust
-        check = getattr(_rust.load(), "p_item_challenge_path", None)
-        if check and (path := check(name, "".join(text))):
+        if challenge_check and (path := challenge_check(name, "".join(text))):
             spec["challenge_path"] = path
     return spec
 
 
-def compile_item(entry: dict) -> dict:
+def compile_item(entry: dict, *, require_parser: bool = False) -> dict:
     lines = entry.get("effects") or []
     if isinstance(lines, str):
         lines = [lines]
@@ -108,7 +133,7 @@ def compile_item(entry: dict) -> dict:
     rules, text, status = compile_text(canonical)
     spec = None
     if not rules or status == "partial":
-        spec = item_description(canonical, entry.get("name") or name)
+        spec = item_description(canonical, entry.get("name") or name, require_parser=require_parser)
         if spec:
             # Keep existing partial battle implementations. Produce and mixed
             # effects must never leak into the battle as unconditional bonuses.
@@ -256,7 +281,7 @@ def compile_catalogue_drinks(zukan: dict) -> dict[str, dict]:
 
 
 def compile_master(master_cards: list[dict], master_items: list[dict], zukan: dict | None = None,
-                   overrides: dict | None = None) -> tuple[dict[str, dict], dict[str, dict]]:
+                   overrides: dict | None = None, *, require_parser: bool = True) -> tuple[dict[str, dict], dict[str, dict]]:
     """Pinned master extract → (cards, items) rule DBs, attaching icon paths and OCR-name aliases from
     `zukan` (when given) so live perception, P図鑑 and old traces resolve cleanly to the master rules."""
     from .gbench import Pairing
@@ -291,6 +316,8 @@ def compile_master(master_cards: list[dict], master_items: list[dict], zukan: di
 
     # Skip tower stage-gimmick items (shared generic names like 初星ライト（紫）); they live in road.json stage_items
     non_tower = [i for i in master_items if not str(i.get("id") or "").startswith("pitem_tower_001-")]
+    if require_parser and (non_tower or zitems):
+        require_item_parser()
     ipair = Pairing(sorted({i["name"] for i in non_tower}), list(zitems)) if zitems else None
     items: dict[str, dict] = {}
     zukan_matched_items: set[str] = set()
@@ -299,7 +326,7 @@ def compile_master(master_cards: list[dict], master_items: list[dict], zukan: di
             continue
         zname = ipair.get(mi["name"]) if ipair else None
         icon = zitems[zname].get("icon") if zname and zname in zitems else None
-        compiled = compile_item(master_item_entry(mi, icon))
+        compiled = compile_item(master_item_entry(mi, icon), require_parser=require_parser)
         items[mi["name"]] = compiled
         if zname:
             zukan_matched_items.add(zname)
@@ -307,7 +334,7 @@ def compile_master(master_cards: list[dict], master_items: list[dict], zukan: di
                 items[zname] = {**compiled, "alias_of": mi["name"]}
     for zn, ze in zitems.items():
         if zn not in zukan_matched_items and zn not in items:
-            items[zn] = compile_item(ze)
+            items[zn] = compile_item(ze, require_parser=require_parser)
     _link_aliases(cards, {mc["name"] for mc in master_cards})
     # OCR aliases inherit the master's actual search constraint. An SSR
     # having a one-copy deck limit is not sufficient to identify a signature.
@@ -319,7 +346,8 @@ def compile_master(master_cards: list[dict], master_items: list[dict], zukan: di
     return cards, items
 
 
-def compile_catalogue(zukan: dict, overrides: dict | None = None) -> tuple[dict[str, dict], dict[str, dict]]:
+def compile_catalogue(zukan: dict, overrides: dict | None = None,
+                      *, require_parser: bool = True) -> tuple[dict[str, dict], dict[str, dict]]:
     """The P図鑑 scrape → (cards, items) rule DBs. A later duplicate name keeps the first entry."""
     cards: dict[str, dict] = {}
     for e in zukan["kinds"].get("card", []):
@@ -331,7 +359,7 @@ def compile_catalogue(zukan: dict, overrides: dict | None = None) -> tuple[dict[
     items: dict[str, dict] = {}
     for e in zukan["kinds"].get("item", []):
         if e["name"] not in items:
-            items[e["name"]] = compile_item(e)
+            items[e["name"]] = compile_item(e, require_parser=require_parser)
     return cards, items
 
 

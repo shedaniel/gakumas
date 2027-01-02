@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 
-from gk.exam import _rust, compiler, master, resolve, rulelang  # noqa: E402
+from gk.exam import compiler, master, resolve, rulelang  # noqa: E402
 
 
 def category(item):
@@ -28,8 +28,10 @@ def counts(rows):
 
 
 def audit():
-    if not hasattr(_rust.load(), "p_item_challenge_path"):
-        raise SystemExit("Rebuild gk-py with the P-item parser first.")
+    try:
+        compiler.require_item_parser()
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
     if reason := master.stale(master.load_road()):
         raise SystemExit(reason)
     items = json.loads((master.master_dir() / "items.json").read_text())

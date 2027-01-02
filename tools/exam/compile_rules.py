@@ -18,7 +18,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "server"))
 
 from gk.exam.compiler import (  # noqa: E402
-    compile_catalogue, compile_catalogue_drinks, compile_master, compile_master_drinks, compile_stage, write_json,
+    compile_catalogue, compile_catalogue_drinks, compile_master, compile_master_drinks, compile_stage,
+    require_item_parser, write_json,
 )
 from gk.exam.effects import zukan_path  # noqa: E402
 from gk.exam.master import master_dir  # noqa: E402
@@ -34,6 +35,10 @@ def main() -> None:
     ap.add_argument("--stages")
     ap.add_argument("--partial", action="store_true")
     a = ap.parse_args()
+    try:
+        require_item_parser()
+    except RuntimeError as exc:
+        raise SystemExit(f"cannot compile rules/items.json without Rust P-item parser: {exc}") from exc
     out = Path(a.out)
     zp = Path(a.zukan or zukan_path())
     zukan = json.loads(zp.read_text()) if zp.is_file() else None
@@ -68,7 +73,8 @@ def main() -> None:
     dbs = [("cards", cards), ("items", items)] + ([("drinks", drinks)] if drinks is not None else [])
     for what, db in dbs:
         n = collections.Counter(e["status"] for e in db.values())
-        print(f"{what}: {len(db)} — ok {n['ok']}, partial {n['partial']}, override {n['override']}")
+        extra = f", item_spec {sum('item_spec' in e for e in db.values())}" if what == "items" else ""
+        print(f"{what}: {len(db)} — ok {n['ok']}, partial {n['partial']}, override {n['override']}{extra}")
     missing = [n for n in overrides if not n.startswith("_") and n not in known_names]
     if missing:
         print("overrides for names not in the catalogue:", ", ".join(missing))

@@ -137,3 +137,40 @@ test("Challenge items without generic map triggers retain their separate simulat
   assert.equal(items["初星ネクタイ（橙）"].item_spec.challenge_path, undefined);
   assert.equal(items["初星ネクタイ（橙）"].status, "partial");
 });
+
+test("checked-in server/gk/exam/rules/items.json parses with item_spec for Inventory and Zukan", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { StageItem } = await import("../src/lib/rules.ts");
+  const path = new URL("../../server/gk/exam/rules/items.json", import.meta.url);
+  const raw = JSON.parse(await readFile(path, "utf8"));
+  const { items } = RuleDb.parse({ items: raw });
+  assert.equal(Object.keys(items).length, Object.keys(raw).length);
+  const withSpec = Object.values(items).filter(entry => entry.item_spec != null);
+  assert.ok(withSpec.length >= 300, `expected >= 300 items with item_spec, got ${withSpec.length}`);
+
+  const album = items["仲良しアルバム"];
+  assert.equal(album.status, "ok");
+  assert.equal(album.item_spec.event, "活動支給・差し入れ選択時");
+  assert.equal(album.item_spec.condition.value, 400);
+  assert.equal(album.item_spec.limit, 2);
+  assert.equal(album.item_spec.limit_scope, "produce");
+  assert.equal(album.item_spec.map_trigger, true);
+  assert.deepEqual(album.item_spec.effects.map(e => [e.op, e.amount]), [["stat", 20], ["heal", 3]]);
+  const stage = StageItem.parse({ ...album, uses_left: [] });
+  assert.deepEqual(stage.item_spec, album.item_spec);
+  assert.equal(itemUses(stage), null);
+
+  assert.equal(items["夏を編んだ影+"].item_spec.map_trigger, false);
+  for (const [name, route] of [
+    ["メイクアップミラー", "deck"],
+    ["はつぼし手鏡（紫）", "school"],
+    ["初星名刺ケース（橙）", "every3"],
+    ["ビジュアルの教科書", "textbook"],
+  ]) {
+    assert.equal(items[name].status, "ok");
+    assert.equal(items[name].item_spec.map_trigger, false);
+    assert.equal(items[name].item_spec.challenge_path, route);
+  }
+  assert.equal(items["初星ネクタイ（橙）"].status, "partial");
+  assert.equal(items["初星ネクタイ（橙）"].item_spec.challenge_path, undefined);
+});
