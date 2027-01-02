@@ -1795,6 +1795,8 @@ The [joint example](../crates/gk-produce/examples/agitato_joint.rs) resolves the
 
 The [driver](../tools/exam/archive/agitato/agitato_joint.py) checks ownership, cap, plan, PLv, unique produce-card matches, config changes and the deterministic histories of eight old controls. It stores a private `design.json` and one full `SEED-ARM.json` per trial. It checks common rival draws after removing each arm's multiplier, exam ranks, termination, grade accounting, grant timing and unique memory copies in exam decks. An upgraded grant can replace a base card. An already upgraded copy adds nothing. The compact JSONL header records the ordered zero-based `arms` triples, benchmark `control` hash, input `hashes`, slot-one `picker` digest and `configs_sha` digest of the ordered configurations. Each subsequent line has `phase`, `seed`, ordered `arms` indices and matching `outcomes` triples of evaluation, failed week (null on pass) and number of late memory grants that changed the deck. Compact replay checks the schedule and selection and recomputes the estimates. Verifying the underlying acquisitions and opponent draws requires the private trials or a fresh simulation.
 
+For reusable multi-idol support, memory, and LB4 rental screening (`Stage 1` 16-seed screen → `Stage 2` 64-seed held-out advisor-budget CRN with `*_COMBO` and `*_COMBO_LIVE` factor separation against the promotion gate), see [`tools/loadout_crn_study.py`](../tools/loadout_crn_study.py) and [Wave 78K](waves/wave-78k.md).
+
 ### What a loadout does in the emulator
 
 `build_loadout(cats, LoadoutSpec {supports, memories}, plan)` → `SupportLoadout`. Support skills are read at the owned level (each skill's highest `levels[]` entry whose `card_level` ≤ the level).

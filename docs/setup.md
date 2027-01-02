@@ -1831,3 +1831,13 @@ Reproduce the [Wave 78J `白線` loadout & rental CRN study](waves/wave-78j.md) 
 python3 tools/hakusen_loadout_study.py target/wave-78j --workers 4 --nice 10
 python3 tools/hakusen_loadout_study.py target/wave-78j --report-only
 ```
+
+Reproduce the [Wave 78K multi-idol loadout & rental study](waves/wave-78k.md)
+(Stage 1 16-seed screen + Stage 2 64-seed held-out advisor-budget CRN on
+`78110000..78110063`, CPU-polite `--workers 4 --nice 10`) without touching live
+`produce/loadout_*.json`:
+
+```sh
+python3 tools/loadout_crn_study.py target/wave-78k --stage all --workers 4 --nice 10
+python3 tools/loadout_crn_study.py target/wave-78k --stage report
+```
