@@ -632,8 +632,12 @@ def test_battle_items_verified_lifecycle_and_fail_closed_invalidation(tmp_path, 
     assert seen_specs[-1].get("items_verified") is True
     assert st.battle_items_verified is True
 
-    # Acquiring a new P-item MUST fail-closed invalidate battle_items_verified -> False.
+    # Wave 78L-2: Acquiring a verified canonical masterdata item preserves battle_items_verified=True.
     st.add_item("はつぼしブレスレット")
+    assert st.battle_items_verified is True
+
+    # Acquiring an unverified/unknown item MUST still fail-closed invalidate battle_items_verified -> False.
+    st.add_item("未登録テストアイテム")
     assert st.battle_items_verified is False
 
     # Battle 3: invalidated -> battle_spec omits items_verified; full scan sets it back to True.

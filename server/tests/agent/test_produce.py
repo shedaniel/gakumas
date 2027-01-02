@@ -30143,3 +30143,276 @@ def test_wave77f_live_paused24_saved_frame_replay(tmp_path: Path, monkeypatch):
     assert len(actions_log) == produce.OVERFLOW_DRINK_MAX_CONSECUTIVE_SCROLLS == 3
     assert all(a[0] == "drag" for a in actions_log)
     assert "stopped safely" in summary_cap
+
+
+def test_battle_items_verified_canonical_preservation_and_fail_closed_clears(tmp_path: Path, monkeypatch):
+    """Wave 78L-2: acquiring a verified canonical masterdata P-item with verified text preserves
+    `state.battle_items_verified`, while unverified items, rejected non-produce items, unrecognized
+    `pitem_popup`, and Midterm completion still fail closed (`battle_items_verified = False`)."""
+    st = produce.ProduceState(
+        run_id="w78l2-items-verified",
+        idol="花海咲季",
+        plan="センス",
+        known_plan="センス",
+        week=2,
+        items=["はつぼし手帳"],
+        battle_items_verified=True,
+    )
+
+    # 1. Verified canonical masterdata item with verified text preserves battle_items_verified=True.
+    st.add_item("はつぼしブレスレット")
+    assert st.battle_items_verified is True
+    assert "はつぼしブレスレット" in st.items
+
+    # 2. Verified `pitem_popup` with canonical item preserves battle_items_verified=True.
+    popup_verified = _view(
+        _el("button", "中間まで 2週", 0.0444, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "審查基准 300", 0.7333, 0.0292, 0.2222, 0.0917, state="secondary"),
+        _el("button", "お嬢様おでかけセット", 0.1056, 0.6594, 0.7889, 0.0448, state="primary"),
+        _el("text", "29/30", 0.4463, 0.0479, 0.1537, 0.0312),
+        _el("text", "400", 0.5093, 0.0833, 0.1019, 0.0302),
+        _el("text", "集中効果のスキルカード獲得時、ボーカルが", 0.1796, 0.7125, 0.687, 0.0271),
+        _el("text", "Pポイント+20", 0.1407, 0.7688, 0.2685, 0.025),
+        _el("text", "(プロデュース中3回)", 0.1944, 0.8271, 0.3315, 0.024),
+        ts=10.0,
+    )
+    info_verified = produce.inspect_produce_screen(popup_verified)
+    assert info_verified.kind == "popup_reward" and "pitem_popup" in info_verified.cues
+    assert info_verified.acquired_item == "お嬢様おでかけセット"
+    rep_verified = produce.scout_scene(popup_verified, st)
+    assert rep_verified["parsed"].get("item") == "お嬢様おでかけセット"
+    assert st.battle_items_verified is True
+    assert "お嬢様おでかけセット" in st.items
+
+    # 3. Rejected non-produce Idol Road/Tower item MUST clear battle_items_verified=False and not be added.
+    st.add_item("初星オブジェ（銀）")
+    assert st.battle_items_verified is False
+    assert "初星オブジェ（銀）" not in st.items
+
+    # 4. Unverified / unknown item MUST clear battle_items_verified=False.
+    st.battle_items_verified = True
+    st.add_item("未登録テストアイテム")
+    assert st.battle_items_verified is False
+
+    # 5. Unrecognized `pitem_popup` (no canonical item name) MUST clear battle_items_verified=False.
+    st.battle_items_verified = True
+    popup_unknown = _view(
+        _el("text", "Pアイテム獲得", 0.20, 0.22, 0.60, 0.05),
+        _el("text", "ターン終了時、スコア+5", 0.15, 0.65, 0.70, 0.06),
+        _el("button", "次へ", 0.35, 0.85, 0.30, 0.06, state="primary"),
+        ts=11.0,
+    )
+    produce.scout_scene(popup_unknown, st)
+    assert st.battle_items_verified is False
+
+    # 6. Midterm exam completion MUST still clear battle_items_verified=False.
+    st.battle_items_verified = True
+    st.week = st.midterm_week
+
+    async def fake_play_battle(r, think, **kwargs):
+        r.battle_result = {
+            "stamina": 20,
+            "max_stamina": 35,
+            "items": list(st.items),
+            "items_scanned": False,
+            "items_skipped": True,
+        }
+        return "CLEAR"
+
+    monkeypatch.setattr(produce.road, "play_battle", fake_play_battle)
+    r = SimpleNamespace(
+        args={},
+        service=SimpleNamespace(cfg=SimpleNamespace(data=tmp_path)),
+        step=lambda *_a, **_kw: asyncio.sleep(0),
+    )
+    asyncio.run(produce._run_battle_handoff(r, st, think=0.1, guard=ProduceGuard(), is_lesson=False))
+    assert st.battle_items_verified is False
+
+    # 7. Unnamed `drink_pick` `confirm_pitem` (`pick=None` or whitespace) MUST fail-closed clear
+    # `battle_items_verified = False` in `produce_play`.
+    lobby_view = _view(
+        _el("button", "プロデュース", 0.30, 0.78, 0.40, 0.07, state="primary"),
+        _el("text", "ミッション", 0.06, 0.88, 0.20, 0.04),
+        ts=19.0,
+    )
+    for bad_pick in (None, "   "):
+        pick_root = tmp_path / f"unnamed-pitem-{bad_pick!r}"
+        pitem_view = _view(
+            _el("text", "Pアイテム獲得", 0.20, 0.12, 0.60, 0.05),
+            _el("button", "受け取る", 0.35, 0.85, 0.30, 0.06, state="primary"),
+            ts=20.0,
+        )
+        orig_scout = produce._scout_live_scene
+        step_n = [0]
+
+        async def fake_scene_pitem(*_a, **_kw):
+            step_n[0] += 1
+            return lobby_view if step_n[0] == 1 else pitem_view
+
+        async def fake_scout_pitem(rr, vv, state, deals, guard):
+            if vv is lobby_view:
+                return await orig_scout(rr, vv, state, deals, guard)
+            state.battle_items_verified = True
+            return {
+                "screen": "drink_pick",
+                "screen_info": {"cues": ["pitem"], "summary": "drink_pick"},
+                "parsed": {},
+                "recommendation": {"action": "confirm_pitem", "pick": bad_pick},
+                "planned_tap": {"label": "受け取る", "point": [0.50, 0.88], "reason": "confirm selected P-item"},
+            }
+
+        monkeypatch.setattr(produce, "_scout_live_scene", fake_scout_pitem)
+        monkeypatch.setattr(produce, "nap", lambda *_a, **_kw: asyncio.sleep(0))
+        r_pick = SimpleNamespace(
+            args={"idol": "花海咲季", "plan": "センス", "dry_run": "0", "max_steps": "2"},
+            service=SimpleNamespace(cfg=SimpleNamespace(data=pick_root), reader=None),
+            tapped_at=0.0,
+            scene=fake_scene_pitem,
+            tap=lambda *_a, **_kw: asyncio.sleep(0),
+            step=lambda *_a, **_kw: asyncio.sleep(0),
+        )
+        summary_pick = asyncio.run(produce.produce_play(r_pick))
+        assert "reached max_steps=2" in summary_pick
+        saved_pick = sorted((pick_root / "produce" / "runs").glob("*.json"))[-1]
+        snap_pick = json.loads(saved_pick.read_text(encoding="utf-8"))
+        assert snap_pick["battle_items_verified"] is False
+        monkeypatch.setattr(produce, "_scout_live_scene", orig_scout)
+
+
+def test_save_run_flush_snapshot_false_and_wait_kind_coalescing(tmp_path: Path, monkeypatch):
+    """Wave 78L-2: `save_run(flush_snapshot=False)` skips `.json` rewrite while appending `.jsonl`
+    synchronously, and `produce_play` passes `flush_snapshot=False` only on repeated unchanged
+    `wait_kind` polls (flushing on 1st, 5th, and immediately on exit/tap/state change)."""
+    st = produce.ProduceState(run_id="w78l2-save-run", idol="花海咲季", plan="センス", week=1)
+    ev1 = {"step": 1, "screen": "unknown", "wait_kind": "loading/transition"}
+    ev2 = {"step": 2, "screen": "unknown", "wait_kind": "loading/transition"}
+
+    st.history.append(ev1)
+    json_path = produce.save_run(tmp_path, st, ev1)
+    jsonl_path = json_path.with_suffix(".jsonl")
+    snap_before = json_path.read_text(encoding="utf-8")
+    assert len(jsonl_path.read_text(encoding="utf-8").splitlines()) == 1
+
+    st.history.append(ev2)
+    produce.save_run(tmp_path, st, ev2, flush_snapshot=False)
+    # `.json` snapshot was NOT rewritten, while `.jsonl` received ev2 synchronously.
+    assert json_path.read_text(encoding="utf-8") == snap_before
+    lines = [json.loads(line) for line in jsonl_path.read_text(encoding="utf-8").splitlines()]
+    assert [row["step"] for row in lines] == [1, 2]
+
+    # End-to-end `produce_play`: 1 `lobby` tap + 7 unchanged `loading/transition` polls +
+    # 1 `in-produce transition` poll (wait_kind change) then max_steps exit.
+    # Expected flush pattern on loading polls 1..7: [True, False, False, False, True, False, False],
+    # followed by True on wait_kind change and True on final max_steps exit (all JSONL rows appended).
+    run_root = tmp_path / "play"
+    flush_log: list[tuple[int | None, str | None, bool]] = []
+    orig_save_run = produce.save_run
+
+    def spy_save_run(data_dir: Path, state: produce.ProduceState, event=None, *, flush_snapshot: bool = True):
+        flush_log.append(((event or {}).get("step"), (event or {}).get("wait_kind"), flush_snapshot))
+        return orig_save_run(data_dir, state, event, flush_snapshot=flush_snapshot)
+
+    monkeypatch.setattr(produce, "save_run", spy_save_run)
+    monkeypatch.setattr(produce, "UNKNOWN_LOADING_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "UNKNOWN_RETRY_SLEEP_S", 0.0)
+    monkeypatch.setattr(produce, "_wait_frame_change_or_settle", lambda *_a, **_kw: asyncio.sleep(0, result=None))
+    monkeypatch.setattr(produce, "nap", lambda *_a, **_kw: asyncio.sleep(0))
+
+    ts_counter = [100.0]
+
+    async def fake_scene(*_a, **_kw):
+        ts_counter[0] += 1.0
+        idx = int(ts_counter[0] - 100.0)
+        if idx == 1:
+            return _view(
+                _el("button", "プロデュース", 0.30, 0.78, 0.40, 0.07, state="primary"),
+                _el("text", "ミッション", 0.06, 0.88, 0.20, 0.04),
+                ts=ts_counter[0],
+            )
+        if idx <= 8:
+            return _view(_el("text", "NOW LOADING", 0.3, 0.45, 0.4, 0.05), ts=ts_counter[0])
+        return _view(_el("text", "中間まで 8週", 0.05, 0.04, 0.25, 0.04), ts=ts_counter[0])
+
+    fake_r = SimpleNamespace(
+        args={"idol": "花海咲季", "plan": "センス", "dry_run": "0", "max_steps": "9"},
+        service=SimpleNamespace(cfg=SimpleNamespace(data=run_root), reader=None),
+        tapped_at=0.0,
+        scene=fake_scene,
+        tap=lambda *_a, **_kw: asyncio.sleep(0),
+        step=lambda *_a, **_kw: asyncio.sleep(0),
+    )
+    summary = asyncio.run(produce.produce_play(fake_r))
+    assert "reached max_steps=9" in summary
+    # Step 1 (lobby tap) MUST flush.
+    tap_flushes = [fl for step, wk, fl in flush_log if step == 1 and wk is None]
+    assert tap_flushes == [True]
+    # Repeated unchanged loading polls 1..7 coalesce `.json` flushes to 1st and 5th poll only.
+    poll_flushes = [fl for step, wk, fl in flush_log if step is not None and wk == "loading/transition"]
+    assert poll_flushes == [True, False, False, False, True, False, False]
+    # Changing wait_kind (`loading/transition` -> `in-produce transition`) MUST flush immediately.
+    hud_flushes = [fl for step, wk, fl in flush_log if step is not None and wk == "in-produce transition"]
+    assert hud_flushes == [True]
+    # Initial start save and final max_steps save MUST both flush `.json`.
+    assert flush_log[0][2] is True
+    assert flush_log[-1][2] is True
+    jsonl_files = sorted((run_root / "produce" / "runs").glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+    assert len(jsonl_files) == 1
+    assert len(jsonl_files[0].read_text(encoding="utf-8").splitlines()) == 9
+    json_files = list((run_root / "produce" / "runs").glob("*.json"))
+    assert len(json_files) == 1
+    final_snap = json.loads(json_files[0].read_text(encoding="utf-8"))
+    assert final_snap["status"] == "max_steps" and len(final_snap["history"]) == 9
+
+    # Animation-skip tap during repeated `in-produce transition` polls MUST flush `.json` on the
+    # tapping step itself (`skip is None` required for `wait_eligible`).
+    anim_root = tmp_path / "anim-skip"
+    flush_log.clear()
+    ts_anim = [200.0]
+
+    async def fake_scene_anim(*_a, **_kw):
+        ts_anim[0] += 1.0
+        idx = int(ts_anim[0] - 200.0)
+        if idx == 1:
+            return _view(
+                _el("button", "プロデュース", 0.30, 0.78, 0.40, 0.07, state="primary"),
+                _el("text", "ミッション", 0.06, 0.88, 0.20, 0.04),
+                ts=ts_anim[0],
+            )
+        if idx in (2, 3):
+            return _view(_el("text", "中間まで 8週", 0.05, 0.04, 0.25, 0.04), ts=ts_anim[0])
+        # Step 4: still `in-produce transition`, now showing an animation skip control that gets tapped.
+        return _view(
+            _el("text", "中間まで 8週", 0.05, 0.04, 0.25, 0.04),
+            _el("button", "演出スキップ", 0.72, 0.04, 0.24, 0.05, state="primary"),
+            ts=ts_anim[0],
+        )
+
+    anim_taps: list[str] = []
+    orig_scout_anim = produce._scout_live_scene
+
+    async def fake_scout_anim(rr, vv, state, deals, guard):
+        if any(e.text == "演出スキップ" for e in vv.elements):
+            return {
+                "screen": "unknown",
+                "screen_info": {"cues": ["in_produce_transition"], "summary": "hud transition with animation skip"},
+                "parsed": {},
+                "recommendation": None,
+                "planned_tap": None,
+            }
+        return await orig_scout_anim(rr, vv, state, deals, guard)
+
+    monkeypatch.setattr(produce, "_scout_live_scene", fake_scout_anim)
+    anim_r = SimpleNamespace(
+        args={"idol": "花海咲季", "plan": "センス", "dry_run": "0", "max_steps": "4"},
+        service=SimpleNamespace(cfg=SimpleNamespace(data=anim_root), reader=None),
+        tapped_at=0.0,
+        scene=fake_scene_anim,
+        tap=lambda el, *_a, **_kw: asyncio.sleep(0, result=anim_taps.append(el.text)),
+        step=lambda *_a, **_kw: asyncio.sleep(0),
+    )
+    summary_anim = asyncio.run(produce.produce_play(anim_r))
+    assert "reached max_steps=4" in summary_anim
+    assert "演出スキップ" in anim_taps
+    # Step 2 (1st hud transition): True; Step 3 (2nd unchanged): False; Step 4 (animation skip tap): True!
+    hud_step_flushes = [fl for step, wk, fl in flush_log if step in (2, 3, 4) and wk == "in-produce transition"]
+    assert hud_step_flushes == [True, False, True]

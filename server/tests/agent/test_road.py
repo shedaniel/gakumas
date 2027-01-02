@@ -8023,3 +8023,172 @@ def test_wave77d_play_battle_lesson_extra_turn_advance_and_fail_closed(monkeypat
     assert len(taps_retry) == 2
     assert seen_retry == [(8, 9, 2), (8, 9, 2)]
     assert any("rolling back mirror and retrying (1/2)" in msg for _, msg in r_retry.steps)
+
+
+def test_wait_scroll_frame_x11_settle_early_return_and_max_wait_fallback(monkeypatch):
+    """Wave 78L-2: X11 `_wait_scroll_frame` polls `_frame_part(r, scroll_roi)` every 40ms within
+    `[0.10s, scroll_wait]`, returns early after movement + 2 consecutive still frames (`diff < 0.5`),
+    handles `expect_change=False`, and falls back to full `max_wait` on no-movement or continuous motion."""
+    import asyncio
+    from types import SimpleNamespace
+    import numpy as np
+
+    roi = (0, 80, 540, 660)
+    prev = np.full((960, 540, 3), 20, np.uint8)
+    moved = np.full((960, 540, 3), 90, np.uint8)
+    moving_frames = [np.full((960, 540, 3), 40 + 15 * i, np.uint8) for i in range(15)]
+
+    def run_case(seq: list[np.ndarray], *, expect_change: bool = True, scroll_wait: float = 0.45):
+        naps: list[float] = []
+        parts_seen: list[tuple[int, int, int, int] | None] = []
+        idx = [0]
+        clock_s = [0.0]
+
+        async def fake_nap(_r, sec: float) -> None:
+            naps.append(round(sec, 4))
+            clock_s[0] += sec
+
+        async def fake_frame(part=None):
+            parts_seen.append(part)
+            cur = seq[min(idx[0], len(seq) - 1)]
+            idx[0] += 1
+            if part is not None:
+                if not (isinstance(cur, np.ndarray) and cur.ndim == 3 and cur.shape == prev.shape):
+                    return cur
+                x, y, w, h = part
+                return cur[y:y + h, x:x + w]
+            return cur
+
+        monkeypatch.setattr(road.time, "monotonic", lambda: clock_s[0])
+        monkeypatch.setattr(road, "nap", fake_nap)
+        monkeypatch.setattr(road, "_is_adb", lambda _r: False)
+        r = SimpleNamespace(frame=fake_frame)
+        out = asyncio.run(
+            road._wait_scroll_frame(
+                r,
+                prev,
+                notches=6,
+                scroll_wait=scroll_wait,
+                expect_change=expect_change,
+                scroll_roi=roi,
+            )
+        )
+        return out, naps, parts_seen
+
+    # 1. Early return: moved at 0.10s, then 2 consecutive still frames at 0.14s & 0.18s -> exits at 0.18s.
+    out_fast, naps_fast, parts_fast = run_case([moved, moved, moved, moved])
+    assert out_fast.shape == (960, 540, 3) and int(out_fast[200, 200, 0]) == 90
+    assert naps_fast == [0.1, 0.04, 0.04]
+    assert sum(naps_fast) < 0.45
+    assert parts_fast[:-1] == [roi, roi, roi]
+    assert parts_fast[-1] is None
+
+    # 2. Delayed movement: still at 0.10s, moves at 0.14s, settles at 0.18s & 0.22s -> exits at 0.22s.
+    out_delay, naps_delay, _ = run_case([prev, moved, moved, moved, moved])
+    assert int(out_delay[200, 200, 0]) == 90
+    assert naps_delay == [0.1, 0.04, 0.04, 0.04]
+
+    # 3. `expect_change=False`: already still -> exits after 2 consecutive still polls at 0.18s.
+    _, naps_nochange, _ = run_case([prev, prev, prev, prev], expect_change=False)
+    assert naps_nochange == [0.1, 0.04, 0.04]
+
+    # 4. Fail-closed `max_wait` fallback when `expect_change=True` and frame never moves (foot of list).
+    _, naps_still, _ = run_case([prev] * 20, expect_change=True, scroll_wait=0.45)
+    assert pytest.approx(sum(naps_still), abs=1e-3) == 0.45
+
+    # 5. Fail-closed `max_wait` fallback when frame keeps moving continuously.
+    _, naps_moving, _ = run_case(moving_frames, expect_change=True, scroll_wait=0.45)
+    assert pytest.approx(sum(naps_moving), abs=1e-3) == 0.45
+
+    # 6. Fail-closed `max_wait` fallback when mid-loop `_frame_part` returns an empty/uncomparable frame (`diff is None`).
+    bad = np.empty((0, 0, 3), np.uint8)
+    out_bad, naps_bad, _ = run_case([moved, bad, moved], expect_change=True, scroll_wait=0.45)
+    assert out_bad.shape == (960, 540, 3)
+    assert pytest.approx(sum(naps_bad), abs=1e-3) == 0.45
+
+
+def test_read_popup_texts_crop_region_round_trip_and_fallback(monkeypatch):
+    """Wave 78L-2: `read_popup_texts(..., crop_region=...)` OCRs only the cropped popup band and
+    translates returned boxes back into exact full-frame pixel coordinates; invalid crops fall back."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import numpy as np
+
+    crop = (30, 120, 480, 620)
+    f0 = np.full((960, 540, 3), 15, np.uint8)
+    f1 = np.full((960, 540, 3), 85, np.uint8)
+    # Full-frame pixel box: (x=120, y=300, w=96, h=31) -> inside crop (90, 180, 96, 31).
+    seen_shapes: list[tuple[int, int]] = []
+    seen_scroll_rois: list[tuple[int, int, int, int] | None] = []
+
+    def fake_reader(img, ocr_only=True):
+        seen_shapes.append(img.shape[:2])
+        val = int(img[0, 0, 0])
+        if val == 15:
+            return {"elements": [{"text": "好調", "box": (90 / 480, 180 / 620, 96 / 480, 31 / 620)}]}
+        return {"elements": [{"text": "集中", "box": (150 / 480, 240 / 620, 72 / 480, 24 / 620)}]}
+
+    async def fake_wait_scroll(r, prev_frame, *, notches, scroll_wait=None, expect_change=True, scroll_roi=None):
+        seen_scroll_rois.append(scroll_roi)
+        return f1
+
+    monkeypatch.setattr(road, "_wait_scroll_frame", fake_wait_scroll)
+    monkeypatch.setattr(road, "_is_adb", lambda _r: False)
+    r = SimpleNamespace(
+        frame=AsyncMock(return_value=f0),
+        wheel=AsyncMock(),
+        service=SimpleNamespace(reader=fake_reader),
+    )
+    pages = asyncio.run(road.read_popup_texts(r, 1, (270, 400), notches=6, crop_region=crop))
+    assert seen_shapes == [(620, 480), (620, 480)]
+    assert seen_scroll_rois == [crop]
+    assert pages[0][0]["text"] == "好調"
+    assert pages[0][0]["box"] == pytest.approx((120.0, 300.0, 96.0, 31.0))
+    assert pages[1][0]["text"] == "集中"
+    assert pages[1][0]["box"] == pytest.approx((180.0, 360.0, 72.0, 24.0))
+
+    # Out-of-bounds crop falls back safely to full-frame OCR.
+    seen_shapes.clear()
+    seen_scroll_rois.clear()
+    pages_fb = asyncio.run(road.read_popup_texts(r, 0, (270, 400), crop_region=(0, 900, 540, 200)))
+    assert seen_shapes == [(960, 540)]
+    assert pages_fb[0][0]["text"] == "好調"
+
+
+def test_read_statuses_desktop_six_notches_and_anchor_crop(monkeypatch):
+    """Wave 78L-2: `_status_popup_crop` derives the popup band strictly above the detected `×` close
+    anchor (never hardcoded), and `_read_statuses` scans desktop at `notches=6` in a single pass."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import numpy as np
+
+    frame = np.zeros((960, 540, 3), np.uint8)
+    assert road._status_popup_crop(frame, (270, 568)) == (0, 0, 540, 568 - round(0.03 * 540))
+    assert road._status_popup_crop(frame, None) is None
+    assert road._status_popup_crop(frame, (270, 80)) is None
+
+    seen_calls: list[tuple[int, tuple[int, int, int, int] | None]] = []
+
+    async def fake_read_popup(_r, _scrolls, _at, notches=6, to_end=False, crop_region=None, **_kw):
+        seen_calls.append((notches, crop_region))
+        return [
+            [{"text": "好調", "box": (104, 220, 60, 20)}, {"text": "4ターン", "box": (104, 248, 60, 20)}],
+            [{"text": "好調", "box": (104, 220, 60, 20)}, {"text": "4ターン", "box": (104, 248, 60, 20)}],
+        ]
+
+    monkeypatch.setattr(road.battle_targets, "status", lambda _f: (35, 200))
+    monkeypatch.setattr(road, "_wait_round_x", AsyncMock(return_value=(270, 568)))
+    monkeypatch.setattr(road, "read_popup_texts", fake_read_popup)
+    monkeypatch.setattr(road, "close_popup", AsyncMock())
+    monkeypatch.setattr(road, "corroborate_statuses", AsyncMock())
+    monkeypatch.setattr(road, "nap", AsyncMock())
+    monkeypatch.setattr(road, "_is_adb", lambda _r: False)
+
+    wheel_mock = AsyncMock()
+    r = SimpleNamespace(frame=AsyncMock(return_value=frame), poke=AsyncMock(), wheel=wheel_mock, step=AsyncMock())
+    got = asyncio.run(road._read_statuses(r))
+    assert got is not None and got["好調"]["turns"] == 4
+    assert seen_calls == [(6, (0, 0, 540, 568 - round(0.03 * 540)))]
+    assert wheel_mock.await_count == 1  # initial -30 top reset only; zero gap-retry rewinds

@@ -920,8 +920,9 @@ def test_wait_ready_expect_end_fast_path_and_unexpected_extra_turn(monkeypatch):
 
 
 def test_read_statuses_notches_12_overlap_retry_and_targeted_corroborate(monkeypatch):
-    """Wave 66A-1 Item 5: `corroborate_statuses` skips `ocr_regions` when no status has a 2+ digit
-    duration, and `_read_statuses` uses `notches=12` on desktop with `notches=6` retry on scroll gap."""
+    """Wave 66A-1 Item 5 + Wave 78L-2: `corroborate_statuses` skips `ocr_regions` when no status has
+    a 2+ digit duration, and `_read_statuses` starts at `notches=6` on desktop (matching Wave 75B's
+    `read_piles` fix) with anchor-derived `crop_region` and `notches=6` retry on scroll gap."""
     frame = np.zeros((960, 540, 3), np.uint8)
     ocr_mock = AsyncMock(return_value={str(i): [{"text": "12ターン", "box": (10, 10, 20, 10)}] for i in range(8)})
     monkeypatch.setattr(road, "ocr_regions", ocr_mock)
@@ -939,8 +940,10 @@ def test_read_statuses_notches_12_overlap_retry_and_targeted_corroborate(monkeyp
     assert ocr_mock.await_count == 1
     assert found_long["好調"].get("corroborated") is True
 
-    # `_read_statuses`: desktop uses `notches=12`, and retries at `notches=6` when a scroll gap occurs.
+    # `_read_statuses`: desktop starts at `notches=6` with anchor-derived `crop_region`, and still
+    # retries at `notches=6` when a scroll gap occurs.
     notches_seen: list[int] = []
+    crops_seen: list[tuple[int, int, int, int] | None] = []
     gap_pages = [
         [{"text": "好調", "box": (100, 220, 60, 20)}, {"text": "3ターン", "box": (100, 250, 60, 20)}],
         [{"text": "集中", "box": (100, 220, 60, 20)}, {"text": "4", "box": (100, 250, 60, 20)}],
@@ -950,8 +953,9 @@ def test_read_statuses_notches_12_overlap_retry_and_targeted_corroborate(monkeyp
          {"text": "集中", "box": (100, 300, 60, 20)}, {"text": "4", "box": (100, 330, 60, 20)}],
     ]
 
-    async def fake_read_popup(_r, _scrolls, _at, notches=6, **_kw):
+    async def fake_read_popup(_r, _scrolls, _at, notches=6, **kw):
         notches_seen.append(notches)
+        crops_seen.append(kw.get("crop_region"))
         return gap_pages if len(notches_seen) == 1 else clean_pages
 
     monkeypatch.setattr(road.battle_targets, "status", lambda _f: (40, 200))
@@ -963,5 +967,6 @@ def test_read_statuses_notches_12_overlap_retry_and_targeted_corroborate(monkeyp
 
     r_st = SimpleNamespace(frame=AsyncMock(return_value=frame), poke=AsyncMock(), wheel=AsyncMock(), step=AsyncMock())
     got = asyncio.run(road._read_statuses(r_st))
-    assert notches_seen == [12, 6]
+    assert notches_seen == [6, 6]
+    assert crops_seen == [road._status_popup_crop(frame, (270, 880))] * 2
     assert got is not None and "好調" in got and "集中" in got

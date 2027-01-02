@@ -5965,21 +5965,32 @@ class ProduceState:
             self.infer_plan()
 
     def add_item(self, name: str) -> None:
-        """Add a P-item snapped to its masterdata name; a P-item list holds each item once (its `+` wins)."""
+        """Add a P-item snapped to its masterdata name; a P-item list holds each item once (its `+` wins).
+
+        Preserves `battle_items_verified` when acquiring a verified canonical masterdata item with
+        non-empty verified text; fails closed (`battle_items_verified = False`) on any unverified or
+        rejected item.
+        """
         cleaned = (name or "").strip()
         if not cleaned:
             return
         plan = self.resolve_plan()
         if not resolve.is_produce_legal_item(cleaned, plan=plan):
             log.warning("filtered non-produce P-item in ProduceState.add_item: %s", cleaned)
+            self.battle_items_verified = False
             return
-        self.battle_items_verified = False
+        verified = _is_verified_canonical_item(cleaned, plan=plan)
         if resolve.resolver() is None:
+            if not verified:
+                self.battle_items_verified = False
             if cleaned not in self.items:
                 self.items.append(cleaned)
             return
         merged = resolve.canonical_list("item", [*self.items, cleaned], plan=plan, unique=True)
-        self.items = [it for it in merged if resolve.is_produce_legal_item(it, plan=plan)]
+        filtered = [it for it in merged if resolve.is_produce_legal_item(it, plan=plan)]
+        if not verified or len(filtered) != len(merged):
+            self.battle_items_verified = False
+        self.items = filtered
 
     def _deck_index(self, name: str) -> int | None:
         """Index of the deck card that is `name` (compared by canonical spelling: `POW!` is `POW！`)."""
@@ -6395,24 +6406,127 @@ def runs_dir(data_dir: Path) -> Path:
     return _runs_dir(data_dir, mkdir=True)
 
 
-def save_run(data_dir: Path, state: ProduceState, event: dict[str, Any] | None = None) -> Path:
-    """Persist structured produce run JSON (and optional JSONL event row) under `$GK_DATA/produce/runs/`."""
+_WAIT_SNAPSHOT_FLUSH_INTERVAL = 5
+
+
+def _is_verified_canonical_item(name: str, *, plan: str | None = None) -> bool:
+    """True iff `name` is a produce-legal canonical P-item present in masterdata with verified non-empty text."""
+    cleaned = (name or "").strip()
+    if not cleaned or not resolve.is_produce_legal_item(cleaned, plan=plan):
+        return False
+    canon = resolve.rules_canonical("item", cleaned)
+    if resolve.resolver() is not None:
+        res = resolve.resolve("item", cleaned, plan=plan)
+        if not isinstance(res, Mapping) or res.get("low_confidence"):
+            return False
+        res_name = str(res.get("name") or "").strip()
+        if not res_name or not resolve.is_produce_legal_item(res_name, plan=plan):
+            return False
+        if resolve._fold(cleaned) != resolve._fold(res_name) and canon != res_name:
+            return False
+        return bool(str(res.get("desc") or "").strip())
+    if canon is None or not resolve.is_produce_legal_item(canon, plan=plan):
+        return False
+    entry = rulelang.item_db().get(canon)
+    if not isinstance(entry, Mapping):
+        return False
+    return bool("".join(str(x) for x in (entry.get("source_text") or ())).strip())
+
+
+def _wait_poll_state_key(state: ProduceState, screen: str, wait_kind: str) -> tuple[Any, ...]:
+    """Compact state fingerprint for coalescing repeated no-op `wait_kind` JSON snapshot flushes."""
+    return (
+        screen,
+        wait_kind,
+        state.status,
+        state.week,
+        state.stamina,
+        state.max_stamina,
+        state.p_points,
+        tuple(sorted(state.stats.items())),
+        tuple(state.deck),
+        tuple(state.items),
+        tuple(state.drinks),
+        state.post_produce,
+        state.final_rank,
+        state.final_score,
+        state.memory_generated,
+        len(state.guard_audit),
+    )
+
+
+def _next_wait_flush_state(
+    last_key: tuple[Any, ...] | None,
+    streak: int,
+    key: tuple[Any, ...],
+    *,
+    eligible: bool,
+) -> tuple[tuple[Any, ...] | None, int, bool]:
+    """Return `(next_key, next_streak, flush_snapshot)` for a `wait_kind` poll step.
+
+    Flushes `.json` on the first poll of a `wait_kind`, every `_WAIT_SNAPSHOT_FLUSH_INTERVAL`th
+    unchanged poll, and whenever `eligible` is False (tap, state change, limit/exit, dry_run).
+    """
+    if not eligible:
+        return None, 0, True
+    if key == last_key:
+        next_streak = streak + 1
+        return key, next_streak, (next_streak % _WAIT_SNAPSHOT_FLUSH_INTERVAL) == 0
+    return key, 1, True
+
+
+def save_run(
+    data_dir: Path,
+    state: ProduceState,
+    event: dict[str, Any] | None = None,
+    *,
+    flush_snapshot: bool = True,
+) -> Path:
+    """Persist structured produce run JSON (and optional JSONL event row) under `$GK_DATA/produce/runs/`.
+
+    When `flush_snapshot=False` (used only on repeated unchanged `wait_kind` polls), skips rewriting
+    the full `.json` snapshot while still appending `event` synchronously to `.jsonl`.
+    """
     state.updated_at = time.time()
     out_dir = runs_dir(data_dir)
     json_path = out_dir / f"{state.run_id}.json"
-    tmp_path = out_dir / f".{state.run_id}.json.tmp"
-    snapshot = state.to_dict()
-    tmp_path.write_text(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    tmp_path.replace(json_path)
-    owner = getattr(state, "_evidence", None)
-    recorder = owner() if owner else None
-    if recorder is not None and recorder.state is state:
-        recorder.checkpoint(snapshot, event)
+    if flush_snapshot:
+        tmp_path = out_dir / f".{state.run_id}.json.tmp"
+        snapshot = state.to_dict()
+        tmp_path.write_text(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        tmp_path.replace(json_path)
+        owner = getattr(state, "_evidence", None)
+        recorder = owner() if owner else None
+        if recorder is not None and recorder.state is state:
+            recorder.checkpoint(snapshot, event)
     if event is not None:
         jsonl_path = out_dir / f"{state.run_id}.jsonl"
         with jsonl_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
     return json_path
+
+
+_DEFAULT_SAVE_RUN = save_run
+
+
+def _save_run_step(
+    data_dir: Path,
+    state: ProduceState,
+    event: dict[str, Any] | None = None,
+    *,
+    flush_snapshot: bool = True,
+) -> Path:
+    """Invoke `save_run`, forwarding `flush_snapshot=False` only when supported by any active monkeypatch."""
+    if flush_snapshot:
+        return save_run(data_dir, state, event)
+    if save_run is _DEFAULT_SAVE_RUN:
+        return save_run(data_dir, state, event, flush_snapshot=False)
+    sig = inspect.signature(save_run)
+    if "flush_snapshot" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    ):
+        return save_run(data_dir, state, event, flush_snapshot=False)
+    return save_run(data_dir, state, event)
 
 
 def _data_dir_for(r: Any) -> Path:
@@ -20948,6 +21062,9 @@ async def produce_play(r: Run) -> str:
     mv_start_taps = 0
     seen_result = False
     steps_taken = 0
+    last_wait_flush_key: tuple[Any, ...] | None = None
+    wait_poll_streak = 0
+    step_was_wait_poll = False
 
     recovery_ctx = HandlerContext(deals, guard, True)
 
@@ -20976,6 +21093,10 @@ async def produce_play(r: Run) -> str:
 
     try:
         for step_idx in range(1, max_steps + 1):
+            if not step_was_wait_poll:
+                last_wait_flush_key = None
+                wait_poll_streak = 0
+            step_was_wait_poll = False
             if pending_view is not None:
                 v, pending_view = pending_view, None
             elif step_idx == 1 and first_view is not None:
@@ -21615,8 +21736,32 @@ async def produce_play(r: Run) -> str:
                     state.guard_audit = list(guard.audit_log)
                     _apply_post_tap_settle(r, SETTLE_MODERATE_S)
                     did_skip_tap = True
+                skip = (
+                    _animation_control(v, danger=danger, post_produce=state.post_produce)
+                    if (
+                        not reached_limit
+                        and is_hud_transition
+                        and not dry_run
+                        and animation_skip_streak < ANIMATION_SKIP_MAX_STREAK
+                    )
+                    else None
+                )
                 state.history.append(event)
-                save_run(data_dir, state, event)
+                wait_eligible = (
+                    not reached_limit
+                    and not did_skip_tap
+                    and skip is None
+                    and not dry_run
+                    and event.get("planned_tap") is None
+                    and not event.get("lesson_clear_hints")
+                )
+                last_wait_flush_key, wait_poll_streak, flush_snap = _next_wait_flush_state(
+                    last_wait_flush_key,
+                    wait_poll_streak,
+                    _wait_poll_state_key(state, screen, wait_kind),
+                    eligible=wait_eligible,
+                )
+                _save_run_step(data_dir, state, event, flush_snapshot=flush_snap)
                 await r.step(f"step {step_idx}: {wait_kind} ({attempts}/{limit}): {summary}")
                 if reached_limit:
                     return f"stopped safely on unknown screen after {steps_taken} step(s)"
@@ -21629,18 +21774,17 @@ async def produce_play(r: Run) -> str:
                     recommendation=event["recommendation"],
                     planned_tap=event["planned_tap"],
                 )
-                if is_hud_transition and not dry_run and animation_skip_streak < ANIMATION_SKIP_MAX_STREAK:
-                    skip = _animation_control(v, danger=danger, post_produce=state.post_produce)
-                    if skip is not None:
-                        await guarded_tap(r, guard, v, skip, "skip via detected animation control",
-                                          capability={"kind": "advance_dialogue"}, lease=account_guard.lease_for(state, screen),
-                                          state=state, data_dir=data_dir)
-                        animation_skip_streak += 1
-                        if _is_skip_control_text(skip.text):
-                            post_skip_transition = True
-                        _apply_post_tap_settle(r, ANIMATION_SKIP_SLEEP_S)
-                        sleep_s = ANIMATION_SKIP_SLEEP_S
-                        did_skip_tap = True
+                if skip is not None:
+                    await guarded_tap(r, guard, v, skip, "skip via detected animation control",
+                                      capability={"kind": "advance_dialogue"}, lease=account_guard.lease_for(state, screen),
+                                      state=state, data_dir=data_dir)
+                    animation_skip_streak += 1
+                    if _is_skip_control_text(skip.text):
+                        post_skip_transition = True
+                    _apply_post_tap_settle(r, ANIMATION_SKIP_SLEEP_S)
+                    sleep_s = ANIMATION_SKIP_SLEEP_S
+                    did_skip_tap = True
+                step_was_wait_poll = wait_eligible and not did_skip_tap
                 if not dry_run:
                     if not did_skip_tap:
                         _align_poll_ts(r, v)
@@ -22397,8 +22541,12 @@ async def produce_play(r: Run) -> str:
                         elif act in ("confirm_overflow", "replace_drink", "skip_drink", "confirm_skip_drink"):
                             state.pending_drink_replace = None
                             _clear_overflow_scroll_state(state)
-                        if act == "confirm_pitem" and rec.get("pick"):
-                            state.add_item(rec["pick"])
+                        if act == "confirm_pitem":
+                            picked_item = str(rec.get("pick") or "").strip()
+                            if picked_item:
+                                state.add_item(picked_item)
+                            else:
+                                state.battle_items_verified = False
                         if act == "skip_drink" and rec.get("reason") == "receive_blocked_by_cap":
                             state.drink_cap_skip_pending = True
                         elif act in ("confirm_skip_drink", "confirm_drink", "confirm_pitem", "confirm_overflow"):
@@ -22591,13 +22739,25 @@ async def produce_play(r: Run) -> str:
                         state.guard_audit = list(guard.audit_log)
                         event["reason"] = f"Loading overlay limit reached ({loading_streak}/{limit}) · {summary}"
                     state.history.append(event)
-                    save_run(data_dir, state, event)
+                    wait_eligible = (
+                        loading_streak < limit
+                        and not dry_run
+                        and event.get("planned_tap") is None
+                    )
+                    last_wait_flush_key, wait_poll_streak, flush_snap = _next_wait_flush_state(
+                        last_wait_flush_key,
+                        wait_poll_streak,
+                        _wait_poll_state_key(state, screen, "loading_overlay"),
+                        eligible=wait_eligible,
+                    )
+                    _save_run_step(data_dir, state, event, flush_snapshot=flush_snap)
                     await r.step(
                         f"step {step_idx}: waiting for loading overlay on {screen} "
                         f"({loading_streak}/{limit}): {summary}"
                     )
                     if loading_streak >= limit:
                         return f"stopped safely on loading overlay after {steps_taken} step(s)"
+                    step_was_wait_poll = wait_eligible
                     await _emit_produce_live(
                         r,
                         state,

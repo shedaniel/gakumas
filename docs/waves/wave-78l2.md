@@ -1,0 +1,35 @@
+# Wave 78L-2: Fast Battle Popup Scanning & `Pアイテム` Verification
+
+## 1. Goal
+Ship Workstream **L3** from Research 78L-Prep — zero-score-loss, zero-safety-regression Python speedups for battle popup scanning, `Pアイテム` verification carry-over, and coalesced Produce wait-poll snapshots:
+- **`road.py:_wait_scroll_frame`:** Replace blind X11 `scroll_wait` sleeps with `40ms` `_frame_part(r, scroll_roi)` polling (`min_wait=0.10s`, `max_wait=scroll_wait`), returning early once pixel movement is observed (when `expect_change=True`) followed by 2 consecutive still frames (`diff < 0.5`).
+- **`road.py:read_popup_texts`:** Accept optional anchor-derived `crop_region: tuple[int, int, int, int] | None` (derived strictly from detected title/tab anchors in `read_piles` and the detected round `×` close anchor in `_read_statuses`), OCR only the cropped popup band, and translate returned boxes back into full-frame `(W, H)` pixel coordinates.
+- **`road.py:_read_statuses`:** Start desktop status scans at `notches = 6` (matching Wave 75B's `read_piles` fix) to eliminate `_pages_have_scroll_gap` full rewinds and double passes while keeping the gap-retry safety net.
+- **`produce.py` & `handlers/popup_reward.py` (`battle_items_verified`):** Preserve `state.battle_items_verified` when acquiring a verified canonical masterdata P-item with non-empty verified text; still fail closed (`battle_items_verified = False`) on Midterm (`is_midterm_exam`), unverified/rejected items, or unrecognized `pitem_popup`, while keeping `road.py`'s live `Pアイテム(N)` badge-count mismatch fallback into a full scan.
+- **`produce.py` (`save_run`):** Add `flush_snapshot: bool = True` and pass `flush_snapshot=False` only on repeated unchanged `wait_kind` polls (always appending `.jsonl` synchronously and flushing `.json` on the 1st poll, every 5th unchanged poll, and on every tap, state change, battle handoff, guard block, and exit).
+
+## 2. Commit SHA
+Report commit on branch `t3/wave-78l2-fast-battle-popup-scan` (local, unpushed).
+
+## 3. Key Changes
+- **X11 pixel-settle scroll polling & anchor-derived popup OCR cropping (`server/gk/agent/road.py`):**
+  - Added `_valid_crop_region`, `_inventory_popup_crop` (strictly derived from detected `所持スキルカード`/`所持Pアイテム` title and bottom-most tab anchors per tab kind, matching `_find_popup_tab`), `_status_popup_crop` (strictly derived above the detected round `×` close anchor), `_popup_crop_kwargs`, and `_frame_supports_part_poll` — zero hardcoded coordinates, failing closed to full-frame OCR whenever anchors are absent or invalid.
+  - Optimized `_frame_roi_diff` with `cv2.mean(cv2.absdiff(...))` (~10× faster, zero `int16` allocation on `uint8` BGR, shared by `_frame_changed`) and updated `_wait_scroll_frame` with optional `scroll_roi` so X11 (`not _is_adb(r)`) polls `_frame_part(r, roi)` every `40ms` (`_X11_SCROLL_MIN_WAIT_S=0.10`, `_X11_SCROLL_POLL_S=0.04`, `_X11_SCROLL_STILL_THRESHOLD=0.5`, `_X11_SCROLL_STILL_FRAMES=2`, single ROI diff per poll) up to `max_wait=scroll_wait`, returning early after movement + 2 consecutive still frames and sleeping the full `max_wait` fail-closed on no-movement, continuous motion, or mid-loop uncomparable frames (`diff is None`).
+  - Updated `read_popup_texts` to accept optional `crop_region`, send only the contiguous cropped popup band to `_read_ocr_only`, translate returned normalized boxes back into full-frame `(W, H)` pixel coordinates, pass `scroll_roi=roi` to `_wait_scroll_frame`, and reuse `roi` for the `to_end` unchanged-frame check.
+  - Wired `_inventory_popup_crop` into `read_piles` (both card-list and `Pアイテム`-tab scans, keeping `Pアイテム(N)` badge-count mismatch fail-closed fallback intact) and `_status_popup_crop` + desktop `notches = 6` into `_read_statuses` (preserving `_pages_have_scroll_gap` `-30` rewind retry as a safety net).
+- **Canonical `battle_items_verified` preservation & wait-poll snapshot coalescing (`server/gk/agent/produce.py`, `server/gk/agent/handlers/popup_reward.py`):**
+  - Added `_is_verified_canonical_item(name, plan=...)` verifying produce-legality, exact canonical/rule-alias match (`not low_confidence`), and non-empty masterdata/rule-DB text. Updated `ProduceState.add_item`, `PopupRewardHandler`, and `drink_pick` `confirm_pitem` handling so acquiring a verified canonical item preserves `state.battle_items_verified`, while rejected non-produce items, unverified/unknown items, unnamed `confirm_pitem` (`pick=None`/whitespace), unrecognized `pitem_popup`, and Midterm exam completion (`is_midterm_exam`) still clear it to `False`.
+  - Added `flush_snapshot: bool = True` to `save_run`, plus `_WAIT_SNAPSHOT_FLUSH_INTERVAL = 5`, `_wait_poll_state_key`, `_next_wait_flush_state`, and `_save_run_step` in `produce_play` (computing `_animation_control` before `wait_eligible` and requiring `skip is None`) so repeated unchanged `wait_kind` polls skip redundant `.json` rewrites on polls 2–4, 6–9, etc. while still appending `.jsonl` synchronously and flushing `.json` on poll 1, every 5th poll, and every tap (including animation-skip taps), state change, battle handoff, guard block, or exit.
+- **Unit & regression tests (`server/tests/agent/test_road.py`, `test_pile_scan.py`, `test_produce.py`, `test_road_battle_latency.py`, `test_produce_latency.py`):**
+  - Added hermetic deterministic-clock tests covering X11 `_wait_scroll_frame` early return, delayed movement, `expect_change=False`, and `max_wait` fallbacks (including mid-loop `diff is None`); `read_popup_texts` `crop_region` pixel round-trip & invalid-crop fallback; `_read_statuses` desktop `notches=6` & anchor-derived `_status_popup_crop`; `_inventory_popup_crop` bottom-most tab selection (ignoring interior noisy buttons) & `read_piles` badge-mismatch fallback; `battle_items_verified` canonical preservation & Midterm/unverified/rejected/unnamed-`confirm_pitem` clears; and `save_run(flush_snapshot=False)` + `produce_play` `wait_kind` coalescing & animation-skip tap flush ordering.
+
+## 4. Verification
+- 9-file targeted pytest suite (**497 passed, 0 failed**):
+  - `test_road.py`, `test_pile_scan.py`, `test_road_battle_latency.py`, `test_battle_targets.py`, `test_battle_speed.py`, `test_speed.py`, `test_final_reconciliation.py`: **308 passed, 0 failed**.
+  - `test_produce_guard.py`, `test_produce_latency.py`: **189 passed, 0 failed**.
+- `test_produce.py` Wave 78L-2 tests (`test_battle_items_verified_canonical_preservation_and_fail_closed_clears`, `test_save_run_flush_snapshot_false_and_wait_kind_coalescing`): **2 passed, 0 failed** (full `test_produce.py` + guard/latency run: 593 passed / 13 pre-existing unrelated baseline failures in `test_produce.py`).
+- `python3 tools/check_policy_tags.py`: **89 policy IDs match the decision policy**.
+- `git diff --check`: clean (`crates/` untouched).
+
+## 5. Next Steps
+- Independent Critic review and merge to `main`, then verify live `battle_setup` (`read_piles` / `Pアイテム`), `battle_turns` (`statuses`), and `other` (`save_run`) savings on the next clean 18-week Legend run.

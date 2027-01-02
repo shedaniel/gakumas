@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import inspect
 import json
 import logging
 import math
@@ -2208,14 +2209,100 @@ def _frame_changed(
     threshold: float = 1.5,
 ) -> bool:
     """Whether two BGR frames differ meaningfully inside `region` (x, y, w, h)."""
-    if not (isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and a.ndim == 3 and a.shape == b.shape):
+    diff = _frame_roi_diff(a, b, region)
+    return diff is not None and diff > threshold
+
+
+_X11_SCROLL_MIN_WAIT_S = 0.10
+_X11_SCROLL_POLL_S = 0.04
+_X11_SCROLL_STILL_THRESHOLD = 0.5
+_X11_SCROLL_STILL_FRAMES = 2
+
+
+def _valid_crop_region(
+    frame: np.ndarray | None,
+    crop_region: tuple[int, int, int, int] | None,
+) -> tuple[int, int, int, int] | None:
+    """Validate `(x, y, w, h)` against `frame`'s pixel bounds, returning None on invalid/empty crops."""
+    if crop_region is None or not (isinstance(frame, np.ndarray) and frame.ndim == 3):
+        return None
+    fh, fw = frame.shape[:2]
+    try:
+        x, y, w, h = (int(v) for v in crop_region)
+    except (TypeError, ValueError):
+        return None
+    if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > fw or y + h > fh:
+        return None
+    return (x, y, w, h)
+
+
+def _inventory_popup_crop(view: View | None, size: tuple[int, int]) -> tuple[int, int, int, int] | None:
+    """Derive the inventory popup list band `(0, y0, fw, y1 - y0)` strictly from detected title and tab anchors."""
+    if view is None:
+        return None
+    fw, fh = int(size[0]), int(size[1])
+    if fw <= 0 or fh <= 0:
+        return None
+    titles = pile_scan.card_inventory_titles(view) or pile_scan.item_inventory_titles(view)
+    title = titles[0] if titles else None
+    card_tab = max(
+        (e for e in view.all("button") if pile_scan.card_tab_count(e.text) is not None),
+        key=lambda e: e.centre[1],
+        default=None,
+    )
+    item_tab = _find_popup_tab(view, "Pアイテム")
+    tabs = [e for e in (card_tab, item_tab) if e is not None]
+    if title is None or not tabs:
+        return None
+    top = title.box[1] + title.box[3]
+    tab_top = min(e.box[1] for e in tabs)
+    if not (0.0 <= top < tab_top <= 1.0):
+        return None
+    y0 = max(0, min(fh - 1, round(top * fh)))
+    y1 = max(y0 + 1, min(fh, round(tab_top * fh)))
+    if y1 - y0 < max(16, round(0.15 * fh)):
+        return None
+    return (0, y0, fw, y1 - y0)
+
+
+def _status_popup_crop(
+    frame: np.ndarray | None,
+    close: tuple[int, int] | None,
+) -> tuple[int, int, int, int] | None:
+    """Derive the status popup vertical band `(0, 0, fw, y1)` strictly above the detected `×` close anchor."""
+    if close is None or not (isinstance(frame, np.ndarray) and frame.ndim == 3):
+        return None
+    fh, fw = frame.shape[:2]
+    if fw <= 0 or fh <= 0:
+        return None
+    margin = max(4, round(0.03 * fw))
+    y1 = min(fh, int(close[1]) - margin)
+    if y1 < max(16, round(0.15 * fh)):
+        return None
+    return (0, 0, fw, y1)
+
+
+def _popup_crop_kwargs(crop_region: tuple[int, int, int, int] | None) -> dict[str, Any]:
+    """Pass `crop_region` only when `read_popup_texts` accepts it (preserving narrow test fakes)."""
+    if crop_region is None:
+        return {}
+    sig = inspect.signature(read_popup_texts)
+    if "crop_region" in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    ):
+        return {"crop_region": crop_region}
+    return {}
+
+
+def _frame_supports_part_poll(r: Run) -> bool:
+    """Whether `r.frame` explicitly declares `part` for cheap X11 sub-region polling."""
+    frame_fn = getattr(r, "frame", None)
+    if frame_fn is None:
         return False
-    x, y, w, h = region or (0, 0, a.shape[1], a.shape[0])
-    ca = a[y:y + h, x:x + w]
-    cb = b[y:y + h, x:x + w]
-    if ca.size == 0:
+    try:
+        return "part" in inspect.signature(frame_fn).parameters
+    except (TypeError, ValueError):
         return False
-    return float(np.abs(ca.astype(np.int16) - cb.astype(np.int16)).mean()) > threshold
 
 
 async def _wait_scroll_frame(
@@ -2225,16 +2312,83 @@ async def _wait_scroll_frame(
     notches: int,
     scroll_wait: float | None = None,
     expect_change: bool = True,
+    scroll_roi: tuple[int, int, int, int] | None = None,
 ) -> np.ndarray:
     """Wait for a popup wheel scroll to finish and settle, returning the new frame.
 
-    On X11 a wheel notch is synchronous so `nap(r, 0.35)` suffices. On Android ADB each wheel batch
-    expands into touch-drag strokes (~200 ms per stroke: `-60` takes ~1.2 s and `notches=8` takes
-    ~320 ms + deceleration), so wait at least `1.45 s` for top-scrolls and `>= 0.65 s` per page
-    scroll, then poll briefly until the scroll region changes (when expected) and stops moving.
+    On X11 (`not _is_adb(r)`), when a valid `prev_frame` and pollable ROI (explicit `scroll_roi` or
+    `r.frame(part=...)`) are available, poll `_frame_part(r, roi)` every 40 ms within
+    `[min_wait=0.10s, max_wait=scroll_wait]` and return early once pixel movement (`>= 0.5`) is
+    observed (when `expect_change=True`) followed by 2 consecutive still frames (`diff < 0.5`),
+    otherwise falling back to `max_wait`. On Android ADB each wheel batch expands into touch-drag
+    strokes (~200 ms per stroke: `-60` takes ~1.2 s and `notches=8` takes ~320 ms + deceleration),
+    so wait at least `1.45 s` for top-scrolls and `>= 0.65 s` per page scroll, then poll briefly
+    until the scroll region changes (when expected) and stops moving.
     """
     if not _is_adb(r):
-        await nap(r, 0.35 if scroll_wait is None else float(scroll_wait))
+        max_wait = 0.35 if scroll_wait is None else float(scroll_wait)
+        if (
+            max_wait > 0
+            and isinstance(prev_frame, np.ndarray)
+            and prev_frame.ndim == 3
+            and hasattr(r, "frame")
+            and (scroll_roi is not None or _frame_supports_part_poll(r))
+        ):
+            fh, fw = prev_frame.shape[:2]
+            roi = _valid_crop_region(prev_frame, scroll_roi) or (0, 0, fw, fh)
+            rx, ry, rw, rh = roi
+            prev_patch = prev_frame[ry:ry + rh, rx:rx + rw]
+            started = time.monotonic()
+            waited = 0.0
+            min_wait = min(_X11_SCROLL_MIN_WAIT_S, max_wait)
+            if min_wait > 0:
+                await nap(r, min_wait)
+                waited += min_wait
+            cur = await _frame_part(r, roi)
+            diff_prev = _frame_roi_diff(prev_patch, cur)
+            if diff_prev is None:
+                rem = max_wait - max(time.monotonic() - started, waited)
+                if rem > 0:
+                    await nap(r, rem)
+                return await r.frame()
+            moved = (not expect_change) or (diff_prev >= _X11_SCROLL_STILL_THRESHOLD)
+            still = 0
+            last = cur
+            while max(time.monotonic() - started, waited) < max_wait - 1e-9:
+                rem = max_wait - max(time.monotonic() - started, waited)
+                step = min(_X11_SCROLL_POLL_S, rem)
+                await nap(r, step)
+                waited += step
+                nxt = await _frame_part(r, roi)
+                if not moved:
+                    from_prev = _frame_roi_diff(prev_patch, nxt)
+                    if from_prev is None:
+                        rem = max_wait - max(time.monotonic() - started, waited)
+                        if rem > 0:
+                            await nap(r, rem)
+                        return await r.frame()
+                    if from_prev >= _X11_SCROLL_STILL_THRESHOLD:
+                        moved = True
+                        still = 0
+                else:
+                    step_diff = _frame_roi_diff(last, nxt)
+                    if step_diff is None:
+                        rem = max_wait - max(time.monotonic() - started, waited)
+                        if rem > 0:
+                            await nap(r, rem)
+                        return await r.frame()
+                    if step_diff < _X11_SCROLL_STILL_THRESHOLD:
+                        still += 1
+                        if still >= _X11_SCROLL_STILL_FRAMES:
+                            last = nxt
+                            break
+                    else:
+                        still = 0
+                last = nxt
+            if roi == (0, 0, fw, fh) and last.shape == prev_frame.shape:
+                return last
+            return await r.frame()
+        await nap(r, max_wait)
         return await r.frame()
 
     if scroll_wait is not None:
@@ -2322,15 +2476,45 @@ async def _selection_scene(r, hud):
 
 async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: int = 6,
                            to_end: bool = False, scroll_wait: float | None = None,
-                           stop_when=None) -> list[list[dict]]:
+                           stop_when=None,
+                           crop_region: tuple[int, int, int, int] | None = None) -> list[list[dict]]:
     """The popup's OCR elements on each of `scrolls` + 1 screens, scrolling with the wheel in between.
     `to_end`: stop early once a scroll no longer changes the text (the list's foot is on screen).
+    `crop_region`: optional anchor-derived `(x, y, w, h)` popup band in frame pixels; when valid, only
+    that band is sent to OCR and returned boxes are translated back into full-frame `(W, H)` pixels.
 
-    Pipelined: a page's OCR runs while the list scrolls to the next one and settles. Each page is still grabbed
-    0.5 s after its scroll, as when the read came first, so the pages are the same; a page costs the longer of
-    the OCR (~0.35–0.6 s remote) and the scroll's wait instead of both. With `to_end` the scroll after the last
-    page is spent (the list is at its foot, so it moves nothing)."""
-    def elements(scene: dict) -> list[dict]:
+    Pipelined: a page's OCR runs while the list scrolls to the next one and settles. A page costs the
+    longer of the OCR (~0.35–0.6 s remote) and the scroll's settle wait instead of both. With `to_end`
+    the scroll after the last page is spent (the list is at its foot, so it moves nothing)."""
+    def _start_ocr(frame):
+        roi = _valid_crop_region(frame, crop_region)
+        if roi is not None:
+            cx, cy, cw, ch = roi
+            ocr_img = np.ascontiguousarray(frame[cy:cy + ch, cx:cx + cw])
+            size = (frame.shape[1], frame.shape[0])
+        else:
+            ocr_img = frame
+            size = (W, H)
+        return asyncio.create_task(asyncio.to_thread(_read_ocr_only, r.service.reader, ocr_img)), roi, size
+
+    def elements(scene: dict, job_roi: tuple[int, int, int, int] | None, job_size: tuple[int, int]) -> list[dict]:
+        if job_roi is not None:
+            cx, cy, cw, ch = job_roi
+            fw, fh = job_size
+            sx, sy = W / fw, H / fh
+            return [
+                {
+                    "text": e["text"],
+                    "box": (
+                        (cx + e["box"][0] * cw) * sx,
+                        (cy + e["box"][1] * ch) * sy,
+                        (e["box"][2] * cw) * sx,
+                        (e["box"][3] * ch) * sy,
+                    ),
+                }
+                for e in scene["elements"]
+                if e.get("text")
+            ]
         return [{"text": e["text"], "box": tuple(v * s for v, s in zip(e["box"], (W, H, W, H)))}
                 for e in scene["elements"] if e.get("text")]
 
@@ -2344,20 +2528,28 @@ async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: i
     try:
         for i in range(scrolls + 1):
             if job is None:
-                job = asyncio.create_task(asyncio.to_thread(_read_ocr_only, r.service.reader, f))
+                job = _start_ocr(f)
             unchanged = False
             if i < scrolls:
                 f_prev = f
+                roi = _valid_crop_region(f_prev, crop_region)
                 await r.wheel(*at, notches)
-                f = await _wait_scroll_frame(r, f_prev, notches=notches, scroll_wait=scroll_wait, expect_change=True)
+                f = await _wait_scroll_frame(
+                    r, f_prev, notches=notches, scroll_wait=scroll_wait,
+                    expect_change=True, scroll_roi=roi,
+                )
                 if to_end and isinstance(f_prev, np.ndarray) and isinstance(f, np.ndarray) and f_prev.ndim == 3 and f.shape == f_prev.shape:
-                    h_f, w_f = f.shape[:2]
-                    region = (int(0.12 * w_f), int(0.12 * h_f), int(0.76 * w_f), int(0.66 * h_f)) if (w_f >= 200 and h_f >= 200) else None
+                    if roi is not None:
+                        region = roi
+                    else:
+                        h_f, w_f = f.shape[:2]
+                        region = (int(0.12 * w_f), int(0.12 * h_f), int(0.76 * w_f), int(0.66 * h_f)) if (w_f >= 200 and h_f >= 200) else None
                     unchanged = not _frame_changed(f_prev, f, region=region, threshold=0.5)
-                if not unchanged and pipeline and not job.done() and ocr_remote(r):
-                    upcoming = asyncio.create_task(asyncio.to_thread(_read_ocr_only, r.service.reader, f))
+                if not unchanged and pipeline and not job[0].done() and ocr_remote(r):
+                    upcoming = _start_ocr(f)
             with clock(r).span("ocr"):
-                page = elements(await job)
+                task, job_roi, job_size = job
+                page = elements(await task, job_roi, job_size)
             pages.append(page)
             job, upcoming = upcoming, None
             if stop_when is not None and stop_when(pages):
@@ -2369,8 +2561,9 @@ async def read_popup_texts(r: Run, scrolls: int, at: tuple[int, int], notches: i
             if to_end and i and _popup_scroll_texts(pages[-1]) == _popup_scroll_texts(pages[-2]):
                 break
     finally:
-        for task in (job, upcoming):
-            if task is not None:
+        for item in (job, upcoming):
+            if item is not None:
+                task = item[0]
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
     return pages
@@ -2681,14 +2874,17 @@ async def _read_statuses(r: Run) -> dict[str, dict] | None:
         else:
             await nap(r, 0.25)
     # scroll to the list's foot: on stage 19 (T19–20, ~7 statuses) a fixed 2 scrolls never read 絶好調 or
-    # 消費体力減少, which the score shows were on, and the mirror was synced to 0 of each
-    notches = 6 if is_adb else 12
-    pages = await read_popup_texts(r, 6, scroll_at, notches=notches, to_end=True)
-    if not is_adb and notches > 6 and _pages_have_scroll_gap(pages):
+    # 消費体力減少, which the score shows were on, and the mirror was synced to 0 of each.
+    # Start at the overlapping 6-notch cadence on desktop too (matching Wave 75B's `read_piles` fix)
+    # so scroll gaps no longer trigger full `-30` rewinds + second passes.
+    notches = 6
+    crop_kw = _popup_crop_kwargs(_status_popup_crop(frame, close))
+    pages = await read_popup_texts(r, 6, scroll_at, notches=notches, to_end=True, **crop_kw)
+    if not is_adb and _pages_have_scroll_gap(pages):
         if hasattr(r, "wheel"):
             await r.wheel(*scroll_at, -30)
             await nap(r, 0.25)
-        pages = await read_popup_texts(r, 6, scroll_at, notches=6, to_end=True)
+        pages = await read_popup_texts(r, 6, scroll_at, notches=6, to_end=True, **crop_kw)
     await close_popup(r)
     found = parse_statuses(pages)
     await corroborate_statuses(r, frame, found)
@@ -3544,6 +3740,9 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
         rep = pile_scan.evidence(cur, tab_count, len(so_far), False)
         return _exact_zone_pile_read(rep)
 
+    frame_size = (frame.shape[1], frame.shape[0]) if (isinstance(frame, np.ndarray) and frame.ndim == 3) else (W, H)
+    card_crop = _inventory_popup_crop(v, frame_size)
+    card_crop_kw = _popup_crop_kwargs(card_crop)
     pages: list[list[dict]] = []
     attempts = []
     for retry in (False, True):
@@ -3557,6 +3756,7 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
         pages = await read_popup_texts(
             r, limit, at, notches=page_notches, to_end=True, scroll_wait=scroll_wait,
             stop_when=_piles_complete_early if tab_count else None,
+            **card_crop_kw,
         )
         piles = parse_piles(pages, names)
         repeated = bool(len(pages) > 1 and pages[-1] and
@@ -3598,10 +3798,11 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
         v = await r.scene(timeout=10)
         if tab := _find_popup_tab(v, "Pアイテム"):
             at = pile_scan.scroll_anchor(v, (W, H))
+            item_crop_kw = _popup_crop_kwargs(_inventory_popup_crop(v, frame_size) or card_crop)
             await r.tap(tab, "the Pアイテム tab")
             await nap(r, 0.65 if is_adb else 0.45)
             raw_items = parse_items(
-                await read_popup_texts(r, 4, at, notches=6 if is_adb else 8, to_end=True), item_names)
+                await read_popup_texts(r, 4, at, notches=6 if is_adb else 8, to_end=True, **item_crop_kw), item_names)
             snapped = resolve.snap_items(raw_items, plan=plan)
             if snapped.low:
                 if hasattr(r, "step"):
@@ -3609,7 +3810,7 @@ async def read_piles(r: Run, names: list[str], item_names: list[str], *, plan: s
                                  "reading the tab again", "warn")
                 await _scroll_piles_top(r, at)
                 again = resolve.snap_items(parse_items(
-                    await read_popup_texts(r, 4, at, notches=6 if is_adb else 8, to_end=True), item_names),
+                    await read_popup_texts(r, 4, at, notches=6 if is_adb else 8, to_end=True, **item_crop_kw), item_names),
                     plan=plan)
                 if len(again.low) < len(snapped.low) or (
                         len(again.low) == len(snapped.low) and len(again.items) > len(snapped.items)):
@@ -4891,6 +5092,9 @@ def _frame_roi_diff(
         cur = cur[y:y + h, x:x + w]
     if prev.size == 0:
         return None
+    if prev.dtype == np.uint8 and cur.dtype == np.uint8 and prev.shape[2] == 3:
+        m = cv2.mean(cv2.absdiff(prev, cur))
+        return float((m[0] + m[1] + m[2]) / 3.0)
     return float(np.abs(prev.astype(np.int16) - cur.astype(np.int16)).mean())
 
 

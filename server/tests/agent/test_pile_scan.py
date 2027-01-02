@@ -327,3 +327,71 @@ def test_inventory_modal_handles_white_square_prefix_and_scrolled_bottom_zones()
         ts=17.0,
     )
     assert produce._interrupted_inventory_close(map_view) is None
+
+
+def test_inventory_popup_crop_anchor_derived_and_read_piles_passes_crop_region(monkeypatch):
+    """Wave 78L-2: `_inventory_popup_crop` derives the popup list band strictly from title + bottom
+    tab anchors (failing closed to None when missing), and `read_piles` passes it to `read_popup_texts`
+    for both card-list and P-item-tab scans (preserving Pアイテム(N) badge-mismatch fail-closed scan)."""
+    list_view = View(
+        elements=[
+            El("text", (0.03, 0.03, 0.40, 0.04), "所持スキルカード"),
+            El("button", (0.04, 0.79, 0.49, 0.06), "スキルカード(1)"),
+            El("button", (0.53, 0.79, 0.43, 0.06), "Pアイテム(2)"),
+            El("button", (0.32, 0.88, 0.36, 0.06), "閉じる"),
+        ],
+        ts=1.0,
+    )
+    expected_crop = (0, round(0.07 * 960), 540, round(0.79 * 960) - round(0.07 * 960))
+    assert road._inventory_popup_crop(list_view, (540, 960)) == expected_crop
+    # Interior row misclassified as a button starting with "Pアイテム" MUST NOT clip the lower half:
+    # anchor picks the bottom-most button per tab kind (matching `_find_popup_tab`).
+    noisy_view = View(
+        elements=[
+            *list_view.elements,
+            El("button", (0.10, 0.35, 0.50, 0.04), "Pアイテム獲得"),
+        ],
+        ts=1.0,
+    )
+    assert road._inventory_popup_crop(noisy_view, (540, 960)) == expected_crop
+    # Missing title or tab anchors -> fails closed to None (full-frame OCR fallback).
+    assert road._inventory_popup_crop(View([El("button", (0.04, 0.79, 0.49, 0.06), "スキルカード(1)")], 1.0), (540, 960)) is None
+    assert road._inventory_popup_crop(View([El("text", (0.03, 0.03, 0.40, 0.04), "所持スキルカード")], 1.0), (540, 960)) is None
+
+    card_page = [
+        {"text": "手札(1)", "box": (120, 120, 80, 20)},
+        {"text": "意地+", "box": (120, 150, 80, 20)},
+        {"text": "山札(0)", "box": (120, 180, 80, 20)},
+        {"text": "捨札(0)", "box": (120, 210, 80, 20)},
+        {"text": "除外(0)", "box": (120, 240, 80, 20)},
+    ]
+    item_page = [
+        {"text": "はつぼし手帳", "box": (140, 180, 120, 24)},
+        {"text": "ターン開始時、集中+2", "box": (140, 210, 220, 22)},
+    ]
+    crops_seen: list[tuple[int, int, int, int] | None] = []
+    closed_view = View([], 2.0)
+    views = iter([list_view, list_view, list_view, list_view, list_view, closed_view])
+
+    async def fake_popups(_r, _scrolls, _at, **kw):
+        crops_seen.append(kw.get("crop_region"))
+        return [card_page] if len(crops_seen) == 1 else [item_page]
+
+    monkeypatch.setattr(pile_scan, "inventory_button", lambda _f: (500, 900))
+    monkeypatch.setattr(road, "_scroll_piles_top", lambda *a, **kw: asyncio.sleep(0))
+    monkeypatch.setattr(road, "read_popup_texts", fake_popups)
+    monkeypatch.setattr(road, "nap", lambda *a, **kw: asyncio.sleep(0))
+    monkeypatch.setattr(road, "_is_adb", lambda _r: False)
+
+    r = SimpleNamespace(
+        frame=lambda: asyncio.sleep(0, result=np.zeros((960, 540, 3), np.uint8)),
+        poke=lambda *a: asyncio.sleep(0),
+        tap=lambda *a, **kw: asyncio.sleep(0),
+        scene=lambda *a, **kw: asyncio.sleep(0, result=next(views, closed_view)),
+        step=lambda *a, **kw: asyncio.sleep(0),
+        road_produce=False,
+    )
+    # Badge says Pアイテム(2) while expected_item_count=1 -> MUST fail closed and scan Pアイテム tab with crop_region.
+    piles = asyncio.run(road.read_piles(r, ["意地+"], ["はつぼし手帳"], skip_items=True, expected_item_count=1))
+    assert piles["items_scanned"] is True
+    assert crops_seen == [expected_crop, expected_crop]

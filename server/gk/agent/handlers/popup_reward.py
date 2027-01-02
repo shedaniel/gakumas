@@ -286,12 +286,12 @@ class PopupRewardHandler:
                                              "reason": "advance verified memory effect"}
                     return result
         pitem_name = info.acquired_item if "pitem_popup" in info.cues else None
-        if "pitem_popup" in info.cues and ctx.persist:
-            state.battle_items_verified = False
         if pitem_name:
             if ctx.persist:
                 state.add_item(pitem_name)
             result["parsed"]["item"] = pitem_name
+        elif "pitem_popup" in info.cues and ctx.persist:
+            state.battle_items_verified = False
 
         def _is_buy_card_receipt(name: str) -> bool:
             key = p.resolve.card_key(name)
