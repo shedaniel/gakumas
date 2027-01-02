@@ -509,7 +509,24 @@ pub(super) fn find_bottom_next_el(items: &[SceneItem]) -> Option<usize> {
             return Some(i);
         }
     }
-    None
+    let mut clipped: Option<usize> = None;
+    for (i, e) in items.iter().enumerate() {
+        if e.kind != "button" || e.state != "primary" {
+            continue;
+        }
+        if !matches!(clean_text(&e.text).as_str(), "次" | "次ヘ") {
+            continue;
+        }
+        let b = e.box_or_default();
+        let [cx, _] = e.centre();
+        if b[1] >= 0.82 && b[2] >= 0.20 && (0.35..=0.65).contains(&cx) {
+            if clipped.is_some() {
+                return None;
+            }
+            clipped = Some(i);
+        }
+    }
+    clipped
 }
 
 pub(super) fn is_generated_memory_detail_view(items: &[SceneItem], joined: &str) -> bool {

@@ -21,7 +21,7 @@ AGENT = Path(produce.__file__).parent
     ("card_pick", "skip_card", "skip_offer"),
     ("card_pick", "confirm_reroll", "confirm_free_reroll"),
     ("card_pick", "cancel_reroll", "cancel"),
-    ("drink_pick", "select_drink select_overflow_drink select_pitem_slot open_drink_banner pick", "select_offer"),
+    ("drink_pick", "select_drink select_overflow_drink scroll_overflow_drinks select_pitem_slot open_drink_banner pick", "select_offer"),
     ("drink_pick", "confirm_drink confirm_overflow confirm_pitem", "confirm_offer"),
     ("drink_pick", "skip_drink confirm_skip_drink", "skip_offer"),
     ("change_pick delete_pick upgrade_pick", "select_change select_delete select_upgrade upgrade", "select_offer"),
@@ -90,6 +90,20 @@ def test_structured_recommendations_and_no_authority_from_prose():
     assert cap("lobby", action="confirm_card", capability={"kind": "enter_produce"}) is None
     assert cap("setup_modal", action="dismiss_setup_modal", modal="レンタル可能", reason="navigate_setup") is None
     assert cap("setup_modal", action="dismiss_setup_modal", capability={"kind": "cancel"}) == {"kind": "cancel"}
+    # Final retry capability strictly separates free_retry from ticket_retry and denies jewel/invalid payments.
+    assert cap("exam_ranking", action="retry_final", payment={"currency": "free", "amount": 0}) == {"kind": "free_retry"}
+    assert cap("exam_ranking", action="retry_final", payment={"currency": "retry_allowance", "amount": 1, "display": "あと3回"}) == {"kind": "ticket_retry"}
+    assert cap("setup_modal", action="confirm_final_ticket", payment={"currency": "item-produce_continue-1", "amount": 1}) == {"kind": "ticket_retry"}
+    assert cap("setup_modal", action="confirm_final_ticket", payment={"currency": "free", "amount": 0}) == {"kind": "free_retry"}
+    assert cap("exam_ranking", action="retry_final", payment={"currency": "jewel", "amount": 50}) is None
+    assert cap("setup_modal", action="confirm_final_ticket", payment={"currency": "item-produce_continue-1", "amount": 2}) is None
+    # Python bool (`False == 0`, `True == 1`) MUST NOT pass `amount` validation.
+    assert cap("exam_ranking", action="retry_final", payment={"currency": "free", "amount": False}) is None
+    assert cap("exam_ranking", action="retry_final", payment={"currency": "retry_allowance", "amount": True}) is None
+    assert cap("setup_modal", action="confirm_final_ticket", payment={"currency": "item-produce_continue-1", "amount": True}) is None
+    assert "retry_final" not in ag._ACTIONS["exam_ranking"]
+    assert "retry_final" not in ag._ACTIONS["setup_modal"]
+    assert "confirm_final_ticket" not in ag._ACTIONS["setup_modal"]
 
 
 def test_transient_lease_across_campaign_segments():
@@ -101,8 +115,12 @@ def test_transient_lease_across_campaign_segments():
     assert ag.lease_for(st, "unknown") == "setup"
     st.history += [{"screen": "consult"}, {"screen": "setup_modal"}, {"screen": "unknown"}]
     assert ag.lease_for(st, "setup_modal") == "in_produce"
-    assert ag.lease_for(st, "exam_ranking") == "post_produce"
+    assert ag.lease_for(st, "exam_ranking") == "in_produce"
+    st.history += [{"screen": "exam_ranking"}]
+    assert ag.lease_for(st, "setup_modal") == "in_produce"
+    assert ag.lease_for(st, "result") == "post_produce"
     st.post_produce = True
+    assert ag.lease_for(st, "exam_ranking") == "post_produce"
     assert ag.lease_for(st, "popup_reward") == "post_produce"
     assert ag.lease_for(st, "lobby") == "none"
 

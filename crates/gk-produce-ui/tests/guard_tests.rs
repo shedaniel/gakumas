@@ -4197,6 +4197,70 @@ fn run21_generated_memory_detail_with_text_next_is_safe_while_convert_tap_and_di
 }
 
 #[test]
+fn clipped_primary_next_in_generated_memory_detail_enforces_centered_wide_unique_geometry() {
+    let base = |next_buttons: Vec<SceneItem>| -> Vec<SceneItem> {
+        let mut els = vec![
+            SceneItem::with_box("button", "メモリー変換", [0.0, 0.312, 1.0, 0.061]).with_state("secondary"),
+            SceneItem::with_box("button", "プロデュース", [0.132, 0.467, 0.367, 0.040]).with_state("secondary"),
+            SceneItem::with_box("button", "ステージ", [0.504, 0.467, 0.367, 0.040]).with_state("secondary"),
+            SceneItem::with_box("text", "プロデース履歴", [0.722, 0.391, 0.233, 0.024]),
+            SceneItem::with_box("button", "メモリーー覧", [0.717, 0.892, 0.206, 0.030]).with_state("secondary"),
+        ];
+        els.extend(next_buttons);
+        els
+    };
+
+    // Valid centered wide primary `次` exempts passive `メモリー変換`.
+    let valid = base(vec![
+        SceneItem::with_box("button", "次", [0.332, 0.875, 0.337, 0.062]).with_state("primary"),
+    ]);
+    assert!(!classify_danger(&valid).dangerous);
+
+    // Narrow primary `次` (w < 0.20) MUST NOT exempt `メモリー変換`.
+    let narrow = base(vec![
+        SceneItem::with_box("button", "次", [0.45, 0.875, 0.10, 0.062]).with_state("primary"),
+    ]);
+    assert!(classify_danger(&narrow).dangerous);
+
+    // Off-center primary `次` (cx < 0.35 or cx > 0.65) MUST NOT exempt `メモリー変換`.
+    let off_left = base(vec![
+        SceneItem::with_box("button", "次", [0.05, 0.875, 0.25, 0.062]).with_state("primary"),
+    ]);
+    assert!(classify_danger(&off_left).dangerous);
+    let off_right = base(vec![
+        SceneItem::with_box("button", "次", [0.70, 0.875, 0.25, 0.062]).with_state("primary"),
+    ]);
+    assert!(classify_danger(&off_right).dangerous);
+
+    // Duplicate clipped primary `次` buttons MUST NOT exempt `メモリー変換`.
+    let duplicate = base(vec![
+        SceneItem::with_box("button", "次", [0.332, 0.840, 0.337, 0.040]).with_state("primary"),
+        SceneItem::with_box("button", "次", [0.332, 0.890, 0.337, 0.040]).with_state("primary"),
+    ]);
+    assert!(classify_danger(&duplicate).dangerous);
+
+    // Pixel-coordinate equivalents: narrow or off-center primary `次` MUST stay dangerous.
+    let px_base = |btn: SceneItem| -> Vec<SceneItem> {
+        vec![
+            SceneItem::with_box("button", "メモリー変換", [0.0, 300.0, 540.0, 58.0]).with_state("secondary"),
+            SceneItem::with_box("button", "プロデュース", [71.0, 448.0, 198.0, 38.0]).with_state("secondary"),
+            SceneItem::with_box("button", "ステージ", [272.0, 448.0, 198.0, 38.0]).with_state("secondary"),
+            SceneItem::with_box("text", "プロデース履歴", [390.0, 375.0, 126.0, 23.0]),
+            btn,
+        ]
+    };
+    assert!(!classify_danger(&px_base(
+        SceneItem::with_box("button", "次", [179.0, 840.0, 182.0, 60.0]).with_state("primary"),
+    )).dangerous);
+    assert!(classify_danger(&px_base(
+        SceneItem::with_box("button", "次", [240.0, 840.0, 60.0, 60.0]).with_state("primary"),
+    )).dangerous);
+    assert!(classify_danger(&px_base(
+        SceneItem::with_box("button", "次", [10.0, 840.0, 140.0, 60.0]).with_state("primary"),
+    )).dangerous);
+}
+
+#[test]
 fn run24_rental_picker_friend_bio_gacha_is_safe_while_tap_and_real_gacha_block() {
     // Exact inlined fixture from Live Run #24 (`/tmp/run24_agitato_scene.json`, seq=3288):
     // `rental_picker` scroll 3/10 with friend bio `ガチャ禁ができそうでできない` anchored under `PLv 70`.

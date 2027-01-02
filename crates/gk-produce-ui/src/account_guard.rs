@@ -30,6 +30,7 @@ pub enum Capability {
     StartProduce,
     EnterProduce,
     FreeRetry,
+    TicketRetry,
     FinishMemory,
     RecoverTitle,
     RetryNetwork,
@@ -82,10 +83,13 @@ impl Lease {
             RetryNetwork | RecoverTitle => true,
             EnterProduce => self == Self::None,
             NavigateSetup | EditPreset20 | StartProduce => self == Self::Setup,
-            AdvanceRanking | AdvanceResult | FreeRetry | FinishMemory => self == Self::PostProduce,
+            AdvanceResult | FinishMemory => self == Self::PostProduce,
+            AdvanceRanking => matches!(self, Self::InProduce | Self::PostProduce),
             Cancel => self != Self::None,
             AdvanceReward | AdvanceDialogue => matches!(self, Self::InProduce | Self::PostProduce),
-            SelectOffer
+            FreeRetry
+            | TicketRetry
+            | SelectOffer
             | ConfirmOffer
             | ConfirmChoice { .. }
             | SkipOffer
@@ -141,6 +145,15 @@ fn bound_item<'a>(
             || (ranking_next && controls::is_verified_ranking_next(items, e, &observed));
         if !matched {
             if e.kind == "button" {
+                if (*cap == Capability::FinishMemory
+                    && no_dialog
+                    && controls::is_passive_memory_ability_overlap(items, label, target.point, e))
+                    || (*cap == Capability::SelectOffer
+                        && no_dialog
+                        && controls::is_inner_tile_art_button(items, label, target.point, e))
+                {
+                    continue;
+                }
                 return None;
             }
         } else if bound.is_some_and(|prior| prior.kind == "button") && e.kind == "button" {
@@ -264,7 +277,8 @@ fn accepts(
     if label.contains("フォロ")
         || label.contains("破棄")
         || label.contains("購入")
-        || guard::match_forbidden_label(label, consult).is_some()
+        || (guard::match_forbidden_label(label, consult).is_some()
+            && !(label == "再挑戦" && matches!(cap, FreeRetry | TicketRetry)))
         || (preset && (edit || item.kind == "tile") && *cap != EditPreset20)
     {
         return false;
@@ -275,7 +289,10 @@ fn accepts(
         );
     }
     if ack
-        && !matches!(cap, RecoverTitle | RetryNetwork | FreeRetry | FinishMemory)
+        && !matches!(
+            cap,
+            RecoverTitle | RetryNetwork | FreeRetry | TicketRetry | FinishMemory
+        )
         && !controls::dialogs_are_safe(&norm, &dialogs, consult)
     {
         return false;
@@ -290,7 +307,8 @@ fn accepts(
     }
     match cap {
         SelectOffer => {
-            matches!(item.kind.as_str(), "tile" | "text" | "button" | "icon")
+            req.target.drag_to.is_none()
+                && matches!(item.kind.as_str(), "tile" | "text" | "button" | "icon")
                 && !ack
                 && !next
                 && !start
@@ -415,11 +433,8 @@ fn accepts(
         }
         StartProduce => button && matches!(label, "プロデュース開始" | "開始する"),
         EnterProduce => matches!(label, "プロデュース" | "プロデュース中"),
-        FreeRetry => {
-            button
-                && (label == "再挑戦"
-                    || (ack && norm.iter().any(|e| e.norm_text.contains("再挑戦"))))
-        }
+        FreeRetry => controls::is_verified_free_retry(items, &norm, &dialogs, item, label, req),
+        TicketRetry => controls::is_verified_ticket_retry(items, &norm, &dialogs, item, label, req),
         FinishMemory => {
             button && (next || matches!(label, "決定" | "決定する" | "メモリー生成" | "生成する"))
         }
@@ -479,7 +494,11 @@ pub fn authorize_with_evidence(
     if label.is_empty()
         || !on_screen(target.point)
         || target.drag_to.is_some_and(|end| {
-            *cap != Capability::NavigateSetup || !on_screen(end) || end == target.point
+            !matches!(
+                (cap, req.lease),
+                (Capability::NavigateSetup, _) | (Capability::SelectOffer, Lease::InProduce)
+            ) || !on_screen(end)
+                || end == target.point
         })
     {
         return decision(Some(DenyClass::Target), "invalid label, point or drag");
@@ -498,7 +517,8 @@ pub fn authorize_with_evidence(
         && (selected_tile(items, &label, target.point)
             || (req.lease == Lease::InProduce
                 && target.drag_to.is_none()
-                && controls::selected_consult_tile(items, &label, target.point)))
+                && (controls::selected_consult_tile(items, &label, target.point)
+                    || controls::selected_class_tile(items, &label, target.point))))
     {
         return decision(None, "selected schedule tile");
     }
@@ -614,7 +634,15 @@ mod tests {
         req.capability = None;
         assert_eq!(authorize(&[], &req).deny, Some(DenyClass::Capability));
         assert_eq!(
-            authorize(&[], &request(FreeRetry, InProduce, "再挑戦")).deny,
+            authorize(&[], &request(FreeRetry, PostProduce, "再挑戦")).deny,
+            Some(DenyClass::Lease)
+        );
+        assert_eq!(
+            authorize(&[], &request(TicketRetry, PostProduce, "再挑戦")).deny,
+            Some(DenyClass::Lease)
+        );
+        assert_eq!(
+            authorize(&[], &request(TicketRetry, Setup, "再挑戦")).deny,
             Some(DenyClass::Lease)
         );
     }
@@ -948,5 +976,361 @@ mod tests {
         let mut retry_pt = rank_req;
         retry_pt.target.point = [0.15, 0.88];
         assert!(!authorize(&rank_items_short, &retry_pt).allowed);
+    }
+
+    #[test]
+    fn overflow_scroll_and_row_toggle_require_verified_modal_and_anchors() {
+        let base_top = vec![
+            SceneItem::with_box("button", "Pドリンク所持上限", [0.037, 0.062, 0.767, 0.049]).with_state("dim"),
+            SceneItem::with_box("button", "手札をすべて入れ替える 体力回復2", [0.074, 0.719, 0.852, 0.083]).with_state("dim"),
+            SceneItem::with_box("button", "残す", [0.326, 0.877, 0.352, 0.058]).with_state("primary"),
+            SceneItem::with_box("text", "Pドリンク所持数が上限に達しています。", [0.069, 0.138, 0.604, 0.024]),
+            SceneItem::with_box("text", "保持しておくドリンクを選んでください。", [0.070, 0.166, 0.617, 0.025]),
+            SceneItem::with_box("text", "受け取ったドリンク", [0.082, 0.233, 0.391, 0.027]),
+            SceneItem::with_box("text", "手持ちのドリンク", [0.082, 0.468, 0.346, 0.028]),
+            SceneItem::with_box("tile", "特製ハツボシエキス", [0.083, 0.329, 0.118, 0.067]),
+            SceneItem::with_box("tile", "センブリソーダ", [0.083, 0.578, 0.118, 0.067]),
+            SceneItem::with_box("tile", "ミックススムージー", [0.083, 0.727, 0.118, 0.067]),
+        ];
+        // 1. Bounded vertical scroll down inside 手持ちのドリンク.
+        let scroll_down = TapTarget {
+            label: "手持ちのドリンク".into(),
+            point: [0.5019, 0.7491],
+            drag_to: Some([0.5019, 0.5405]),
+        };
+        let req_down = TapRequest {
+            capability: Some(SelectOffer),
+            lease: InProduce,
+            target: scroll_down.clone(),
+        };
+        assert!(authorize_with_evidence(&base_top, &req_down, None, Some(&scroll_down)).allowed);
+        // Without layout evidence or on PostProduce or with dialog: denied.
+        assert!(!authorize_with_evidence(&base_top, &req_down, None, None).allowed);
+        let mut wrong_lease = req_down.clone();
+        wrong_lease.lease = PostProduce;
+        assert!(!authorize_with_evidence(&base_top, &wrong_lease, None, Some(&scroll_down)).allowed);
+        let mut with_dialog = base_top.clone();
+        with_dialog.push(SceneItem::new("dialog", "確認"));
+        assert!(!authorize_with_evidence(&with_dialog, &req_down, None, Some(&scroll_down)).allowed);
+        // Crossing an active button along drag path: denied.
+        let mut with_active_btn = base_top.clone();
+        with_active_btn.push(SceneItem::with_box("button", "購入", [0.40, 0.60, 0.20, 0.05]).with_state("primary"));
+        assert!(!authorize_with_evidence(&with_active_btn, &req_down, None, Some(&scroll_down)).allowed);
+
+        // 2. Unselected Row 0 checkbox toggle (特製ハツボシエキス) on top view.
+        let row0_target = TapTarget {
+            label: "特製ハツボシエキス".into(),
+            point: [0.87488, 0.3625],
+            drag_to: None,
+        };
+        let row0_req = TapRequest {
+            capability: Some(SelectOffer),
+            lease: InProduce,
+            target: row0_target.clone(),
+        };
+        assert!(authorize_with_evidence(&base_top, &row0_req, None, Some(&row0_target)).allowed);
+        // Clipped off-screen Row 3 (no tile) must stay denied.
+        let missing_row3 = TapTarget {
+            label: "初星スペシャル青汁".into(),
+            point: [0.87488, 0.830],
+            drag_to: None,
+        };
+        let row3_missing_req = TapRequest {
+            capability: Some(SelectOffer),
+            lease: InProduce,
+            target: missing_row3.clone(),
+        };
+        assert!(!authorize_with_evidence(&base_top, &row3_missing_req, None, Some(&missing_row3)).allowed);
+
+        // 3. Scrolled-down modal (`受け取ったドリンク` clipped off top, Row 3 visible inside dim row card).
+        let scrolled = vec![
+            SceneItem::with_box("button", "Pドリンク所持上限", [0.037, 0.062, 0.767, 0.049]).with_state("dim"),
+            SceneItem::with_box("button", "手札をすべて入れ替える 体力回復2", [0.074, 0.640, 0.852, 0.083]).with_state("dim"),
+            SceneItem::with_box("button", "ランダムな強化済みスキルカード(SSR)を、手札に生成", [0.074, 0.742, 0.852, 0.083]).with_state("dim"),
+            SceneItem::with_box("button", "残す", [0.326, 0.877, 0.352, 0.058]).with_state("dim"),
+            SceneItem::with_box("text", "Pドリンク所持数が上限に達しています。", [0.070, 0.141, 0.602, 0.021]),
+            SceneItem::with_box("text", "保持しておくドリンクを選んでください。", [0.070, 0.166, 0.617, 0.025]),
+            SceneItem::with_box("text", "手持ちのドリンク", [0.082, 0.389, 0.344, 0.027]),
+            SceneItem::with_box("tile", "特製ハツボシエキス", [0.085, 0.250, 0.118, 0.066]),
+            SceneItem::with_box("tile", "センブリソーダ", [0.085, 0.498, 0.118, 0.067]),
+            SceneItem::with_box("tile", "ミックススムージー", [0.083, 0.648, 0.118, 0.066]),
+            SceneItem::with_box("tile", "初星スペシャル青汁", [0.083, 0.751, 0.118, 0.067]),
+        ];
+        let row3_target = TapTarget {
+            label: "初星スペシャル青汁".into(),
+            point: [0.87488, 0.7845],
+            drag_to: None,
+        };
+        let row3_req = TapRequest {
+            capability: Some(SelectOffer),
+            lease: InProduce,
+            target: row3_target.clone(),
+        };
+        assert!(authorize_with_evidence(&scrolled, &row3_req, None, Some(&row3_target)).allowed);
+        // Clipped leading Row 0 (above 手持ちのドリンク when 受け取ったドリンク is missing) MUST stay denied.
+        let clipped_row0 = TapTarget {
+            label: "特製ハツボシエキス".into(),
+            point: [0.87488, 0.283],
+            drag_to: None,
+        };
+        let clipped_row0_req = TapRequest {
+            capability: Some(SelectOffer),
+            lease: InProduce,
+            target: clipped_row0.clone(),
+        };
+        assert!(!authorize_with_evidence(&scrolled, &clipped_row0_req, None, Some(&clipped_row0)).allowed);
+        // Scroll up back to top.
+        let scroll_up = TapTarget {
+            label: "手持ちのドリンク".into(),
+            point: [0.502, 0.4759],
+            drag_to: Some([0.502, 0.7574]),
+        };
+        let req_up = TapRequest {
+            capability: Some(SelectOffer),
+            lease: InProduce,
+            target: scroll_up.clone(),
+        };
+        assert!(authorize_with_evidence(&scrolled, &req_up, None, Some(&scroll_up)).allowed);
+    }
+
+    #[test]
+    fn ticket_retry_strictly_separate_from_free_retry_and_rejects_jewels() {
+        let ranking_ticket = vec![
+            SceneItem::with_box("text", "1st", [0.033, 0.227, 0.159, 0.065]),
+            SceneItem::with_box("text", "高円寺レイ", [0.294, 0.223, 0.174, 0.033]),
+            SceneItem::with_box("text", "401,123Pt", [0.293, 0.259, 0.202, 0.030]),
+            SceneItem::with_box("button", "3rd 藤田ことね 257,681pt", [0.037, 0.430, 0.633, 0.105]).with_state("dim"),
+            SceneItem::with_box("button", "ログ", [0.670, 0.430, 0.293, 0.105]).with_state("dim"),
+            SceneItem::with_box("text", "あと3回", [0.024, 0.835, 0.132, 0.029]),
+            SceneItem::with_box("button", "再挑戦", [0.028, 0.862, 0.256, 0.045]).with_state("secondary"),
+            SceneItem::with_box("button", "次へ", [0.322, 0.854, 0.356, 0.062]).with_state("primary"),
+        ];
+        let mut req = request(TicketRetry, InProduce, "再挑戦");
+        req.target.point = [0.156, 0.884];
+        assert!(authorize(&ranking_ticket, &req).allowed);
+        // Strictly separate from FreeRetry and strictly requires InProduce lease.
+        let mut free_req = req.clone();
+        free_req.capability = Some(FreeRetry);
+        assert!(!authorize(&ranking_ticket, &free_req).allowed);
+        let mut post_req = req.clone();
+        post_req.lease = PostProduce;
+        assert!(!authorize(&ranking_ticket, &post_req).allowed);
+        // Missing or zero badge must be denied.
+        let no_badge: Vec<SceneItem> = ranking_ticket
+            .iter()
+            .filter(|e| e.text != "あと3回")
+            .cloned()
+            .collect();
+        assert!(!authorize(&no_badge, &req).allowed);
+        let mut zero_badge = ranking_ticket.clone();
+        zero_badge[5].text = "あと0回".into();
+        assert!(!authorize(&zero_badge, &req).allowed);
+
+        // Verified ticket confirmation modal (`再挑戦確認`).
+        let ticket_modal = vec![
+            SceneItem::with_box("button", "再挑戦確認", [0.037, 0.442, 0.767, 0.050]).with_state("dim"),
+            SceneItem::with_box("text", "再挑戦チケットを消費して、試験に再挑戦しますか？", [0.085, 0.518, 0.798, 0.024]),
+            SceneItem::with_box("text", "再挑戦チケット", [0.356, 0.615, 0.243, 0.025]),
+            SceneItem::with_box("button", "所持", [0.082, 0.762, 0.207, 0.029]).with_state("primary"),
+            SceneItem::with_box("text", "272", [0.402, 0.759, 0.096, 0.031]),
+            SceneItem::with_box("text", "→", [0.565, 0.763, 0.043, 0.021]),
+            SceneItem::with_box("text", "271", [0.657, 0.759, 0.096, 0.031]),
+            SceneItem::with_box("button", "残り再挑戦回数", [0.082, 0.804, 0.298, 0.029]).with_state("primary"),
+            SceneItem::with_box("text", "3/3", [0.600, 0.799, 0.094, 0.036]),
+            SceneItem::with_box("button", "× キャンセル", [0.126, 0.875, 0.356, 0.062]).with_state("secondary"),
+            SceneItem::with_box("button", "決定", [0.522, 0.877, 0.352, 0.058]).with_state("primary"),
+        ];
+        let mut confirm_req = request(TicketRetry, InProduce, "決定");
+        confirm_req.target.point = [0.698, 0.906];
+        assert!(authorize(&ticket_modal, &confirm_req).allowed);
+        // FreeRetry must reject ticket modal.
+        let mut free_confirm = confirm_req.clone();
+        free_confirm.capability = Some(FreeRetry);
+        assert!(!authorize(&ticket_modal, &free_confirm).allowed);
+        // Any jewel, stone, yen, free, zero, or multi-ticket cue MUST be denied!
+        for poison in [
+            "ジュエル",
+            "無償",
+            "有償",
+            "石を消費",
+            "石",
+            "¥1,200",
+            "1,200円",
+            "0/3",
+            "あと0回",
+            "×2",
+            "2枚",
+            "本日あと1回無料",
+        ] {
+            let mut bad = ticket_modal.clone();
+            bad.push(SceneItem::with_box("text", poison, [0.20, 0.68, 0.40, 0.03]));
+            assert!(!authorize(&bad, &confirm_req).allowed, "must deny {poison}");
+        }
+        // Zero balance or multi-ticket decrement (272 -> 270) MUST be denied.
+        let mut zero_bal = ticket_modal.clone();
+        zero_bal[4].text = "0".into();
+        zero_bal[6].text = "0".into();
+        assert!(!authorize(&zero_bal, &confirm_req).allowed);
+        let mut two_bal = ticket_modal.clone();
+        two_bal[6].text = "270".into();
+        assert!(!authorize(&two_bal, &confirm_req).allowed);
+        // Inline zero balances, unreadable/malformed 所持, duplicate 所持, and merged arrow mismatches MUST fail closed.
+        let modal_no_row: Vec<SceneItem> = ticket_modal
+            .iter()
+            .filter(|e| !matches!(e.text.as_str(), "所持" | "272" | "→" | "271"))
+            .cloned()
+            .collect();
+        for bad_inline in [
+            "所持0枚",
+            "所持枚数0枚",
+            "所持:0",
+            "所持チケット:0",
+            "0枚",
+            "所持???",
+            "所持0→0",
+            "所持272→270",
+            "0→0",
+            "272→270",
+        ] {
+            let mut m = modal_no_row.clone();
+            m.push(SceneItem::with_box("text", bad_inline, [0.35, 0.76, 0.30, 0.03]));
+            assert!(!authorize(&m, &confirm_req).allowed, "must deny inline {bad_inline}");
+        }
+        // Standalone `所持` with missing or unreadable numbers on its row MUST fail closed.
+        let mut bare_inv = modal_no_row.clone();
+        bare_inv.push(SceneItem::with_box("button", "所持", [0.082, 0.762, 0.207, 0.029]).with_state("primary"));
+        assert!(!authorize(&bare_inv, &confirm_req).allowed);
+        let mut garbled_inv = bare_inv.clone();
+        garbled_inv.push(SceneItem::with_box("text", "???", [0.402, 0.759, 0.120, 0.031]));
+        assert!(!authorize(&garbled_inv, &confirm_req).allowed);
+        // Merged arrow balance on `所持` row: `272→271` allowed; `272→270` and `0→0` denied.
+        let mut merged_ok = bare_inv.clone();
+        merged_ok.push(SceneItem::with_box("text", "272→271", [0.402, 0.759, 0.300, 0.031]));
+        assert!(authorize(&merged_ok, &confirm_req).allowed);
+        for bad_merged in ["272→270", "0→0"] {
+            let mut m = bare_inv.clone();
+            m.push(SceneItem::with_box("text", bad_merged, [0.402, 0.759, 0.300, 0.031]));
+            assert!(!authorize(&m, &confirm_req).allowed, "must deny merged {bad_merged}");
+        }
+        // Duplicate `所持` rows MUST fail closed.
+        let mut dup_inv = ticket_modal.clone();
+        dup_inv.push(SceneItem::with_box("text", "所持", [0.082, 0.710, 0.207, 0.029]));
+        assert!(!authorize(&dup_inv, &confirm_req).allowed);
+        // Missing ticket cue on modal MUST be denied.
+        let no_ticket: Vec<SceneItem> = ticket_modal
+            .iter()
+            .filter(|e| !e.text.contains("チケット"))
+            .cloned()
+            .collect();
+        assert!(!authorize(&no_ticket, &confirm_req).allowed);
+
+        // Verified free retry (`本日あと1回無料`) allowed by FreeRetry and denied by TicketRetry.
+        let mut ranking_free = ranking_ticket;
+        ranking_free[5].text = "本日あと1回無料".into();
+        assert!(authorize(&ranking_free, &free_req).allowed);
+        assert!(!authorize(&ranking_free, &req).allowed);
+    }
+
+    #[test]
+    fn memory_detail_stage_tab_clipped_next_and_ability_row_overlap() {
+        // 1. `プロデュース` tab on `ステージ` tab when bottom primary button OCRs as `次`.
+        let stage_tab = vec![
+            SceneItem::with_box("button", "プロデュース", [0.132, 0.467, 0.367, 0.040]).with_state("secondary"),
+            SceneItem::with_box("button", "ステージ", [0.504, 0.467, 0.367, 0.040]).with_state("secondary"),
+            SceneItem::with_box("button", "メモリーー覧", [0.717, 0.892, 0.206, 0.030]).with_state("secondary"),
+            SceneItem::with_box("text", "プロデース履歴", [0.722, 0.391, 0.233, 0.024]),
+            SceneItem::with_box("button", "次", [0.332, 0.875, 0.337, 0.062]).with_state("primary"),
+        ];
+        let mut tab_req = request(FinishMemory, PostProduce, "プロデュース");
+        tab_req.target.point = [0.315, 0.487];
+        assert!(authorize(&stage_tab, &tab_req).allowed);
+
+        // 2. Floating primary `次へ` button over scrolled wide background `secondary` ability row `初期Pポ`.
+        let next_overlap = vec![
+            SceneItem::with_box("button", "プロデュース", [0.132, 0.467, 0.367, 0.040]).with_state("secondary"),
+            SceneItem::with_box("button", "ステージ", [0.504, 0.467, 0.367, 0.040]).with_state("secondary"),
+            SceneItem::with_box("text", "獲得可能スキルカード", [0.057, 0.521, 0.341, 0.026]),
+            SceneItem::with_box("button", "初期Pポ", [0.096, 0.844, 0.820, 0.076]).with_state("secondary"),
+            SceneItem::with_box("button", "次へ", [0.335, 0.877, 0.332, 0.058]).with_state("primary"),
+        ];
+        let mut next_req = request(FinishMemory, PostProduce, "次へ");
+        next_req.target.point = [0.501, 0.906];
+        assert!(authorize(&next_overlap, &next_req).allowed);
+        // Overlapping dangerous/control button MUST still be denied!
+        for bad_label in ["削除", "購入", "再生成", "決定", "キャンセル"] {
+            let mut poisoned = next_overlap.clone();
+            poisoned[3].text = bad_label.into();
+            assert!(!authorize(&poisoned, &next_req).allowed, "must deny overlap {bad_label}");
+        }
+    }
+
+    #[test]
+    fn early_run_edges_egen_tile_art_class_confirm_and_consult_icon_delete() {
+        // 1. Truncated `EGEN` primary button on `ScenarioSelect` with `LEGEND`.
+        let scenario = vec![
+            SceneItem::with_box("text", "定期公演『初』", [0.176, 0.482, 0.194, 0.021]),
+            SceneItem::with_box("text", "LEGEND", [0.359, 0.381, 0.276, 0.038]),
+            SceneItem::with_box("text", "レシェンド", [0.454, 0.417, 0.100, 0.015]),
+            SceneItem::with_box("button", "EGEN", [0.320, 0.665, 0.361, 0.087]).with_state("primary"),
+            SceneItem::with_box("icon", "編成", [0.033, 0.811, 0.085, 0.073]),
+            SceneItem::with_box("icon", "実績", [0.296, 0.811, 0.085, 0.085]),
+        ];
+        let mut egen_req = request(NavigateSetup, Setup, "EGEN");
+        egen_req.target.point = [0.501, 0.708];
+        assert!(authorize(&scenario, &egen_req).allowed);
+        let no_legend: Vec<SceneItem> = scenario
+            .iter()
+            .filter(|e| !matches!(e.text.as_str(), "LEGEND" | "レシェンド"))
+            .cloned()
+            .collect();
+        assert!(!authorize(&no_legend, &egen_req).allowed);
+
+        // 2. Drink tile with inner 1-char bottle-art `secondary` button `'B'`.
+        let drink_pick = vec![
+            SceneItem::with_box("text", "受け取るPドリンクを選んでください。", [0.200, 0.477, 0.582, 0.026]),
+            SceneItem::with_box("button", "B", [0.232, 0.648, 0.152, 0.085]).with_state("secondary"),
+            SceneItem::with_box("tile", "ブーストエキス", [0.218, 0.641, 0.178, 0.100]),
+        ];
+        let mut drink_req = request(SelectOffer, InProduce, "ブーストエキス");
+        drink_req.target.point = [0.307, 0.691];
+        assert!(authorize(&drink_pick, &drink_req).allowed);
+        // Overlapping real control button inside tile MUST stay denied.
+        let mut bad_inner = drink_pick.clone();
+        bad_inner[1].text = "購入".into();
+        assert!(!authorize(&bad_inner, &drink_req).allowed);
+
+        // 3. `授業` 2nd tap with tooltip above and `SELE` badge below.
+        let class_ws = vec![
+            SceneItem::with_box("button", "審查基準 300", [0.733, 0.019, 0.222, 0.092]).with_state("secondary"),
+            SceneItem::with_box("text", "中間まで", [0.094, 0.028, 0.122, 0.022]),
+            SceneItem::with_box("text", "8週", [0.098, 0.057, 0.118, 0.048]),
+            SceneItem::with_box("text", "28/33", [0.407, 0.036, 0.194, 0.035]),
+            SceneItem::with_box(
+                "button",
+                "選択肢により様々な効果が発生します。 主に体力を消費しパラメータを獲得します。",
+                [0.200, 0.626, 0.602, 0.056],
+            )
+            .with_state("secondary"),
+            SceneItem::with_box("text", "SELE", [0.437, 0.855, 0.076, 0.024]),
+        ];
+        let mut class_req = request(ConfirmSchedule, InProduce, "授業");
+        class_req.target.point = [0.500, 0.831];
+        assert!(authorize(&class_ws, &class_req).allowed);
+        // Without tooltip or without badge: denied.
+        assert!(!authorize(&class_ws[..5], &class_req).allowed);
+        let no_tip: Vec<SceneItem> = class_ws.iter().enumerate().filter(|(i, _)| *i != 4).map(|(_, e)| e.clone()).collect();
+        assert!(!authorize(&no_tip, &class_req).allowed);
+
+        // 4. `相談` hub `区 削除 100` (trashcan icon misread as `区`).
+        let hub = vec![
+            SceneItem::with_box("button", "相談", [0.04, 0.02, 0.22, 0.09]).with_state("secondary"),
+            SceneItem::text("Pポイントと交換するものを選んでください"),
+            SceneItem::with_box("button", "持っているスキルカードの強化や削除ができます。", [0.13, 0.68, 0.74, 0.04]).with_state("secondary"),
+            SceneItem::with_box("button", "交換する", [0.33, 0.82, 0.34, 0.06]).with_state("dim"),
+            SceneItem::with_box("button", "区 削除 100", [0.51, 0.73, 0.41, 0.06]).with_state("secondary"),
+        ];
+        let mut del_req = request(SelectOffer, InProduce, "区 削除 100");
+        del_req.target.point = [0.72, 0.76];
+        assert!(authorize(&hub, &del_req).allowed);
     }
 }

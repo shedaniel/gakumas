@@ -763,7 +763,7 @@ fn norm_guard_text_preserve_ws(text: &str) -> String {
 // ───────────────────────────── pure-Rust pattern matchers ─────────────────────────────
 
 /// Matches `(?:石を消費|...|石\d+個)`.
-fn matches_stone_re(nt: &str) -> bool {
+pub(crate) fn matches_stone_re(nt: &str) -> bool {
     if STONE_EXACT.iter().any(|p| nt.contains(p)) {
         return true;
     }
@@ -800,7 +800,7 @@ fn is_stat_cap_stone_ocr_garble(nt: &str) -> bool {
 /// Matches `(?:^|[^\u4E00-\u9FFF])石(?:$|[^\u4E00-\u9FFF])`, excluding stat-cap
 /// icon OCR garbles where `石` is immediately followed by `%`, `％`, `/`, or `／`
 /// (e.g. `石%3000`, `石/3000`) or is a bare `石` + 4-digit round stat cap (`石3000`).
-fn matches_standalone_stone_re(nt: &str) -> bool {
+pub(crate) fn matches_standalone_stone_re(nt: &str) -> bool {
     if is_stat_cap_stone_ocr_garble(nt) {
         return false;
     }
@@ -981,7 +981,7 @@ fn is_standalone_span(chars: &[char], start: usize, end: usize) -> bool {
 /// requiring a non-zero leading digit (`1`..=`9`) for `¥`/`￥` amounts (rejecting leading-zero OCR
 /// gibberish like `￥080个0880080:00818`), enforcing currency-specific plausible IAP ranges, and
 /// rejecting `$` OCR misreads of struck-through 相談 P-point sale prices (`P $7 52`, `$7 52`).
-fn matches_price_re(raw_text: &str) -> bool {
+pub(crate) fn matches_price_re(raw_text: &str) -> bool {
     let normalized = norm_guard_text_preserve_ws(raw_text);
     let stripped: std::borrow::Cow<'_, str> = if PRICE_EXEMPT_CARD_NAMES
         .iter()
@@ -1725,7 +1725,7 @@ const GENERATED_MEMORY_DETAIL_DISQUALIFIERS: &[&str] = &[
     "一括削除",
 ];
 
-fn is_bottom_next_button(it: &NormItem<'_>) -> bool {
+fn is_exact_bottom_next_button(it: &NormItem<'_>) -> bool {
     if !matches!(it.kind, "button" | "text") || it.norm_text != "次へ" {
         return false;
     }
@@ -1738,6 +1738,37 @@ fn is_bottom_next_button(it: &NormItem<'_>) -> bool {
     } else {
         y >= 780.0
     }
+}
+
+fn is_clipped_bottom_next_button(it: &NormItem<'_>) -> bool {
+    if it.kind != "button"
+        || it.state != "primary"
+        || !matches!(it.norm_text.as_str(), "次" | "次ヘ")
+    {
+        return false;
+    }
+    let Some([x, y, w, h]) = it.box_xywh else {
+        return false;
+    };
+    if w <= 0.0 || h <= 0.0 {
+        return false;
+    }
+    let cx = x + w / 2.0;
+    let max_abs = x.abs().max(y.abs()).max(w.abs()).max(h.abs());
+    if max_abs <= 1.5 {
+        y >= 0.82 && w >= 0.20 && (0.35..=0.65).contains(&cx)
+    } else {
+        y >= 780.0 && w >= 108.0 && (189.0..=351.0).contains(&cx)
+    }
+}
+
+fn has_bottom_next_button(items: &[NormItem<'_>]) -> bool {
+    items.iter().any(is_exact_bottom_next_button)
+        || items
+            .iter()
+            .filter(|it| is_clipped_bottom_next_button(it))
+            .count()
+            == 1
 }
 
 fn is_generated_memory_detail_screen(
@@ -1763,7 +1794,7 @@ fn is_generated_memory_detail_screen(
     {
         return false;
     }
-    if !items.iter().any(is_bottom_next_button) {
+    if !has_bottom_next_button(items) {
         return false;
     }
     let has_memory_footer = joined.contains("メモリー一覧")

@@ -19,8 +19,8 @@ log = logging.getLogger(__name__)
 
 _SETUP = {"setup_wizard", "scenario_select"}
 _PICKERS = {"change_pick", "delete_pick", "upgrade_pick"}
-_IN_PRODUCE = _PICKERS | {"week_schedule", "consult", "lesson_or_exam", "card_pick", "drink_pick",
-                          "event_choice", "popup_reward"}
+_IN_PRODUCE = _PICKERS | {"week_schedule", "consult", "lesson_or_exam", "exam_ranking",
+                          "card_pick", "drink_pick", "event_choice", "popup_reward"}
 _NAVIGATION = {
     "setup_step", "setup_next", "switch_scenario", "toggle_legend_mode", "next_idol", "prev_idol",
     "next_setup_preset", "prev_setup_preset", "cancel_setup_picker", "dismiss_another_ver_modal",
@@ -60,11 +60,9 @@ _ACTIONS = {
                          "rest", "oikomi"), "select_schedule"),
     },
     "popup_reward": {"dismiss_popup": "advance_reward", "start_victory_live": "advance_dialogue"},
-    "exam_ranking": {"advance_exam_ranking": "advance_ranking", "keep_final": "advance_ranking",
-                     "retry_final": "free_retry"},
+    "exam_ranking": {"advance_exam_ranking": "advance_ranking", "keep_final": "advance_ranking"},
     "result": {"advance_result": "advance_result", "finish": "advance_result", "generate_memory": "finish_memory"},
-    "setup_modal": {"receive_legend": "advance_reward", "confirm_delete_payment": "spend_p_points",
-                    "confirm_final_ticket": "free_retry", "retry_final": "free_retry"},
+    "setup_modal": {"receive_legend": "advance_reward", "confirm_delete_payment": "spend_p_points"},
     "lobby": _RECOVERY,
     "unknown": _RECOVERY,
 }
@@ -102,6 +100,22 @@ def capability_for(report: Mapping, state: ProduceState) -> dict | None:
     if screen == "card_pick" and action == "reroll_offer":
         count = (report.get("parsed") or {}).get("rerolls_left", rec.get("prior_count"))
         return {"kind": "free_reroll", "prior_count": count}
+    if (screen == "exam_ranking" and action == "retry_final") or (
+        screen == "setup_modal" and action in ("retry_final", "confirm_final_ticket")
+    ):
+        payment = rec.get("payment")
+        if payment is None:
+            return {"kind": "free_retry"}
+        if not isinstance(payment, Mapping):
+            return None
+        cur, amount = payment.get("currency"), payment.get("amount")
+        if type(amount) is not int:
+            return None
+        if cur == "free" and amount == 0:
+            return {"kind": "free_retry"}
+        if cur in ("retry_allowance", "item-produce_continue-1") and amount == 1:
+            return {"kind": "ticket_retry"}
+        return None
     if screen in _PICKERS:
         if not action and rec.get(screen.removesuffix("_pick")):
             return {"kind": "select_offer"}
@@ -133,7 +147,7 @@ def lease_for(state: ProduceState | None, screen: str) -> str:
         return "none"
     if screen in _SETUP:
         return "setup"
-    if screen in ("exam_ranking", "result") or (state is not None and state.post_produce):
+    if screen == "result" or (state is not None and state.post_produce):
         return "post_produce"
     return "in_produce" if screen in _IN_PRODUCE else "none"
 
@@ -157,6 +171,38 @@ def _layout_target(view: View, kind: str | None, label: str, point, drag_to) -> 
             start = produce._rental_refresh_point(view)
         elif label.endswith("適正") and (control := produce._find_rental_plan_filter_el(view)):
             label, start = control.text, control.centre
+        else:
+            return None
+    elif kind == "select_offer":
+        from gk.agent import produce
+
+        if label == "手持ちのドリンク" and drag_to:
+            swipe = produce._overflow_list_swipe(view, up=drag_to[1] > point[1])
+            if not swipe:
+                return None
+            start, end = swipe
+        elif not drag_to and any(
+            tok in produce._clean(e.text)
+            for e in view.elements
+            for tok in ("Pドリンク所持上限", "保持しておくドリンク", "手持ちのドリンク")
+        ):
+            dp = produce.parse_drink_offers(view)
+            if not dp.is_overflow:
+                return None
+            produce._bind_overflow_rows(view, dp)
+            produce._resolve_overflow_names(dp.overflow_rows)
+            want = produce._clean(label)
+            matches = [
+                r for r in dp.overflow_rows
+                if r.text
+                and r.drink_name
+                and produce._clean(r.drink_name) == want
+                and abs(r.point[0] - point[0]) <= 1e-4
+                and abs(r.point[1] - point[1]) <= 1e-4
+            ]
+            if len(matches) != 1:
+                return None
+            start = matches[0].point
         else:
             return None
     elif kind == "finish_memory" and label == "自動撮影":

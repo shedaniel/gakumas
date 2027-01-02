@@ -1175,6 +1175,18 @@ pub(crate) fn reward_banner(
     let title = strip_card_reveal_flags(&title);
     let desc = collect_nearby_desc(items, idx, DescRegion::RewardReceipt);
     let effect = desc.as_deref().and_then(DescEntry::from_text);
+    let has_repeated_title = |name: &str| -> bool {
+        let key = name_key(base_card_name(name), false);
+        items.iter().any(|other| {
+            if std::ptr::eq(item, other)
+                || !matches!(other.kind.as_str(), "tile" | "button" | "text")
+            {
+                return false;
+            }
+            let text = crate::ocr_norm::strip_icon_glyphs(&other.text, false);
+            name_key(base_card_name(&text), true) == key
+        })
+    };
     for (entries, descs) in [
         (&catalog.card_entries, &catalog.card_descs),
         (&catalog.item_entries, &catalog.item_descs),
@@ -1192,20 +1204,22 @@ pub(crate) fn reward_banner(
         }) {
             return true;
         }
-        let key = name_key(base_card_name(&name), false);
-        let repeated = items.iter().any(|other| {
-            if std::ptr::eq(item, other)
-                || !matches!(other.kind.as_str(), "tile" | "button" | "text")
-            {
-                return false;
-            }
-            let text = crate::ocr_norm::strip_icon_glyphs(&other.text, false);
-            name_key(base_card_name(&text), true) == key
-        });
-        if repeated
+        if has_repeated_title(&name)
             && (desc.is_some()
                 || (item.kind == "text"
                     && extract_card_popup_name(items, catalog).as_ref() == Some(&name)))
+        {
+            return true;
+        }
+    }
+    // Trouble-card reveal banners (e.g. `眠気 レッスン中1回`) carry no effect description lines;
+    // require trouble-card name match, repeated title, card-popup confirmation, and a card tile above.
+    if let Some(trouble_name) = match_trouble_card_name(title) {
+        if has_repeated_title(trouble_name)
+            && extract_card_popup_name(items, catalog).as_deref() == Some(trouble_name)
+            && items
+                .iter()
+                .any(|t| t.kind == "tile" && t.centre()[1] < cy)
         {
             return true;
         }

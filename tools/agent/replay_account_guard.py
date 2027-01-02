@@ -152,6 +152,7 @@ def shadow_checks(root: Path, run: str, include_allowed: bool) -> list[dict]:
         plan = row.get("planned_tap") or {}
         entry.update(step=row["step"], screen=row["screen"], action=action, target=target,
                      planned_tap=plan, input_seq=event["seq"])
+        cap, lease = check["capability"], check["lease"]
         if action == "auto_memory_finish":
             # The outer plan is unrelated to each internal tap. Reconstruct
             # only controls whose actual input recorded an exact scene and box.
@@ -177,11 +178,20 @@ def shadow_checks(root: Path, run: str, include_allowed: bool) -> list[dict]:
             if not scene or plan.get("label") != label or not plan.get("point"):
                 entry["unscored"] = "missing_exact_plan_or_scene"
                 continue
+            report, post_produce = matches[0]
+            hist = [r for r in log if r["step"] < row["step"]]
+            state = SimpleNamespace(history=hist, prior_history=[], post_produce=post_produce)
+            cap = account_guard.capability_for(report, state)
+            lease = account_guard.lease_for(state, row["screen"])
+            if (lease == "none" and row["screen"] in ("unknown", "setup_modal")
+                    and not any(r.get("screen") not in ("unknown", "setup_modal") for r in hist)):
+                lease = check["lease"]
             view = slot20.sanitize_challenge_badge_view(View.parse(scene))
             el = El("button", (0, 0, 0, 0), label)
             point, drag = plan["point"], plan.get("drag_to")
-        decision = account_guard.authorize(view, el, point, drag, check["capability"], check["lease"])
-        entry.update(scene_ts=view.ts, point=point, replay_deny=decision["deny"])
+        decision = account_guard.authorize(view, el, point, drag, cap, lease)
+        entry.update(scene_ts=view.ts, point=point, replay_capability=cap, replay_lease=lease,
+                     replay_deny=decision["deny"])
     return results
 
 
