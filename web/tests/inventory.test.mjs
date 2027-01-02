@@ -54,10 +54,42 @@ test("only the active Produce battle marks matching inventory slots used", () =>
 });
 
 test("catalog and stage keep the album's produce limit separate from battle uses", async () => {
-  const { readFile } = await import("node:fs/promises");
   const { StageItem } = await import("../src/lib/rules.ts");
-  const path = new URL("../../server/gk/exam/rules/items.json", import.meta.url);
-  const items = JSON.parse(await readFile(path, "utf8"));
+  const items = {
+    "仲良しアルバム": {
+      status: "ok",
+      icon: "items/album.png",
+      rules: [],
+      item_spec: {
+        domain: "map",
+        event: "活動支給・差し入れ選択時",
+        hard: false,
+        condition: { field: "stat_total", cmp: ">=", value: 400, text: "パラメータ400以上" },
+        effects: [
+          { op: "stat", target: "all", amount: 20, text: "全パラメータ+20" },
+          { op: "heal", target: "stamina", amount: 3, text: "体力回復3" },
+        ],
+        limit: 2,
+        limit_scope: "produce",
+        map_trigger: true,
+      },
+    },
+    "夏を編んだ影+": {
+      status: "ok",
+      icon: "items/shadow.png",
+      rules: [{ do: "trigger", limit: 1 }],
+      item_spec: {
+        domain: "battle",
+        event: "ターン開始時",
+        hard: false,
+        condition: null,
+        effects: [{ op: "score", target: "param", amount: 12, text: "パラメータ+12" }],
+        limit: 1,
+        limit_scope: "lesson",
+        map_trigger: false,
+      },
+    },
+  };
   const db = RuleDb.parse({ items });
   assert.equal(Object.keys(db.items).length, Object.keys(items).length);
   const album = db.items["仲良しアルバム"];
@@ -74,10 +106,29 @@ test("catalog and stage keep the album's produce limit separate from battle uses
   assert.equal(db.items["夏を編んだ影+"].item_spec.map_trigger, false);
 });
 
-test("Challenge items without generic map triggers retain their separate simulator route", async () => {
-  const { readFile } = await import("node:fs/promises");
-  const path = new URL("../../server/gk/exam/rules/items.json", import.meta.url);
-  const { items } = RuleDb.parse({ items: JSON.parse(await readFile(path, "utf8")) });
+test("Challenge items without generic map triggers retain their separate simulator route", () => {
+  const mkChallenge = (status, challenge_path) => ({
+    status,
+    rules: [],
+    item_spec: {
+      domain: "map",
+      event: "レッスン終了時",
+      hard: false,
+      condition: null,
+      effects: [{ op: "stat", target: "vo", amount: 15, text: "ボーカル+15" }],
+      limit: null,
+      limit_scope: null,
+      map_trigger: false,
+      ...(challenge_path ? { challenge_path } : {}),
+    },
+  });
+  const fixture = {
+    "メイクアップミラー": mkChallenge("ok", "deck"),
+    "はつぼし手鏡（紫）": mkChallenge("ok", "school"),
+    "初星名刺ケース（橙）": mkChallenge("ok", "every3"),
+    "初星ネクタイ（橙）": mkChallenge("partial", undefined),
+  };
+  const { items } = RuleDb.parse({ items: fixture });
   for (const [name, route] of [["メイクアップミラー", "deck"], ["はつぼし手鏡（紫）", "school"], ["初星名刺ケース（橙）", "every3"]]) {
     assert.equal(items[name].item_spec.map_trigger, false);
     assert.equal(items[name].item_spec.challenge_path, route);

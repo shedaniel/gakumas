@@ -15,6 +15,7 @@ const names: Record<string, string> = {
   week_schedule: "Schedule", card_pick: "Card", drink_pick: "Drink", upgrade_pick: "Upgrade",
   change_pick: "Change", delete_pick: "Delete", lesson_or_exam: "Battle",
   confirm_pitem: "Confirm P-item", confirm_overflow: "Confirm kept drinks", select_overflow_drink: "Select drink to keep",
+  retry_final: "Retry final", keep_final: "Keep final", confirm_final_ticket: "Confirm final ticket",
 };
 function title(key: string) {
   return Object.hasOwn(names, key) ? names[key] : key.replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
@@ -158,6 +159,45 @@ export function liveDrinkForecast(exam: ExamLive | null | undefined) {
   return exam?.active && exam.source === "produce" ? reserveSchema.safeParse(exam.drink_reserve).data : undefined;
 }
 
+export type FinalRetryScenarioRow = {
+  turns: string;
+  opponents: string;
+  expectedEvaluation: number | null;
+  delta: number | null;
+  se: number | null;
+  lowerGain: number | null;
+  improveProb: number | null;
+  worseProb: number | null;
+  ssPlusProb: number | null;
+  sssProb: number | null;
+  limiting: boolean;
+};
+
+export type FinalRetryMeta = {
+  retry: boolean;
+  delta: number;
+  lowerGain: number | null;
+  improveProb: number | null;
+  deals: number | null;
+  ssPlusRange: [number, number] | null;
+  sssRange: [number, number] | null;
+  worseRange: [number, number] | null;
+  scenarios: FinalRetryScenarioRow[];
+  observed: {
+    score: number | null;
+    rank: number | null;
+    rivals: number[];
+    midtermScore: number | null;
+    rivalMult: number | null;
+  } | null;
+  payment: {
+    currency: string | null;
+    display: string | null;
+    amount: number | null;
+    balance: number | null;
+  } | null;
+};
+
 export type Comparison = {
   id: string;
   context: string;
@@ -173,6 +213,7 @@ export type Comparison = {
   played?: boolean;
   pending?: boolean;
   forecast?: DrinkForecast;
+  finalRetry?: FinalRetryMeta;
 };
 
 const activityLabels: Record<string, string> = {
@@ -490,6 +531,125 @@ function memoryFinishComparison(ev: ProduceEvent, rec: Fields): Comparison | nul
   };
 }
 
+function probRange(x: unknown): [number, number] | null {
+  if (!Array.isArray(x) || x.length !== 2) return null;
+  const lo = num(x[0]);
+  const hi = num(x[1]);
+  return lo != null && hi != null ? [lo, hi] : null;
+}
+
+function finalRetryComparison(ev: ProduceEvent): Comparison | null {
+  const fr = object(ev.final_retry);
+  const fc = object(fr?.forecast);
+  if (!fr || !fc) return null;
+  const delta = num(fc.delta);
+  const expected = num(fc.expected_evaluation);
+  const current = num(fc.current_evaluation);
+  if (delta == null || expected == null || current == null) return null;
+  const rawSe = num(fc.se);
+  const se = rawSe != null && rawSe >= 0 ? rawSe : null;
+  const rec = object(ev.recommendation);
+  const action = str(rec?.action);
+  const retry = typeof fc.retry === "boolean"
+    ? fc.retry
+    : action === "retry_final" || action === "confirm_final_ticket";
+
+  const rows: Option[] = [
+    {
+      label: "再挑戦 (Retry)",
+      value: delta,
+      mean: expected,
+      se,
+      chosen: retry === true,
+    },
+    {
+      label: "確定 (Keep)",
+      value: 0,
+      mean: current,
+      se: 0,
+      chosen: retry === false,
+    },
+  ];
+  rows.sort((a, b) => (b.mean ?? -Infinity) - (a.mean ?? -Infinity));
+  const selected = rows.find(r => r.chosen);
+
+  const lowerGain = num(fc.lower_gain);
+  const rawScenarios = Array.isArray(fc.scenarios) ? fc.scenarios.map(object).filter((s): s is Fields => s !== null) : [];
+  const scenarios: FinalRetryScenarioRow[] = rawScenarios.map(s => {
+    const sDelta = num(s.delta);
+    const sLower = num(s.lower_gain);
+    const matchDelta = sDelta != null && Math.abs(sDelta - delta) <= 0.01;
+    const matchLower = lowerGain != null && sLower != null && Math.abs(sLower - lowerGain) <= 0.01;
+    return {
+      turns: str(s.turns) ?? "—",
+      opponents: str(s.opponents) ?? "—",
+      expectedEvaluation: num(s.expected_evaluation),
+      delta: sDelta,
+      se: num(s.se),
+      lowerGain: sLower,
+      improveProb: num(s.improve_probability),
+      worseProb: num(s.worse_probability),
+      ssPlusProb: num(s.ss_plus_probability),
+      sssProb: num(s.sss_probability),
+      limiting: matchDelta && (lowerGain == null || matchLower),
+    };
+  });
+  // Ensure at most one limiting highlight; if none matched exact delta, highlight the min lower_gain row.
+  if (scenarios.length && !scenarios.some(s => s.limiting)) {
+    let bestIdx = -1;
+    let minLower = Infinity;
+    for (let i = 0; i < scenarios.length; i++) {
+      const lg = scenarios[i].lowerGain;
+      if (lg != null && lg < minLower) {
+        minLower = lg;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 0) scenarios[bestIdx].limiting = true;
+  }
+
+  const rawObs = object(fr.observed);
+  const observed = rawObs ? {
+    score: num(rawObs.score),
+    rank: num(rawObs.rank),
+    rivals: Array.isArray(rawObs.rivals) ? rawObs.rivals.map(num).filter((v): v is number => v != null) : [],
+    midtermScore: num(rawObs.midterm_score),
+    rivalMult: num(rawObs.rival_mult),
+  } : null;
+
+  const rawPay = object(fr.payment) ?? object(rec?.payment);
+  const payment = rawPay ? {
+    currency: str(rawPay.currency),
+    display: str(rawPay.display),
+    amount: num(rawPay.amount),
+    balance: num(rawPay.balance),
+  } : null;
+
+  const label = action === "confirm_final_ticket" ? "Final Ticket" : "Final Retry";
+  return {
+    id: String(ev.step ?? ev.ts),
+    context: [ev.week != null && "W" + ev.week, label, ev.step != null && "#" + ev.step].filter(Boolean).join(" · "),
+    choice: selected?.label ?? (retry ? "再挑戦 (Retry)" : "確定 (Keep)"),
+    metric: "gain",
+    terminal: true,
+    rows,
+    reason: str(fr.summary) ?? str(fc.reason) ?? str(rec?.reason),
+    finalRetry: {
+      retry,
+      delta,
+      lowerGain,
+      improveProb: num(fc.improve_probability),
+      deals: num(fc.deals),
+      ssPlusRange: probRange(fc.ss_plus_range),
+      sssRange: probRange(fc.sss_range),
+      worseRange: probRange(fc.worse_range),
+      scenarios,
+      observed,
+      payment,
+    },
+  };
+}
+
 export function comparison(ev: ProduceEvent): Comparison | null {
   if (ev.screen === "lesson_or_exam" && ev.drink_reserve) {
     const forecast = reserveSchema.safeParse(ev.drink_reserve).data;
@@ -504,6 +664,8 @@ export function comparison(ev: ProduceEvent): Comparison | null {
     const built = terminalComparison(ev, term);
     if (built) return built;
   }
+  const fr = finalRetryComparison(ev);
+  if (fr) return fr;
   const rec = ev.recommendation;
   if (!rec) return null;
   const mem = memoryFinishComparison(ev, rec);

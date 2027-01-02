@@ -1,6 +1,19 @@
 import { z } from "zod";
 import { WeeklyForecasts } from "./produceWeekly";
 import { useFetched, type Load } from "@/lib/memories";
+import {
+  AccountGuardSummary,
+  ProduceEvent,
+  ProduceGuardEntry,
+  ProducePlannedTap,
+  ProduceRunList,
+  ProduceRunSummary,
+  ProduceRunTiming,
+  ProduceStatWeights,
+  ProduceStats,
+} from "./produceSchemas";
+
+export * from "./produceSchemas";
 
 /**
  * Typed client for `GET /api/produce/runs` and `GET /api/produce/runs/{run_id}`
@@ -9,86 +22,6 @@ import { useFetched, type Load } from "@/lib/memories";
 
 const nullNum = z.number().nullish().catch(null);
 const nullStr = z.string().nullish().catch(null);
-
-export const ProduceStats = z.looseObject({
-  vo: z.number().catch(0),
-  da: z.number().catch(0),
-  vi: z.number().catch(0),
-});
-export type ProduceStats = z.infer<typeof ProduceStats>;
-
-export const ProduceRunSummary = z.looseObject({
-  run_id: z.string(),
-  started: nullNum,
-  updated: nullNum,
-  status: z.string().catch("unknown"),
-  scenario: z.string().catch("初"),
-  difficulty: z.string().catch("legend"),
-  idol: z.string().catch(""),
-  plan: z.string().catch(""),
-  dry_run: z.boolean().catch(false),
-  week: z.number().catch(0),
-  max_weeks: z.number().catch(18),
-  stats: ProduceStats.catch({ vo: 0, da: 0, vi: 0 }),
-  stamina: nullNum,
-  max_stamina: nullNum,
-  p_points: nullNum,
-  deck_size: z.number().catch(0),
-  drinks: z.array(z.string()).catch([]),
-  guard_blocks: z.number().catch(0),
-  steps_count: z.number().catch(0),
-  final_rank: nullStr,
-  final_score: nullNum,
-});
-export type ProduceRunSummary = z.infer<typeof ProduceRunSummary>;
-
-export const ProduceRunList = z.array(ProduceRunSummary);
-export type ProduceRunList = z.infer<typeof ProduceRunList>;
-
-export const ProducePlannedTap = z.looseObject({
-  label: z.string().catch(""),
-  point: z.array(z.number()).catch([]),
-  reason: z.string().catch(""),
-});
-export type ProducePlannedTap = z.infer<typeof ProducePlannedTap>;
-
-export const ProduceGuardEntry = z.looseObject({
-  ts: nullNum,
-  decision: nullStr,
-  event: nullStr,
-  category: nullStr,
-  matched_text: nullStr,
-  reason: nullStr,
-  label: nullStr,
-  tap_reason: nullStr,
-  in_consult_shop: z.boolean().nullish().catch(null),
-  screen_summary: nullStr,
-});
-export type ProduceGuardEntry = z.infer<typeof ProduceGuardEntry>;
-
-export const ProduceEvent = z.looseObject({
-  ts: nullNum,
-  step: nullNum,
-  event: nullStr,
-  wait_kind: nullStr,
-  error: nullStr,
-  screen: nullStr,
-  week: nullNum,
-  stamina: nullNum,
-  max_stamina: nullNum,
-  p_points: nullNum,
-  stats: ProduceStats.nullish().catch(null),
-  dry_run: z.boolean().nullish().catch(null),
-  recommendation: z.record(z.string(), z.unknown()).nullish().catch(null),
-  planned_tap: ProducePlannedTap.nullish().catch(null),
-  terminal: z.record(z.string(), z.unknown()).nullish().catch(null),
-  category: nullStr,
-  matched_text: nullStr,
-  reason: nullStr,
-  label: nullStr,
-  tap_reason: nullStr,
-});
-export type ProduceEvent = z.infer<typeof ProduceEvent>;
 
 export const ProduceSnapshot = z.looseObject({
   weekly_forecasts: WeeklyForecasts,
@@ -126,15 +59,10 @@ export const ProduceRunDetail = z.looseObject({
   summary: ProduceRunSummary,
   snapshot: ProduceSnapshot,
   events: z.array(ProduceEvent).catch([]),
+  timing: ProduceRunTiming.nullish().catch(null),
+  account_guard_summary: AccountGuardSummary.nullish().catch(null),
 });
 export type ProduceRunDetail = z.infer<typeof ProduceRunDetail>;
-
-export const ProduceStatWeights = z.looseObject({
-  vo: z.number().catch(1),
-  da: z.number().catch(1),
-  vi: z.number().catch(1),
-});
-export type ProduceStatWeights = z.infer<typeof ProduceStatWeights>;
 
 /** Live produce telemetry from the `produce` bus topic and `GET /api/produce/live`. */
 export const ProduceLive = z.looseObject({

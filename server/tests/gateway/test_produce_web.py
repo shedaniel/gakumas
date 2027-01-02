@@ -682,3 +682,199 @@ def test_derive_live_ops_weekly_empty_dry_run_and_legacy_fallback(tmp_path: Path
     }
     snap = {"run_id": "old-run", "idol": "花海咲季", "dry_run": False, "weekly_forecasts": [legacy_row]}
     assert produceweb.derive_live_ops_weekly(tmp_path, snap) == [legacy_row]
+
+
+def test_list_runs_cache_hit_invalidation_and_deletion(tmp_path: Path, monkeypatch):
+    rdir = tmp_path / "produce" / "runs"
+    p1 = _write_json(rdir / "run-a.json", {
+        "run_id": "run-a", "idol": "花海咲季", "status": "running",
+        "started_at": 100.0, "updated_at": 110.0, "week": 3,
+    })
+    p2 = _write_json(rdir / "run-b.json", {
+        "run_id": "run-b", "idol": "葛城リーリヤ", "status": "done",
+        "started_at": 200.0, "updated_at": 250.0, "week": 18, "final_score": 18500, "final_rank": "SS+",
+    })
+
+    reads = 0
+    orig_read_text = Path.read_text
+
+    def counted_read_text(self: Path, *args, **kwargs):
+        nonlocal reads
+        if self.parent == rdir.resolve() and self.suffix == ".json":
+            reads += 1
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counted_read_text)
+
+    first = produceweb.list_runs(tmp_path)
+    assert len(first) == 2
+    assert reads == 2
+
+    # Warm call with unchanged (mtime_ns, size) must not re-read JSON from disk
+    second = produceweb.list_runs(tmp_path)
+    assert len(second) == 2
+    assert reads == 2
+    # Mutating a returned dict must not corrupt the cache
+    second[0]["status"] = "mutated"
+    assert produceweb.list_runs(tmp_path)[0]["status"] == "done"
+    assert reads == 2
+
+    # Updating one file invalidates only that file
+    _write_json(p1, {
+        "run_id": "run-a", "idol": "花海咲季", "status": "done",
+        "started_at": 100.0, "updated_at": 300.0, "week": 18, "final_score": 19100, "final_rank": "SS+",
+    })
+    third = produceweb.list_runs(tmp_path)
+    assert reads == 3
+    assert third[0]["run_id"] == "run-a"
+    assert third[0]["final_score"] == 19100
+
+    # Deleting a file prunes it from both the result and the cache
+    p2.unlink()
+    fourth = produceweb.list_runs(tmp_path)
+    assert [r["run_id"] for r in fourth] == ["run-a"]
+    assert p2.resolve() not in produceweb._summary_cache
+
+
+def test_account_guard_summary_and_campaign_aggregate(tmp_path: Path):
+    rdir = tmp_path / "produce" / "runs"
+    seg1 = "20270101-010000-seg1"
+    seg2 = "20270101-020000-seg2"
+    _write_json(rdir / f"{seg1}.json", {
+        "run_id": seg1, "idol": "花海咲季", "status": "stopped", "dry_run": False,
+        "campaign_origin": seg1, "started_at": 100.0, "updated_at": 200.0,
+        "guard_audit": [
+            {"ts": 110.0, "decision": "allow", "account_guard": {"mode": "shadow", "allowed": True}},
+            {"ts": 120.0, "decision": "allow", "account_guard": {"mode": "shadow", "allowed": False, "deny": "capability"}},
+            {"ts": 130.0, "decision": "allow", "account_guard": {"mode": "shadow", "allowed": False, "deny": "capability"}},
+        ],
+    })
+    _write_json(rdir / f"{seg2}.json", {
+        "run_id": seg2, "idol": "花海咲季", "status": "done", "dry_run": False,
+        "campaign_origin": seg1, "campaign_parent": seg1, "campaign_sources": [seg1],
+        "started_at": 300.0, "updated_at": 400.0, "final_score": 19000, "final_rank": "SS+",
+        "guard_audit": [
+            {"ts": 310.0, "decision": "allow", "account_guard": {"mode": "shadow", "allowed": True}},
+            {"ts": 320.0, "decision": "allow", "account_guard": {"mode": "shadow", "allowed": False, "deny": "target"}},
+            {"ts": 330.0, "decision": "allow", "account_guard": {"mode": "shadow", "allowed": False, "deny": ""}},
+        ],
+    })
+
+    runs = {r["run_id"]: r for r in produceweb.list_runs(tmp_path)}
+    assert runs[seg2]["segments"] == 2
+    assert runs[seg2]["campaign_origin"] == seg1
+    assert runs[seg2]["ag_mode"] == "shadow"
+    assert runs[seg2]["ag_checks"] == 3
+    assert runs[seg2]["ag_denies"] == 2
+    assert runs[seg2]["ag_deny_counts"] == {"target": 1, "unknown": 1}
+
+    detail = produceweb.run_detail(tmp_path, seg2)
+    assert detail is not None
+    ag_sum = detail["account_guard_summary"]
+    assert ag_sum["mode"] == "shadow"
+    assert ag_sum["checks"] == 6
+    assert ag_sum["denies"] == 4
+    assert ag_sum["deny_counts"] == {"capability": 2, "target": 1, "unknown": 1}
+    assert ag_sum["segment_checks"] == 3
+    assert ag_sum["segment_denies"] == 2
+    assert ag_sum["segments"] == 2
+
+
+def test_compute_run_timing_six_buckets_chained_and_empty(tmp_path: Path):
+    rdir = tmp_path / "produce" / "runs"
+    seg1 = "20270101-030000-seg1"
+    seg2 = "20270101-040000-seg2"
+    # Seg 1: 1000 -> 1120 (120s active): setup 30s, think 20s, battle 40s, wait 10s, scene tail 20s
+    _write_json(rdir / f"{seg1}.json", {
+        "run_id": seg1, "idol": "葛城リーリヤ", "status": "stopped", "dry_run": False,
+        "campaign_origin": seg1, "started_at": 1000.0, "updated_at": 1120.0,
+        "history": [
+            {"ts": 1030.0, "screen": "setup_wizard"},                                     # +30 setup
+            {"ts": 1050.0, "screen": "week_schedule", "terminal": {"best_index": 0}},     # +20 think
+            {"ts": 1050.0, "screen": "lesson_or_exam"},                                   # +0 scene
+            {"ts": 1090.0, "screen": "card_pick"},                                        # +40 battle (prev lesson_or_exam)
+            {"ts": 1100.0, "screen": "unknown", "wait_kind": "loading/transition"},       # +10 wait
+        ],
+    })
+    # Offline gap of 880s (1120 -> 2000), then Seg 2: 2000 -> 2080 (80s active):
+    # think (final_retry) 25s, scene 15s, mem tail 40s (result + final_score)
+    _write_json(rdir / f"{seg2}.json", {
+        "run_id": seg2, "idol": "葛城リーリヤ", "status": "done", "dry_run": False,
+        "campaign_origin": seg1, "campaign_parent": seg1, "campaign_sources": [seg1],
+        "started_at": 2000.0, "updated_at": 2080.0, "final_score": 18819, "final_rank": "SS+",
+        "history": [
+            {"ts": 2025.0, "screen": "exam_ranking", "final_retry": {"forecast": {}}},    # +25 think
+            {"ts": 2040.0, "screen": "result"},                                           # +15 scene, then +40 mem tail
+        ],
+    })
+
+    detail = produceweb.run_detail(tmp_path, seg2)
+    assert detail is not None
+    t = detail["timing"]
+    assert t is not None
+    assert t["segments"] == 2
+    assert t["campaign_origin"] == seg1
+    assert t["active_s"] == 200.0
+    assert t["irl_s"] == 1080.0
+    assert t["active_pct"] == round(100.0 * 200.0 / 1080.0, 1)
+    assert t["setup_s"] == 30.0
+    assert t["think_s"] == 45.0
+    assert t["battle_s"] == 40.0
+    assert t["wait_s"] == 10.0
+    assert t["scene_s"] == 35.0
+    assert t["mem_s"] == 40.0
+
+    # Zero-span / missing timestamps return None
+    assert produceweb.compute_run_timing(tmp_path, {"run_id": "empty"}) is None
+    assert produceweb.compute_run_timing(
+        tmp_path, {"run_id": "zero", "started_at": 500.0, "updated_at": 500.0}
+    ) is None
+
+
+def test_per_idol_pb_ignores_dry_run_and_computes_delta(tmp_path: Path):
+    rdir = tmp_path / "produce" / "runs"
+    _write_json(rdir / "run-pb.json", {
+        "run_id": "run-pb", "idol": "花海咲季", "status": "done", "dry_run": False,
+        "started_at": 100.0, "updated_at": 150.0, "final_score": 20000, "final_rank": "SSS",
+    })
+    _write_json(rdir / "run-lower.json", {
+        "run_id": "run-lower", "idol": "花海咲季", "status": "done", "dry_run": False,
+        "started_at": 200.0, "updated_at": 250.0, "final_score": 19500, "final_rank": "SS+",
+    })
+    # Higher score dry_run must NOT become PB
+    _write_json(rdir / "run-dry.json", {
+        "run_id": "run-dry", "idol": "花海咲季", "status": "dry_run_done", "dry_run": True,
+        "started_at": 300.0, "updated_at": 350.0, "final_score": 25000, "final_rank": "SSS",
+    })
+    # In-progress run has idol PB metadata but null delta / is_pb=False
+    _write_json(rdir / "run-live.json", {
+        "run_id": "run-live", "idol": "花海咲季", "status": "running", "dry_run": False,
+        "started_at": 400.0, "updated_at": 450.0, "final_score": None,
+    })
+
+    runs = {r["run_id"]: r for r in produceweb.list_runs(tmp_path)}
+    assert runs["run-pb"]["is_pb"] is True
+    assert runs["run-pb"]["pb_delta"] == 0
+    assert runs["run-pb"]["idol_pb_score"] == 20000
+    assert runs["run-pb"]["idol_pb_run_id"] == "run-pb"
+
+    assert runs["run-lower"]["is_pb"] is False
+    assert runs["run-lower"]["pb_delta"] == -500
+    assert runs["run-lower"]["idol_pb_score"] == 20000
+    assert runs["run-lower"]["idol_pb_rank"] == "SSS"
+    assert runs["run-lower"]["idol_pb_run_id"] == "run-pb"
+
+    assert runs["run-dry"]["is_pb"] is False
+    assert runs["run-dry"]["pb_delta"] is None
+    assert runs["run-dry"]["idol_pb_score"] == 20000
+
+    assert runs["run-live"]["is_pb"] is False
+    assert runs["run-live"]["pb_delta"] is None
+    assert runs["run-live"]["idol_pb_score"] == 20000
+
+    # run_detail summary includes the same PB fields
+    detail = produceweb.run_detail(tmp_path, "run-lower")
+    assert detail is not None
+    assert detail["summary"]["pb_delta"] == -500
+    assert detail["summary"]["idol_pb_run_id"] == "run-pb"
+    assert detail["summary"]["is_pb"] is False

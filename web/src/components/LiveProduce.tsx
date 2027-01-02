@@ -14,7 +14,7 @@ import { Empty, Panel, StatusBadge, type Tone } from "@/components/common";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useProduceRunDetail, type ProduceLive } from "@/lib/produce";
+import { formatDenyCounts, useProduceRunDetail, type ProduceLive } from "@/lib/produce";
 import type { ExamLive } from "@/lib/exam";
 import { describeStep, recentStepRows } from "@/lib/produceDecision";
 import { ProduceDecisions, ProduceStopNotice } from "@/components/ProduceDecisions";
@@ -87,12 +87,16 @@ export function LiveProduce({
   // step, not on every popup. The current full recommendation fills the gap while loading.
   const scored = live?.recent_steps.findLast(ev => {
     if (ev.screen === "lesson_or_exam" && ev.drink_reserve) return true;
+    if (ev.final_retry) return true;
     const rec = ev.recommendation;
     return rec && (rec.score != null || rec.delta_vs_base != null || rec.best || rec.reroll ||
-      rec.action === "preview_choice" || rec.action === "wait_event_effects" || rec.action === "no_available_choice");
+      rec.action === "preview_choice" || rec.action === "wait_event_effects" || rec.action === "no_available_choice" ||
+      rec.action === "retry_final" || rec.action === "keep_final" || rec.action === "confirm_final_ticket");
   });
   const detail = useProduceRunDetail(live?.run_id ?? null, scored?.step ?? 0);
   const run = detail.state === "ok" && detail.data.run_id === live?.run_id ? detail.data : null;
+  const agDenies = run?.summary.ag_denies ?? 0;
+  const agDenySummary = formatDenyCounts(run?.summary.ag_deny_counts);
   const recent = useMemo(() => recentStepRows(live?.recent_steps ?? []), [live?.recent_steps]);
   const latest = live?.recent_steps.at(-1);
   const current = live && latest && latest.step === live.step && latest.screen === live.screen && recent[0]
@@ -156,6 +160,19 @@ export function LiveProduce({
             </Badge>
           )}
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            {agDenies > 0 && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1.5 py-0.5 text-[10px] font-medium text-warning tabular-nums">
+                    <ShieldAlert className="size-3" />
+                    {agDenies}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {agDenySummary ? `Shadow denies: ${agDenySummary}` : `${agDenies} shadow deny(s)`}
+                </TooltipContent>
+              </Tooltip>
+            )}
             {live.guard_blocks > 0 && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -217,7 +234,19 @@ export function LiveProduce({
             <span className="text-[11px] text-muted-foreground">
               {examPhase}まで {weeksToExam}週
             </span>
-            <span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground">
+            <span className="ml-auto flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              {agDenies > 0 && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex items-center gap-0.5 rounded bg-warning/15 px-1 py-0.5 text-[10px] font-medium text-warning tabular-nums">
+                      <ShieldAlert className="size-3" /> {agDenies}
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {agDenySummary ? `Shadow denies: ${agDenySummary}` : `${agDenies} shadow deny(s)`}
+                  </TooltipContent>
+                </Tooltip>
+              )}
               {live.guard_blocks > 0 ? (
                 <span className="inline-flex items-center gap-0.5 text-destructive">
                   <ShieldAlert className="size-3" /> {live.guard_blocks}

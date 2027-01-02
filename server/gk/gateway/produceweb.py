@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +17,17 @@ from gk.config import runs_dir
 
 _LIVE_OPS_SOURCES = frozenset(("terminal", "final_retry"))
 _VALID_FORECAST_SOURCES = frozenset(("terminal", "final_retry", "live", "replay"))
+_SETUP_SCREENS = frozenset(("setup_wizard", "setup_modal", "lobby", "scenario_select"))
 _Z_P90 = 1.2815515655446004
+
+_cache_lock = threading.Lock()
+# Per-file (st_mtime_ns, st_size) cache of base summaries (excluding cross-run PB fields).
+# A cached value of None marks a malformed/non-dict JSON file so polls do not re-parse it.
+_summary_cache: dict[Path, tuple[tuple[int, int], dict[str, Any] | None]] = {}
+# Per-directory index of cached file paths for O(1) deletion pruning without k.parent scans.
+_dir_index: dict[Path, set[Path]] = {}
+# Per-segment ((json_mtime_ns, json_size), (jsonl_mtime_ns, jsonl_size) | None) timing cache.
+_timing_cache: dict[Path, tuple[tuple[tuple[int, int], tuple[int, int] | None], dict[str, Any] | None]] = {}
 
 
 def grade_quantiles(grades: Any) -> tuple[float, float] | None:
@@ -101,10 +113,68 @@ def _count_guard_blocks(snap: dict[str, Any], events: list[dict[str, Any]] | Non
     return max(audit_blocks, ev_blocks, flag_block)
 
 
-def _summarize(path: Path, snap: dict[str, Any], events: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    mtime = path.stat().st_mtime
-    started = _safe_float(snap.get("started_at"), _safe_float(snap.get("started"), mtime))
-    updated = _safe_float(snap.get("updated_at"), _safe_float(snap.get("updated"), mtime))
+def _summarize_account_guard(snap: dict[str, Any]) -> dict[str, Any]:
+    """Extract read-only AccountGuard summary counts from `snap['guard_audit']`."""
+    audit = snap.get("guard_audit")
+    mode: str | None = None
+    checks = 0
+    denies = 0
+    deny_counts: dict[str, int] = {}
+    if isinstance(audit, list):
+        for entry in audit:
+            if not isinstance(entry, dict):
+                continue
+            ag = entry.get("account_guard")
+            if not isinstance(ag, dict):
+                continue
+            checks += 1
+            raw_mode = ag.get("mode")
+            if isinstance(raw_mode, str) and raw_mode.strip():
+                mode = raw_mode.strip()
+            if ag.get("allowed") is False:
+                denies += 1
+                raw_deny = ag.get("deny")
+                key = raw_deny.strip() if isinstance(raw_deny, str) and raw_deny.strip() else "unknown"
+                deny_counts[key] = deny_counts.get(key, 0) + 1
+    return {
+        "mode": mode,
+        "checks": checks,
+        "denies": denies,
+        "deny_counts": deny_counts,
+    }
+
+
+def _valid_campaign_sources(snap: dict[str, Any]) -> list[str]:
+    """Return validated ancestor segment IDs from `campaign_sources`, or `[]`."""
+    own = snap.get("run_id")
+    if not isinstance(own, str) or not _valid_run_id(own):
+        return []
+    origin = snap.get("campaign_origin")
+    sources = snap.get("campaign_sources")
+    parent = snap.get("campaign_parent")
+    if (
+        isinstance(sources, list)
+        and sources
+        and all(isinstance(k, str) and _valid_run_id(k) for k in sources)
+        and own not in sources
+        and len(sources) == len(set(sources))
+        and (not isinstance(origin, str) or not origin or sources[0] == origin)
+        and (not isinstance(parent, str) or not parent or sources[-1] == parent)
+    ):
+        return list(sources)
+    return []
+
+
+def _summarize(
+    path: Path,
+    snap: dict[str, Any],
+    events: list[dict[str, Any]] | None = None,
+    *,
+    mtime: float | None = None,
+) -> dict[str, Any]:
+    file_mtime = path.stat().st_mtime if mtime is None else mtime
+    started = _safe_float(snap.get("started_at"), _safe_float(snap.get("started"), file_mtime))
+    updated = _safe_float(snap.get("updated_at"), _safe_float(snap.get("updated"), file_mtime))
 
     raw_stats = snap.get("stats") if isinstance(snap.get("stats"), dict) else {}
     stats = {
@@ -120,6 +190,11 @@ def _summarize(path: Path, snap: dict[str, Any], events: list[dict[str, Any]] | 
     history = snap.get("history") if isinstance(snap.get("history"), list) else []
     step_events = [e for e in (events or []) if isinstance(e, dict) and e.get("event") != "guard_blocked"]
     steps_count = max(len(history), len(step_events))
+
+    ag = _summarize_account_guard(snap)
+    sources = _valid_campaign_sources(snap)
+    raw_origin = snap.get("campaign_origin")
+    campaign_origin = raw_origin.strip() if isinstance(raw_origin, str) and raw_origin.strip() else None
 
     return {
         "run_id": str(snap.get("run_id") or path.stem),
@@ -143,6 +218,12 @@ def _summarize(path: Path, snap: dict[str, Any], events: list[dict[str, Any]] | 
         "steps_count": steps_count,
         "final_rank": snap.get("final_rank") if isinstance(snap.get("final_rank"), str) else None,
         "final_score": _safe_int(snap.get("final_score")),
+        "segments": len(sources) + 1,
+        "campaign_origin": campaign_origin,
+        "ag_mode": ag["mode"],
+        "ag_checks": ag["checks"],
+        "ag_denies": ag["denies"],
+        "ag_deny_counts": ag["deny_counts"],
     }
 
 
@@ -167,22 +248,153 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return out
 
 
-def list_runs(data: Path) -> list[dict[str, Any]]:
-    """List persisted produce runs from `<data>/produce/runs/*.json`, newest first."""
+def _load_summary_cached(path: Path, *, st: os.stat_result | None = None) -> dict[str, Any] | None:
+    """Return cached base summary for `path`, reparsing only when `(mtime_ns, size)` changes."""
+    try:
+        resolved = path if st is not None else path.resolve()
+        file_st = st if st is not None else resolved.stat()
+    except OSError:
+        return None
+    sig = (file_st.st_mtime_ns, file_st.st_size)
+    with _cache_lock:
+        hit = _summary_cache.get(resolved)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+    try:
+        snap = json.loads(resolved.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        summary = None
+    else:
+        summary = _summarize(resolved, snap, mtime=file_st.st_mtime) if isinstance(snap, dict) else None
+    with _cache_lock:
+        _summary_cache[resolved] = (sig, summary)
+        _dir_index.setdefault(resolved.parent, set()).add(resolved)
+    return summary
+
+
+def _scan_base_summaries(data: Path) -> list[dict[str, Any]]:
+    """Scan `<data>/produce/runs/*.json` using the `(mtime_ns, size)` cache and prune deleted files."""
     d = runs_dir(data)
     if not d.is_dir():
+        root = d.resolve()
+        with _cache_lock:
+            stale = _dir_index.pop(root, ())
+            for k in stale:
+                _summary_cache.pop(k, None)
+                _timing_cache.pop(k, None)
         return []
-    out: list[dict[str, Any]] = []
-    for p in d.glob("*.json"):
-        if p.name.startswith(".") or not p.is_file():
-            continue
+    root = d.resolve()
+    scanned: list[tuple[Path, tuple[int, int], float]] = []
+    try:
+        with os.scandir(root) as it:
+            for entry in it:
+                name = entry.name
+                if name.startswith(".") or not name.endswith(".json"):
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                    st = entry.stat()
+                except OSError:
+                    continue
+                scanned.append((root / name, (st.st_mtime_ns, st.st_size), st.st_mtime))
+    except OSError:
+        return []
+
+    seen: set[Path] = set()
+    base_rows: list[dict[str, Any]] = []
+    misses: list[tuple[Path, tuple[int, int], float]] = []
+    with _cache_lock:
+        for resolved, sig, mtime in scanned:
+            seen.add(resolved)
+            hit = _summary_cache.get(resolved)
+            if hit is not None and hit[0] == sig:
+                if hit[1] is not None:
+                    base_rows.append(hit[1])
+            else:
+                misses.append((resolved, sig, mtime))
+
+    parsed_misses: list[tuple[Path, tuple[int, int], dict[str, Any] | None]] = []
+    for resolved, sig, mtime in misses:
         try:
-            snap = json.loads(p.read_text(encoding="utf-8"))
+            snap = json.loads(resolved.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            summary = None
+        else:
+            summary = _summarize(resolved, snap, mtime=mtime) if isinstance(snap, dict) else None
+        parsed_misses.append((resolved, sig, summary))
+        if summary is not None:
+            base_rows.append(summary)
+
+    with _cache_lock:
+        for resolved, sig, summary in parsed_misses:
+            _summary_cache[resolved] = (sig, summary)
+        prev = _dir_index.get(root)
+        if prev:
+            for k in prev - seen:
+                _summary_cache.pop(k, None)
+                _timing_cache.pop(k, None)
+        _dir_index[root] = seen
+    return base_rows
+
+
+def _compute_idol_pbs(rows: list[dict[str, Any]]) -> dict[str, tuple[int, str | None, str, float]]:
+    """Compute per-idol PB `(score, rank, run_id, updated)` across completed non-dry runs."""
+    pbs: dict[str, tuple[int, str | None, str, float]] = {}
+    for row in rows:
+        idol = row.get("idol")
+        score = row.get("final_score")
+        if not idol or row.get("dry_run") or score is None or score <= 0:
             continue
-        if not isinstance(snap, dict):
-            continue
-        out.append(_summarize(p, snap))
+        upd = float(row.get("updated") or 0.0)
+        rid = str(row.get("run_id") or "")
+        cur = pbs.get(idol)
+        if cur is None or (score, upd, rid) > (cur[0], cur[3], cur[2]):
+            pbs[idol] = (score, row.get("final_rank"), rid, upd)
+    return pbs
+
+
+def _attach_pb_fields(
+    row: dict[str, Any],
+    pbs: dict[str, tuple[int, str | None, str, float]],
+) -> dict[str, Any]:
+    """Return a fresh shallow copy of `row` enriched with per-idol PB metadata."""
+    out = {
+        **row,
+        "stats": dict(row["stats"]),
+        "drinks": list(row["drinks"]),
+        "ag_deny_counts": dict(row.get("ag_deny_counts") or {}),
+    }
+    idol = out.get("idol") or ""
+    pb = pbs.get(idol) if idol else None
+    score = out.get("final_score")
+    if pb is not None:
+        pb_score, pb_rank, pb_run_id, _ = pb
+        out["idol_pb_score"] = pb_score
+        out["idol_pb_rank"] = pb_rank
+        out["idol_pb_run_id"] = pb_run_id
+        if not out.get("dry_run") and score is not None and score > 0:
+            out["pb_delta"] = score - pb_score
+            out["is_pb"] = score >= pb_score
+        else:
+            out["pb_delta"] = None
+            out["is_pb"] = False
+    else:
+        out["idol_pb_score"] = None
+        out["idol_pb_rank"] = None
+        out["idol_pb_run_id"] = None
+        out["pb_delta"] = None
+        out["is_pb"] = False
+    return out
+
+
+def list_runs(data: Path) -> list[dict[str, Any]]:
+    """List persisted produce runs from `<data>/produce/runs/*.json`, newest first."""
+    base_rows = _scan_base_summaries(data)
+    if not base_rows:
+        return []
+    pbs = _compute_idol_pbs(base_rows)
+    out = [_attach_pb_fields(row, pbs) for row in base_rows]
     out.sort(key=lambda r: (r["updated"] or 0.0, r["started"] or 0.0, r["run_id"]), reverse=True)
     return out
 
@@ -431,6 +643,235 @@ def _enrich_events_with_terminal(
     return out
 
 
+def _segment_timing_from_doc(
+    doc: dict[str, Any],
+    events: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Compute raw single-segment timing buckets matching `tools/run_timings.py`."""
+    raw_steps = events if events else (doc.get("history") if isinstance(doc.get("history"), list) else [])
+    steps = [s for s in raw_steps if isinstance(s, dict) and _safe_float(s.get("ts")) is not None]
+    ts_values = [float(s["ts"]) for s in steps]
+    seg_start = _safe_float(doc.get("started_at"), _safe_float(doc.get("started")))
+    seg_end = _safe_float(doc.get("updated_at"), _safe_float(doc.get("updated")))
+    if seg_start is None and ts_values:
+        seg_start = ts_values[0]
+    if seg_end is None and ts_values:
+        seg_end = ts_values[-1]
+    if seg_start is None or seg_end is None:
+        return None
+    if ts_values:
+        if ts_values[0] < seg_start:
+            seg_start = ts_values[0]
+        if ts_values[-1] > seg_end:
+            seg_end = ts_values[-1]
+    if seg_end < seg_start:
+        return None
+
+    seg_dur = max(0.0, seg_end - seg_start)
+    buckets = {"battle": 0.0, "think": 0.0, "setup": 0.0, "wait": 0.0, "scene": 0.0}
+    if not steps:
+        buckets["scene"] += seg_dur
+        return {
+            "start": seg_start,
+            "end": seg_end,
+            "active_s": seg_dur,
+            "buckets": buckets,
+            "tail_s": 0.0,
+            "tail_kind": "scene",
+        }
+
+    previous_ts = seg_start
+    previous_screen: Any = None
+    for step in steps:
+        ts = max(previous_ts, min(seg_end, float(step["ts"])))
+        dt = ts - previous_ts
+        if previous_screen == "lesson_or_exam":
+            kind = "battle"
+        else:
+            scr = step.get("screen")
+            if scr in _SETUP_SCREENS:
+                kind = "setup"
+            elif step.get("terminal") or step.get("training") or step.get("final_retry"):
+                kind = "think"
+            elif step.get("wait_kind"):
+                kind = "wait"
+            else:
+                kind = "scene"
+        buckets[kind] += dt
+        previous_ts = ts
+        previous_screen = step.get("screen")
+
+    dt_tail = max(0.0, seg_end - previous_ts)
+    last_step = steps[-1]
+    last_scr = last_step.get("screen")
+    if last_scr == "lesson_or_exam":
+        tail_kind = "battle"
+    elif doc.get("final_score") is not None or last_scr == "result" or last_step.get("memory_outcome"):
+        tail_kind = "mem_if_final"
+    else:
+        tail_kind = "scene"
+    return {
+        "start": seg_start,
+        "end": seg_end,
+        "active_s": seg_dur,
+        "buckets": buckets,
+        "tail_s": dt_tail,
+        "tail_kind": tail_kind,
+    }
+
+
+def _load_segment_timing_cached(data: Path, seg_id: str) -> dict[str, Any] | None:
+    """Return cached single-segment timing for `seg_id`, keyed by JSON & JSONL `(mtime_ns, size)`."""
+    seg_file = _run_file(data, seg_id)
+    if seg_file is None:
+        return None
+    try:
+        resolved = seg_file.resolve()
+        jst = resolved.stat()
+    except OSError:
+        return None
+    root = runs_dir(data).resolve()
+    jsonl_path = (resolved.parent / f"{resolved.stem}.jsonl").resolve()
+    jsonl_sig: tuple[int, int] | None = None
+    if jsonl_path.parent == root and jsonl_path.is_file():
+        try:
+            lst = jsonl_path.stat()
+            jsonl_sig = (lst.st_mtime_ns, lst.st_size)
+        except OSError:
+            jsonl_sig = None
+    sig = ((jst.st_mtime_ns, jst.st_size), jsonl_sig)
+    with _cache_lock:
+        hit = _timing_cache.get(resolved)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+    try:
+        doc = json.loads(resolved.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        res = None
+    else:
+        if not isinstance(doc, dict):
+            res = None
+        else:
+            ev_rows = _read_jsonl(jsonl_path) if jsonl_sig is not None else []
+            res = _segment_timing_from_doc(doc, ev_rows if ev_rows else None)
+    with _cache_lock:
+        _timing_cache[resolved] = (sig, res)
+    return res
+
+
+def compute_run_timing(
+    data: Path,
+    snap: dict[str, Any],
+    events: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Compute chained 6-bucket campaign phase timing (`battle/think/setup/wait/scene/mem`)."""
+    seg_ids = _campaign_segment_ids(data, snap)
+    own = snap.get("run_id")
+    if not seg_ids:
+        seg_ids = [str(own)] if isinstance(own, str) and own else ["_inline"]
+
+    active_s = 0.0
+    buckets = {"battle": 0.0, "think": 0.0, "setup": 0.0, "wait": 0.0, "scene": 0.0, "mem": 0.0}
+    first_start: float | None = None
+    last_end: float | None = None
+    counted_segments = 0
+
+    for seg_id in seg_ids:
+        if seg_id == own or seg_id == "_inline":
+            seg = _segment_timing_from_doc(snap, events)
+        else:
+            seg = _load_segment_timing_cached(data, seg_id)
+        if seg is None:
+            continue
+        counted_segments += 1
+        if first_start is None or seg["start"] < first_start:
+            first_start = seg["start"]
+        if last_end is None or seg["end"] > last_end:
+            last_end = seg["end"]
+        active_s += seg["active_s"]
+        for k, v in seg["buckets"].items():
+            buckets[k] += v
+        tail_s = seg["tail_s"]
+        tail_kind = seg["tail_kind"]
+        if tail_kind == "battle":
+            buckets["battle"] += tail_s
+        elif tail_kind == "mem_if_final" and (seg_id == own or seg_id == "_inline"):
+            buckets["mem"] += tail_s
+        else:
+            buckets["scene"] += tail_s
+
+    if counted_segments == 0 or first_start is None or last_end is None:
+        return None
+    irl_s = max(0.0, last_end - first_start)
+    if active_s <= 0.0 and irl_s <= 0.0:
+        return None
+    raw_origin = snap.get("campaign_origin")
+    origin_id = raw_origin.strip() if isinstance(raw_origin, str) and raw_origin.strip() else (
+        seg_ids[0] if seg_ids and seg_ids[0] != "_inline" else None
+    )
+    active_pct = min(100.0, (100.0 * active_s / irl_s)) if irl_s > 0.0 else 0.0
+    return {
+        "segments": len(seg_ids),
+        "campaign_origin": origin_id,
+        "active_s": round(active_s, 1),
+        "irl_s": round(irl_s, 1),
+        "active_pct": round(active_pct, 1),
+        "battle_s": round(buckets["battle"], 1),
+        "think_s": round(buckets["think"], 1),
+        "setup_s": round(buckets["setup"], 1),
+        "wait_s": round(buckets["wait"], 1),
+        "scene_s": round(buckets["scene"], 1),
+        "mem_s": round(buckets["mem"], 1),
+    }
+
+
+def _campaign_account_guard_summary(
+    data: Path,
+    snap: dict[str, Any],
+    own_summary: dict[str, Any],
+) -> dict[str, Any]:
+    """Aggregate AccountGuard check/deny telemetry across all chained segments of `snap`."""
+    seg_ids = _campaign_segment_ids(data, snap)
+    own = snap.get("run_id")
+    mode: str | None = None
+    checks = 0
+    denies = 0
+    deny_counts: dict[str, int] = {}
+
+    for seg_id in seg_ids:
+        if seg_id == own:
+            seg_mode = own_summary.get("ag_mode")
+            seg_checks = int(own_summary.get("ag_checks") or 0)
+            seg_denies = int(own_summary.get("ag_denies") or 0)
+            seg_counts = own_summary.get("ag_deny_counts") or {}
+        else:
+            seg_file = _run_file(data, seg_id)
+            seg_row = _load_summary_cached(seg_file) if seg_file is not None else None
+            if seg_row is None:
+                continue
+            seg_mode = seg_row.get("ag_mode")
+            seg_checks = int(seg_row.get("ag_checks") or 0)
+            seg_denies = int(seg_row.get("ag_denies") or 0)
+            seg_counts = seg_row.get("ag_deny_counts") or {}
+        if isinstance(seg_mode, str) and seg_mode:
+            mode = seg_mode
+        checks += seg_checks
+        denies += seg_denies
+        for k, v in seg_counts.items():
+            deny_counts[k] = deny_counts.get(k, 0) + int(v)
+
+    return {
+        "mode": mode,
+        "checks": checks,
+        "denies": denies,
+        "deny_counts": deny_counts,
+        "segment_checks": int(own_summary.get("ag_checks") or 0),
+        "segment_denies": int(own_summary.get("ag_denies") or 0),
+        "segment_deny_counts": dict(own_summary.get("ag_deny_counts") or {}),
+        "segments": max(1, len(seg_ids)),
+    }
+
+
 def run_detail(data: Path, run_id: str) -> dict[str, Any] | None:
     """Return full snapshot `.json` + parsed event stream from `{run_id}.jsonl`, or None if missing/invalid."""
     p = _run_file(data, run_id)
@@ -447,7 +888,11 @@ def run_detail(data: Path, run_id: str) -> dict[str, Any] | None:
     events = _read_jsonl(jsonl_path) if jsonl_path.parent == root else []
     evidence_by_step = _read_evidence_terminals(data, p.stem)
     events = _enrich_events_with_terminal(events, evidence_by_step, snap)
-    summary = _summarize(p, snap, events)
+    base_summary = _summarize(p, snap, events)
+    pbs = _compute_idol_pbs(_scan_base_summaries(data))
+    summary = _attach_pb_fields(base_summary, pbs)
+    timing = compute_run_timing(data, snap, events)
+    account_guard_summary = _campaign_account_guard_summary(data, snap, summary)
     snap = with_weekly(data, snap, events=events)
     if isinstance(snap.get("history"), list):
         snap = {**snap, "history": _enrich_events_with_terminal(snap["history"], evidence_by_step, snap)}
@@ -457,6 +902,8 @@ def run_detail(data: Path, run_id: str) -> dict[str, Any] | None:
         "summary": summary,
         "snapshot": snap,
         "events": events,
+        "timing": timing,
+        "account_guard_summary": account_guard_summary,
     }
 
 
@@ -672,34 +1119,20 @@ def _campaign_segment_ids(data: Path, snapshot: dict[str, Any]) -> list[str]:
     if not isinstance(own, str) or not _valid_run_id(own):
         return []
     origin = snapshot.get("campaign_origin")
-    sources = snapshot.get("campaign_sources")
-    parent = snapshot.get("campaign_parent")
     idol = snapshot.get("idol")
     ancestors: list[str] = []
-    if (
-        isinstance(sources, list)
-        and sources
-        and all(isinstance(k, str) and _valid_run_id(k) for k in sources)
-        and own not in sources
-        and len(sources) == len(set(sources))
-        and (not isinstance(origin, str) or not origin or sources[0] == origin)
-        and (not isinstance(parent, str) or not parent or sources[-1] == parent)
-    ):
-        for key in sources:
-            seg_file = _run_file(data, key)
-            if seg_file is None:
-                continue
-            try:
-                seg_snap = json.loads(seg_file.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(seg_snap, dict) or seg_snap.get("run_id") != key or seg_snap.get("dry_run"):
-                continue
-            if idol and seg_snap.get("idol") and seg_snap.get("idol") != idol:
-                continue
-            if origin and seg_snap.get("campaign_origin") not in (None, origin):
-                continue
-            ancestors.append(key)
+    for key in _valid_campaign_sources(snapshot):
+        seg_file = _run_file(data, key)
+        if seg_file is None:
+            continue
+        seg_row = _load_summary_cached(seg_file)
+        if seg_row is None or seg_row.get("run_id") != key or seg_row.get("dry_run"):
+            continue
+        if idol and seg_row.get("idol") and seg_row.get("idol") != idol:
+            continue
+        if origin and seg_row.get("campaign_origin") not in (None, origin):
+            continue
+        ancestors.append(key)
     return [*ancestors, own]
 
 

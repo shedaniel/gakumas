@@ -1,4 +1,5 @@
 import JMuxer from "jmuxer";
+import { load } from "./storage";
 import { KIND_HEVC, KIND_VP9, MEDIA_HEADER_BYTES, type MediaHeader } from "./proto";
 
 /** Which pipeline turns media frames into pixels. */
@@ -216,7 +217,10 @@ export class MseRenderer implements Renderer {
       maxDelay: 500,
       fps,
       live: true,
-      debug: localStorage.getItem("gk.debug") === "1",
+      debug: (() => {
+        const v = load<number | boolean | string>("gk.debug", 0);
+        return v === 1 || v === "1" || v === true;
+      })(),
       onReady: () => {
         this.ready = true;
         for (const au of this.held) this.feed(au);

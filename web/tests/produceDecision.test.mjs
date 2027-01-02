@@ -634,3 +634,111 @@ test("terminal drink_pick, deck pickers, schedule, event, consult, training, and
     ["再生成前 (Memory A)", false, 0, 0],
   ]);
 });
+
+test("final_retry produces Retry vs Keep comparison with 2x2 scenario matrix and payment details", () => {
+  const scenarios = [
+    {
+      turns: "recorded", opponents: "observed", expected_evaluation: 17692.92, delta: 917.92,
+      se: 177.08, lower_gain: 570.84, improve_probability: 0.75, worse_probability: 0.25,
+      ss_plus_probability: 0.375, sss_probability: 0.0,
+    },
+    {
+      turns: "recorded", opponents: "resampled", expected_evaluation: 17747.25, delta: 972.25,
+      se: 200.08, lower_gain: 580.10, improve_probability: 0.7917, worse_probability: 0.2083,
+      ss_plus_probability: 0.375, sss_probability: 0.0417,
+    },
+    {
+      turns: "reshuffled", opponents: "observed", expected_evaluation: 17733.75, delta: 958.75,
+      se: 156.15, lower_gain: 652.69, improve_probability: 0.8333, worse_probability: 0.1667,
+      ss_plus_probability: 0.4167, sss_probability: 0.0,
+    },
+    {
+      turns: "reshuffled", opponents: "resampled", expected_evaluation: 17679.42, delta: 904.42,
+      se: 163.03, lower_gain: 584.88, improve_probability: 0.8333, worse_probability: 0.1667,
+      ss_plus_probability: 0.4167, sss_probability: 0.0,
+    },
+  ];
+  const baseForecast = {
+    retry: true,
+    current_evaluation: 16775,
+    expected_evaluation: 17692.92,
+    delta: 917.92,
+    se: 177.08,
+    lower_gain: 570.84,
+    improve_probability: 0.75,
+    deals: 24,
+    ss_plus_range: [0.375, 0.4167],
+    sss_range: [0.0, 0.0417],
+    worse_range: [0.1667, 0.25],
+    scenarios,
+  };
+  const observed = {
+    score: 257681, rank: 3, rivals: [401123, 259130, 129605, 121632],
+    midterm_score: 37469, rival_mult: 2.25,
+  };
+
+  // 1. retry_final on exam_ranking
+  const retry = comparison({
+    screen: "exam_ranking", week: 18, step: 119,
+    recommendation: { action: "retry_final" },
+    final_retry: {
+      payment: { currency: "retry_allowance", amount: 1, display: "あと3回" },
+      forecast: baseForecast,
+      observed,
+      summary: "retry: limiting recorded turns / observed opponents",
+    },
+  });
+  assert.equal(retry.context, "W18 · Final Retry · #119");
+  assert.equal(retry.choice, "再挑戦 (Retry)");
+  assert.equal(retry.terminal, true);
+  assert.equal(retry.metric, "gain");
+  assert.deepEqual(retry.rows.map(r => [r.label, r.chosen, r.value, r.se]), [
+    ["再挑戦 (Retry)", true, 917.92, 177.08],
+    ["確定 (Keep)", false, 0, 0],
+  ]);
+  const scale = gainScale(retry);
+  assert.equal(scale.baseline, 16775);
+  assert.equal(scale.hasError, true);
+  assert.equal(retry.finalRetry.scenarios.length, 4);
+  assert.deepEqual(retry.finalRetry.scenarios.map(s => s.limiting), [true, false, false, false]);
+  assert.deepEqual(retry.finalRetry.ssPlusRange, [0.375, 0.4167]);
+  assert.deepEqual(retry.finalRetry.observed.rivals, [401123, 259130, 129605, 121632]);
+  assert.equal(retry.finalRetry.payment.display, "あと3回");
+
+  // 2. confirm_final_ticket with ticket balance
+  const ticket = comparison({
+    screen: "setup_modal", week: 18, step: 121,
+    recommendation: { action: "confirm_final_ticket" },
+    final_retry: {
+      payment: { currency: "item-produce_continue-1", amount: 1, display: "再挑戦チケット", balance: 272 },
+      forecast: baseForecast,
+      observed,
+    },
+  });
+  assert.equal(ticket.context, "W18 · Final Ticket · #121");
+  assert.equal(ticket.finalRetry.payment.balance, 272);
+  assert.equal(ticket.finalRetry.payment.display, "再挑戦チケット");
+
+  // 3. keep_final selects Keep even if expected_evaluation is slightly negative
+  const keep = comparison({
+    screen: "exam_ranking", week: 18, step: 125,
+    recommendation: { action: "keep_final" },
+    final_retry: {
+      forecast: {
+        retry: false, current_evaluation: 18900, expected_evaluation: 18750,
+        delta: -150, se: 110, lower_gain: -365, improve_probability: 0.3, deals: 24, scenarios: [],
+      },
+    },
+  });
+  assert.equal(keep.choice, "確定 (Keep)");
+  assert.deepEqual(keep.rows.map(r => [r.label, r.chosen]), [
+    ["確定 (Keep)", true],
+    ["再挑戦 (Retry)", false],
+  ]);
+
+  // 4. Malformed final_retry falls back cleanly to null
+  assert.equal(comparison({
+    screen: "exam_ranking", week: 18, step: 130,
+    final_retry: { forecast: { retry: true, delta: "bad" } },
+  }), null);
+});

@@ -5,6 +5,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { load, save } from "@/lib/storage";
 import { cn } from "@/lib/utils";
 
 export type Tone = "muted" | "ok" | "warn" | "info";
@@ -119,20 +120,13 @@ export function SwitchRow({
 
 function useStoredOpen(key: string, initial: boolean): [boolean, (v: boolean) => void] {
   const [open, setOpen] = useState(() => {
-    try {
-      const v = localStorage.getItem(`gk.panel.${key}`);
-      return v === null ? initial : v === "1";
-    } catch {
-      return initial;
-    }
+    const raw = load<boolean | number | string | null>(`gk.panel.${key}`, null);
+    if (raw === null) return initial;
+    return typeof raw === "boolean" ? raw : raw === 1 || raw === "1";
   });
   const set = (v: boolean) => {
     setOpen(v);
-    try {
-      localStorage.setItem(`gk.panel.${key}`, v ? "1" : "0");
-    } catch {
-      /* storage unavailable: keep it in memory */
-    }
+    save(`gk.panel.${key}`, v);
   };
   return [open, set];
 }

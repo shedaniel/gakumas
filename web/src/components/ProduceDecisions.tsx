@@ -10,7 +10,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import { InventoryRow, useInventory } from "@/components/Inventory";
 import type { ProduceEvent } from "@/lib/produce";
-import { battleComparison, comparison, decisionScale, gradeAt, stopNotice, type Comparison, type DecisionSubject } from "@/lib/produceDecision";
+import { battleComparison, comparison, decisionScale, gradeAt, stopNotice, type Comparison, type DecisionSubject, type FinalRetryMeta } from "@/lib/produceDecision";
+import { Badge } from "@/components/ui/badge";
 import { DrinkForecast } from "@/components/DrinkForecast";
 import type { ExamLive } from "@/lib/exam";
 import { EstimateAxis, EstimatePlot, StatHistory, evaluationNumber, number, signed } from "@/components/ProduceCharts";
@@ -184,6 +185,144 @@ export function Scores({ entry }: { entry: Comparison }) {
           <span className="font-medium text-foreground">Reroll{reroll.left != null && " · " + reroll.left + " left"}</span>
           <span>Expected exam gain over best offer <b>{signed(reroll.improvement)}</b></span>
           <span>Required <b>&gt; {signed(reroll.threshold)}</b></span>
+        </div>
+      )}
+      {entry.finalRetry && <FinalRetryDetails meta={entry.finalRetry} />}
+    </div>
+  );
+}
+
+function fmtPct(p: number | null | undefined): string {
+  if (p == null || !Number.isFinite(p)) return "—";
+  return `${Math.round(p * 100)}%`;
+}
+
+function fmtPctRange(range: [number, number] | null): string | null {
+  if (!range) return null;
+  const lo = Math.round(range[0] * 100);
+  const hi = Math.round(range[1] * 100);
+  return lo === hi ? `${lo}%` : `${lo}%–${hi}%`;
+}
+
+function FinalRetryDetails({ meta }: { meta: FinalRetryMeta }) {
+  const ssPlus = fmtPctRange(meta.ssPlusRange);
+  const sss = fmtPctRange(meta.sssRange);
+  const worse = fmtPctRange(meta.worseRange);
+  const paymentLabel = meta.payment
+    ? meta.payment.amount === 0
+      ? "無料"
+      : [
+          meta.payment.display ?? meta.payment.currency,
+          meta.payment.balance != null ? `bal ${meta.payment.balance}` : null,
+        ].filter(Boolean).join(" · ")
+    : null;
+  const obs = meta.observed;
+
+  return (
+    <div className="space-y-2 text-xs tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border bg-stripe px-2.5 py-1.5 text-[11px]">
+        {meta.lowerGain != null && (
+          <span>
+            <span className="text-muted-foreground">Lower net</span>{" "}
+            <strong className={cn("font-semibold", meta.lowerGain > 0 ? "text-success" : meta.lowerGain < 0 ? "text-destructive" : "text-foreground")}>
+              {signed(meta.lowerGain)}
+            </strong>
+          </span>
+        )}
+        {meta.improveProb != null && (
+          <span>
+            <span className="text-muted-foreground">Improve</span>{" "}
+            <strong className="font-semibold">{fmtPct(meta.improveProb)}</strong>
+          </span>
+        )}
+        {ssPlus && (
+          <span>
+            <span className="text-muted-foreground">SS+</span>{" "}
+            <strong className="font-semibold">{ssPlus}</strong>
+          </span>
+        )}
+        {sss && (
+          <span>
+            <span className="text-muted-foreground">SSS</span>{" "}
+            <strong className="font-semibold">{sss}</strong>
+          </span>
+        )}
+        {worse && (
+          <span>
+            <span className="text-muted-foreground">Worse</span>{" "}
+            <strong className="font-semibold text-destructive">{worse}</strong>
+          </span>
+        )}
+        {obs && (obs.score != null || obs.rank != null) && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="cursor-default">
+                <span className="text-muted-foreground">Score / Rank</span>{" "}
+                <strong className="font-semibold">
+                  {obs.score != null ? obs.score.toLocaleString() : "—"}
+                  {obs.rank != null ? ` · #${obs.rank}` : ""}
+                </strong>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent className="space-y-0.5 text-xs tabular-nums">
+              {obs.rivals.length > 0 && (
+                <div>Rivals: {obs.rivals.map(v => v.toLocaleString()).join(" / ")}</div>
+              )}
+              {obs.midtermScore != null && <div>Midterm: {obs.midtermScore.toLocaleString()}</div>}
+              {obs.rivalMult != null && <div>Rival mult: ×{obs.rivalMult.toFixed(2)}</div>}
+            </TooltipContent>
+          </Tooltip>
+        )}
+        {paymentLabel && (
+          <span>
+            <span className="text-muted-foreground">Payment</span>{" "}
+            <strong className="font-semibold">{paymentLabel}</strong>
+          </span>
+        )}
+        {meta.deals != null && (
+          <span className="ml-auto text-muted-foreground">{meta.deals} deals</span>
+        )}
+      </div>
+
+      {meta.scenarios.length > 0 && (
+        <div className="overflow-x-auto rounded-md border">
+          <table className="w-full border-collapse text-[11px] tabular-nums">
+            <thead>
+              <tr className="border-b bg-stripe text-left text-muted-foreground">
+                <th className="px-2 py-1 font-medium">Turns</th>
+                <th className="px-2 py-1 font-medium">Opponents</th>
+                <th className="px-2 py-1 text-right font-medium">Δ Eval</th>
+                <th className="px-2 py-1 text-right font-medium">Lower</th>
+                <th className="px-2 py-1 text-right font-medium">Impr%</th>
+                <th className="px-2 py-1 text-right font-medium">Worse%</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {meta.scenarios.map((s, idx) => (
+                <tr key={idx} className={cn(s.limiting && "bg-warning/15 font-semibold")}>
+                  <td className="px-2 py-1">
+                    <span className="inline-flex items-center gap-1">
+                      {s.turns}
+                      {s.limiting && (
+                        <Badge className="h-4 border-transparent bg-warning/20 px-1 text-[10px] font-medium text-warning">
+                          limiting
+                        </Badge>
+                      )}
+                    </span>
+                  </td>
+                  <td className="px-2 py-1 text-muted-foreground">{s.opponents}</td>
+                  <td className={cn("px-2 py-1 text-right", (s.delta ?? 0) > 0 ? "text-success" : (s.delta ?? 0) < 0 ? "text-destructive" : "")}>
+                    {s.delta != null ? signed(s.delta) : "—"}
+                  </td>
+                  <td className={cn("px-2 py-1 text-right", (s.lowerGain ?? 0) > 0 ? "text-success" : (s.lowerGain ?? 0) < 0 ? "text-destructive" : "")}>
+                    {s.lowerGain != null ? signed(s.lowerGain) : "—"}
+                  </td>
+                  <td className="px-2 py-1 text-right">{fmtPct(s.improveProb)}</td>
+                  <td className="px-2 py-1 text-right text-muted-foreground">{fmtPct(s.worseProb)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </div>

@@ -1,4 +1,5 @@
 import { ProduceWeekly } from "@/components/ProduceWeekly";
+import { ProduceTiming } from "@/components/ProduceTiming";
 import { ProduceInventory } from "@/components/Inventory";
 import {
   Activity,
@@ -10,10 +11,13 @@ import {
   PanelLeft,
   Play,
   RotateCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   Square,
+  Trophy,
+  X,
   Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -24,10 +28,14 @@ import { describeStep } from "@/lib/produceDecision";
 import type { ExamLive } from "@/lib/exam";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
+  accountGuardCapabilityKind,
+  formatDenyCounts,
   useProduceRunDetail,
   useProduceRuns,
   type ProduceEvent,
@@ -107,18 +115,42 @@ export function ProducePage({ gw }: ViewProps) {
   const listRef = usePanelRef();
 
   const [storedRunId, setStoredRunId] = useStored<string>("produce.run", "");
+  const [runFilter, setRunFilter] = useStored<"all" | "done" | "live" | "shadow">("produce.filter", "all");
+  const [runQuery, setRunQuery] = useStored<string>("produce.search", "");
 
   const runs = runsLoad.state === "ok" ? runsLoad.data : [];
+
+  const filteredRuns = useMemo(() => {
+    const q = runQuery.trim().toLowerCase();
+    return runs.filter((r) => {
+      if (runFilter === "done" && r.status !== "done" && !(r.final_score != null && r.final_score > 0)) return false;
+      if (runFilter === "live" && r.dry_run) return false;
+      if (runFilter === "shadow" && r.ag_denies <= 0) return false;
+      if (q) {
+        const hay = `${r.idol} ${r.run_id} ${r.plan} ${r.final_rank ?? ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [runs, runFilter, runQuery]);
 
   const activeRunId = useMemo(() => {
     if (runs.length === 0) return null;
     if (storedRunId && runs.some((r) => r.run_id === storedRunId)) return storedRunId;
-    return runs[0].run_id;
-  }, [runs, storedRunId]);
+    return filteredRuns[0]?.run_id ?? runs[0].run_id;
+  }, [runs, filteredRuns, storedRunId]);
+
+  const selectRun = (runId: string) => {
+    setStoredRunId(runId);
+    if (!filteredRuns.some((r) => r.run_id === runId)) {
+      setRunFilter("all");
+      setRunQuery("");
+    }
+  };
 
   const detailLoad = useProduceRunDetail(activeRunId, tick);
 
-  // Auto-refresh when a produce action finishes, and poll lightly while produce-play runs.
+  // Auto-refresh when a produce action finishes, and poll while produce-play runs and tab is visible.
   const runState = gw.run?.state;
   const runProc = gw.run?.proc;
   useEffect(() => {
@@ -129,8 +161,17 @@ export function ProducePage({ gw }: ViewProps) {
 
   useEffect(() => {
     if (runState !== "running" || !runProc?.startsWith("produce-")) return;
-    const id = window.setInterval(() => setTick((t) => t + 1), 3000);
-    return () => window.clearInterval(id);
+    const id = window.setInterval(() => {
+      if (!document.hidden) setTick((t) => t + 1);
+    }, 3000);
+    const onVis = () => {
+      if (!document.hidden) setTick((t) => t + 1);
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [runState, runProc]);
 
   const actionsUp = Boolean(gw.layers.actions);
@@ -157,7 +198,9 @@ export function ProducePage({ gw }: ViewProps) {
         <Sparkles className="size-3.5 shrink-0 text-primary" />
         <span className="text-[13px] font-semibold">Produce</span>
         {runsLoad.state === "ok" && (
-          <span className="text-xs text-muted-foreground tabular-nums">{runs.length}</span>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {filteredRuns.length === runs.length ? runs.length : `${filteredRuns.length}/${runs.length}`}
+          </span>
         )}
         <div className="ml-auto flex items-center gap-0.5">
           <Tooltip>
@@ -235,6 +278,62 @@ export function ProducePage({ gw }: ViewProps) {
         </div>
       )}
 
+      {/* Filter & search bar */}
+      <div className="flex shrink-0 flex-col gap-1.5 border-b px-2 py-1.5">
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          spacing={0}
+          aria-label="Run filter"
+          value={runFilter}
+          onValueChange={(v) => v && setRunFilter(v as "all" | "done" | "live" | "shadow")}
+          className="w-full"
+        >
+          {(
+            [
+              ["all", "All"],
+              ["done", "Done"],
+              ["live", "Live"],
+              ["shadow", "Shadow"],
+            ] as const
+          ).map(([val, label]) => (
+            <ToggleGroupItem
+              key={val}
+              value={val}
+              className="h-6 flex-1 px-1.5 text-[11px] data-[state=on]:bg-accent data-[state=on]:font-semibold"
+            >
+              {label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={runQuery}
+            onChange={(e) => setRunQuery(e.target.value)}
+            placeholder="Idol or run ID"
+            aria-label="Search runs"
+            className="h-7 bg-background pr-6 pl-7 text-xs"
+          />
+          {runQuery && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setRunQuery("")}
+                  className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <X className="size-3" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Clear</TooltipContent>
+            </Tooltip>
+          )}
+        </div>
+      </div>
+
       {/* Runs list */}
       <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
         {runsLoad.state === "loading" && runs.length === 0 && (
@@ -244,9 +343,12 @@ export function ProducePage({ gw }: ViewProps) {
         )}
         {runsLoad.state === "error" && <Empty icon={CloudOff}>Runs unavailable</Empty>}
         {runsLoad.state === "ok" && runs.length === 0 && <Empty icon={Sparkles}>No runs</Empty>}
-        {runs.length > 0 && (
+        {runsLoad.state === "ok" && runs.length > 0 && filteredRuns.length === 0 && (
+          <Empty icon={Search}>No matching runs</Empty>
+        )}
+        {filteredRuns.length > 0 && (
           <div className="flex flex-col gap-0.5 p-1.5">
-            {runs.map((run) => (
+            {filteredRuns.map((run) => (
               <RunListRow
                 key={run.run_id}
                 run={run}
@@ -280,7 +382,7 @@ export function ProducePage({ gw }: ViewProps) {
         </Tooltip>
 
         {detailLoad.state === "ok" ? (
-          <DetailHeaderBar detail={detailLoad.data} />
+          <DetailHeaderBar detail={detailLoad.data} onSelectRun={selectRun} />
         ) : (
           <span className="text-[13px] font-semibold text-muted-foreground">Run Detail</span>
         )}
@@ -395,6 +497,7 @@ function RunListRow({
   onSelect: () => void;
 }) {
   const pill = runStatusPill(run.status, run.dry_run);
+  const shadowTip = formatDenyCounts(run.ag_deny_counts);
   return (
     <button
       type="button"
@@ -408,6 +511,20 @@ function RunListRow({
         <span className="min-w-0 flex-1 truncate text-xs font-semibold">
           {run.idol || "Auto"}
         </span>
+        {run.is_pb && (
+          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-success-soft px-1 py-0.5 text-[10px] font-semibold text-success">
+            PB
+          </span>
+        )}
+        {run.ag_denies > 0 && (
+          <span
+            className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning/15 px-1 py-0.5 text-[10px] font-medium text-warning tabular-nums"
+            title={shadowTip ? `Shadow denies: ${shadowTip}` : `${run.ag_denies} shadow deny(s)`}
+          >
+            <ShieldAlert className="size-3" />
+            {run.ag_denies}
+          </span>
+        )}
         {run.guard_blocks > 0 && (
           <span
             className="inline-flex shrink-0 items-center gap-0.5 rounded bg-destructive-soft px-1 py-0.5 text-[10px] font-medium text-destructive tabular-nums"
@@ -419,25 +536,45 @@ function RunListRow({
         )}
         <StatusBadge tone={pill.tone}>{pill.label}</StatusBadge>
       </div>
-      <div className="flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
+      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
         <span className="truncate">
           {run.scenario} {run.difficulty}
         </span>
         <span>
           W{run.week}/{run.max_weeks}
         </span>
-        <span>{run.steps_count} steps</span>
+        {run.segments > 1 && <span>{run.segments} segs</span>}
+        {run.final_score != null && run.final_score > 0 ? (
+          <span className="font-medium text-foreground">
+            {run.final_rank ? `${run.final_rank} ` : ""}
+            {run.final_score.toLocaleString()}
+          </span>
+        ) : (
+          <span>{run.steps_count} steps</span>
+        )}
+        {!run.is_pb && run.pb_delta != null && run.pb_delta < 0 && (
+          <span className="text-muted-foreground">−{Math.abs(run.pb_delta).toLocaleString()}</span>
+        )}
         <span className="ml-auto shrink-0">{fmtDate(run.updated ?? run.started)}</span>
       </div>
     </button>
   );
 }
 
-function DetailHeaderBar({ detail }: { detail: ProduceRunDetail }) {
+function DetailHeaderBar({
+  detail,
+  onSelectRun,
+}: {
+  detail: ProduceRunDetail;
+  onSelectRun: (runId: string) => void;
+}) {
   const { summary } = detail;
   const pill = runStatusPill(summary.status, summary.dry_run);
+  const shadowDenies = detail.account_guard_summary?.denies ?? summary.ag_denies;
+  const shadowTip = formatDenyCounts(detail.account_guard_summary?.deny_counts ?? summary.ag_deny_counts);
+
   return (
-    <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+    <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
       <span className="truncate text-[13px] font-semibold">{summary.idol || "Auto"}</span>
       <span className="shrink-0 text-xs text-muted-foreground">
         {summary.scenario} {summary.difficulty}
@@ -451,11 +588,54 @@ function DetailHeaderBar({ detail }: { detail: ProduceRunDetail }) {
       {summary.dry_run && pill.label !== "dry_run" && (
         <StatusBadge tone="muted">dry_run</StatusBadge>
       )}
+      {summary.segments > 1 && (
+        <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-[11px] font-normal tabular-nums">
+          {summary.segments} segs
+        </Badge>
+      )}
       {summary.final_rank && (
         <Badge className="h-5 shrink-0 border-transparent bg-primary-soft px-1.5 text-[11px] font-semibold text-primary tabular-nums">
           {summary.final_rank}
           {summary.final_score != null ? ` · ${summary.final_score.toLocaleString()}` : ""}
         </Badge>
+      )}
+      {summary.is_pb && (
+        <Badge className="h-5 shrink-0 gap-1 border-transparent bg-success-soft px-1.5 text-[11px] font-semibold text-success">
+          <Trophy className="size-3" />
+          PB
+        </Badge>
+      )}
+      {!summary.is_pb && summary.pb_delta != null && summary.idol_pb_run_id && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              onClick={() => onSelectRun(summary.idol_pb_run_id!)}
+              className="inline-flex h-5 shrink-0 items-center rounded border px-1.5 text-[11px] font-medium text-muted-foreground tabular-nums transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              {summary.pb_delta < 0
+                ? `−${Math.abs(summary.pb_delta).toLocaleString()} vs PB`
+                : `+${summary.pb_delta.toLocaleString()} vs PB`}
+            </button>
+          </TooltipTrigger>
+          <TooltipContent className="tabular-nums">
+            PB: {summary.idol_pb_rank ? `${summary.idol_pb_rank} ` : ""}
+            {summary.idol_pb_score?.toLocaleString() ?? "—"}
+          </TooltipContent>
+        </Tooltip>
+      )}
+      {shadowDenies > 0 && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Badge className="h-5 shrink-0 gap-1 border-transparent bg-warning/15 px-1.5 text-[11px] font-medium text-warning tabular-nums">
+              <ShieldAlert className="size-3" />
+              {shadowDenies}
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent>
+            {shadowTip ? `Shadow denies: ${shadowTip}` : `${shadowDenies} shadow deny(s)`}
+          </TooltipContent>
+        </Tooltip>
       )}
     </div>
   );
@@ -463,19 +643,23 @@ function DetailHeaderBar({ detail }: { detail: ProduceRunDetail }) {
 
 function RunDetailBody({ detail, exam, live }: { detail: ProduceRunDetail; exam: ExamLive | null; live: ProduceLive | null }) {
   const { summary, snapshot, events } = detail;
+  const [guardFilter, setGuardFilter] = useState<"all" | "blocked" | "shadow">("all");
 
   const timeline: ProduceEvent[] = useMemo(() => {
     if (events.length > 0) return events;
     return snapshot.history;
   }, [events, snapshot.history]);
 
-  const { blockedEntries, allowedEntries } = useMemo(() => {
+  const { blockedEntries, shadowEntries, allowedEntries } = useMemo(() => {
     const blocked: ProduceGuardEntry[] = [];
+    const shadow: ProduceGuardEntry[] = [];
     const allowed: ProduceGuardEntry[] = [];
 
     for (const entry of snapshot.guard_audit) {
       if (entry.decision === "block" || entry.event === "guard_blocked") {
         blocked.push(entry);
+      } else if (entry.account_guard?.allowed === false) {
+        shadow.push(entry);
       } else {
         allowed.push(entry);
       }
@@ -498,10 +682,12 @@ function RunDetailBody({ detail, exam, live }: { detail: ProduceRunDetail; exam:
             category: ev.category,
             matched_text: ev.matched_text,
             reason: ev.reason,
+            block_reason: null,
             label: ev.label,
             tap_reason: ev.tap_reason,
             in_consult_shop: null,
             screen_summary: null,
+            account_guard: null,
           });
         }
       }
@@ -511,8 +697,23 @@ function RunDetailBody({ detail, exam, live }: { detail: ProduceRunDetail; exam:
       blocked.push({ ...snapshot.guard_block, decision: "block" });
     }
 
-    return { blockedEntries: blocked, allowedEntries: allowed };
+    return { blockedEntries: blocked, shadowEntries: shadow, allowedEntries: allowed };
   }, [snapshot.guard_audit, snapshot.guard_block, timeline]);
+
+  const agSummary = detail.account_guard_summary;
+  const agMode = agSummary?.mode ?? summary.ag_mode;
+  const agDenyEntries = useMemo(() => {
+    const counts = agSummary?.deny_counts ?? summary.ag_deny_counts;
+    return Object.entries(counts)
+      .filter(([, n]) => n > 0)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [agSummary?.deny_counts, summary.ag_deny_counts]);
+  const campaignDenies = agSummary?.denies ?? summary.ag_denies;
+  const campaignChecks = agSummary?.checks ?? summary.ag_checks;
+  const hasGuardEntries = blockedEntries.length > 0 || shadowEntries.length > 0 || allowedEntries.length > 0;
+  const showBlocked = guardFilter === "all" || guardFilter === "blocked";
+  const showShadow = guardFilter === "all" || guardFilter === "shadow";
+  const showAllowed = guardFilter === "all";
 
   const staminaPct =
     summary.stamina != null && summary.max_stamina && summary.max_stamina > 0
@@ -563,6 +764,7 @@ function RunDetailBody({ detail, exam, live }: { detail: ProduceRunDetail; exam:
         </div>
 
         <ProduceStopNotice status={summary.status} events={timeline} />
+        <ProduceTiming timing={detail.timing} />
         <ProduceWeekly live={live} detail={detail} />
         <ProduceDecisions events={timeline} exam={exam} />
 
@@ -572,73 +774,189 @@ function RunDetailBody({ detail, exam, live }: { detail: ProduceRunDetail; exam:
         <Panel
           id="produce.guard"
           title="Guard Audit"
-          icon={blockedEntries.length > 0 ? <ShieldAlert className="text-destructive" /> : <ShieldCheck className="text-success" />}
-          summary={
+          icon={
             blockedEntries.length > 0 ? (
-              <StatusBadge tone="warn">{blockedEntries.length} blocked</StatusBadge>
+              <ShieldAlert className="text-destructive" />
+            ) : shadowEntries.length > 0 || campaignDenies > 0 ? (
+              <ShieldAlert className="text-warning" />
             ) : (
-              <StatusBadge tone="ok">0 blocked · {allowedEntries.length} ok</StatusBadge>
+              <ShieldCheck className="text-success" />
             )
           }
+          summary={
+            <span className="inline-flex items-center gap-1.5">
+              {agMode && (
+                <Badge variant="outline" className="h-5 px-1.5 text-[10px] font-normal">
+                  {agMode}
+                </Badge>
+              )}
+              {blockedEntries.length > 0 && (
+                <StatusBadge tone="warn">{blockedEntries.length} blocked</StatusBadge>
+              )}
+              {shadowEntries.length > 0 && (
+                <Badge className="h-5 border-transparent bg-warning/15 px-1.5 text-[11px] font-medium text-warning tabular-nums">
+                  {shadowEntries.length} shadow
+                </Badge>
+              )}
+              {blockedEntries.length === 0 && shadowEntries.length === 0 && (
+                <StatusBadge tone="ok">0 blocked · {allowedEntries.length} ok</StatusBadge>
+              )}
+            </span>
+          }
         >
-          {blockedEntries.length === 0 && allowedEntries.length === 0 ? (
+          {!hasGuardEntries && campaignChecks === 0 ? (
             <Empty icon={ShieldCheck}>No guard events</Empty>
           ) : (
             <div className="flex flex-col gap-2">
-              {blockedEntries.map((entry, idx) => (
-                <div
-                  key={`block-${idx}`}
-                  className="flex flex-col gap-1 rounded-md border border-destructive/30 bg-destructive-soft/70 px-3 py-2 text-xs"
+              <div className="flex flex-wrap items-center gap-2">
+                <ToggleGroup
+                  type="single"
+                  variant="outline"
+                  size="sm"
+                  spacing={0}
+                  aria-label="Guard entries filter"
+                  value={guardFilter}
+                  onValueChange={(v) => v && setGuardFilter(v as "all" | "blocked" | "shadow")}
                 >
-                  <div className="flex items-center gap-2">
-                    <ShieldAlert className="size-3.5 shrink-0 text-destructive" />
-                    <span className="font-semibold text-destructive">guard_blocked</span>
-                    {entry.category && (
-                      <Badge className="h-5 border-transparent bg-destructive/15 px-1.5 text-[11px] font-medium text-destructive">
-                        {entry.category}
-                      </Badge>
-                    )}
-                    {entry.ts && (
-                      <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
-                        {fmtTime(entry.ts)}
-                      </span>
-                    )}
-                  </div>
-                  {entry.reason && <div className="text-foreground">{entry.reason}</div>}
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
-                    {entry.matched_text && (
-                      <span>
-                        Matched: <code className="font-mono text-destructive">{entry.matched_text}</code>
-                      </span>
-                    )}
-                    {entry.label && <span>Tap: 「{entry.label}」</span>}
-                    {entry.tap_reason && <span>Reason: {entry.tap_reason}</span>}
-                  </div>
-                </div>
-              ))}
+                  <ToggleGroupItem value="all" className="h-6 px-2 text-[11px] data-[state=on]:bg-accent data-[state=on]:font-semibold">
+                    All ({blockedEntries.length + shadowEntries.length + allowedEntries.length})
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="blocked" className="h-6 px-2 text-[11px] data-[state=on]:bg-accent data-[state=on]:font-semibold">
+                    Blocked ({blockedEntries.length})
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="shadow" className="h-6 px-2 text-[11px] data-[state=on]:bg-accent data-[state=on]:font-semibold">
+                    Shadow ({shadowEntries.length})
+                  </ToggleGroupItem>
+                </ToggleGroup>
 
-              {allowedEntries.length > 0 && (
-                <div className="overflow-hidden rounded-md border">
-                  {allowedEntries.map((entry, idx) => (
-                    <div
-                      key={`allow-${idx}`}
-                      className={cn(
-                        "flex items-center gap-2 px-2.5 py-1.5 text-xs",
-                        idx % 2 === 1 && "bg-stripe",
+                {campaignChecks > 0 && (
+                  <div className="ml-auto flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+                    <span>
+                      {agSummary && (agSummary.segments ?? 1) > 1
+                        ? `Campaign: ${campaignDenies}/${campaignChecks} (${shadowEntries.length}/${summary.ag_checks} seg)`
+                        : `${campaignDenies}/${campaignChecks} denied`}
+                    </span>
+                    {agDenyEntries.map(([kind, count]) => (
+                      <Badge
+                        key={kind}
+                        className="h-5 border-transparent bg-warning/15 px-1.5 text-[10px] font-medium text-warning tabular-nums"
+                      >
+                        {kind} ×{count}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {showBlocked &&
+                blockedEntries.map((entry, idx) => (
+                  <div
+                    key={`block-${idx}`}
+                    className="flex flex-col gap-1 rounded-md border border-destructive/30 bg-destructive-soft/70 px-3 py-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2">
+                      <ShieldAlert className="size-3.5 shrink-0 text-destructive" />
+                      <span className="font-semibold text-destructive">guard_blocked</span>
+                      {entry.category && (
+                        <Badge className="h-5 border-transparent bg-destructive/15 px-1.5 text-[11px] font-medium text-destructive">
+                          {entry.category}
+                        </Badge>
                       )}
-                    >
-                      <ShieldCheck className="size-3.5 shrink-0 text-success" />
-                      <span className="font-medium">{entry.label || "tap"}</span>
-                      {entry.tap_reason && (
-                        <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                          {entry.tap_reason}
+                      {entry.ts && (
+                        <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+                          {fmtTime(entry.ts)}
                         </span>
                       )}
-                      <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                        {fmtTime(entry.ts)}
-                      </span>
                     </div>
-                  ))}
+                    {(entry.block_reason ?? entry.reason) && (
+                      <div className="text-foreground">{entry.block_reason ?? entry.reason}</div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                      {entry.matched_text && (
+                        <span>
+                          Matched: <code className="font-mono text-destructive">{entry.matched_text}</code>
+                        </span>
+                      )}
+                      {entry.label && <span>Tap: 「{entry.label}」</span>}
+                      {(entry.tap_reason ?? (entry.block_reason ? entry.reason : null)) && (
+                        <span>Reason: {entry.tap_reason ?? entry.reason}</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+
+              {showShadow &&
+                shadowEntries.map((entry, idx) => {
+                  const ag = entry.account_guard;
+                  const capKind = accountGuardCapabilityKind(ag?.capability);
+                  const tapReason = entry.reason ?? entry.tap_reason;
+                  return (
+                    <div
+                      key={`shadow-${idx}`}
+                      className="flex flex-col gap-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <ShieldAlert className="size-3.5 shrink-0 text-warning" />
+                        <Badge className="h-5 border-transparent bg-warning/20 px-1.5 text-[11px] font-medium text-warning">
+                          {ag?.deny ?? "unknown"}
+                        </Badge>
+                        {ag?.lease && (
+                          <Badge variant="outline" className="h-5 px-1.5 text-[10px] font-normal">
+                            {ag.lease}
+                          </Badge>
+                        )}
+                        {capKind && (
+                          <Badge variant="outline" className="h-5 px-1.5 font-mono text-[10px] font-normal">
+                            {capKind}
+                          </Badge>
+                        )}
+                        {entry.label && <span className="font-medium text-foreground">「{entry.label}」</span>}
+                        {entry.ts && (
+                          <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+                            {fmtTime(entry.ts)}
+                          </span>
+                        )}
+                      </div>
+                      {ag?.reason && <div className="text-foreground">{ag.reason}</div>}
+                      {tapReason && (
+                        <div className="truncate text-[11px] text-muted-foreground">{tapReason}</div>
+                      )}
+                    </div>
+                  );
+                })}
+
+              {showBlocked && guardFilter === "blocked" && blockedEntries.length === 0 && (
+                <Empty icon={ShieldCheck}>No blocked events</Empty>
+              )}
+              {showShadow && guardFilter === "shadow" && shadowEntries.length === 0 && (
+                <Empty icon={ShieldCheck}>No shadow denies</Empty>
+              )}
+
+              {showAllowed && allowedEntries.length > 0 && (
+                <div className="overflow-hidden rounded-md border">
+                  {allowedEntries.map((entry, idx) => {
+                    const desc = entry.tap_reason ?? entry.reason;
+                    return (
+                      <div
+                        key={`allow-${idx}`}
+                        className={cn(
+                          "flex items-center gap-2 px-2.5 py-1.5 text-xs",
+                          idx % 2 === 1 && "bg-stripe",
+                        )}
+                      >
+                        <ShieldCheck className="size-3.5 shrink-0 text-success" />
+                        <span className="font-medium">{entry.label || "tap"}</span>
+                        {desc && (
+                          <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                            {desc}
+                          </span>
+                        )}
+                        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                          {fmtTime(entry.ts)}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
