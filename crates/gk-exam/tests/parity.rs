@@ -2270,3 +2270,413 @@ fn card_if_conditions_evaluate_against_pre_effect_state() {
     assert_eq!(s4.stance, Some(StanceKind::Preserve));
     assert_eq!(s4.fullpower, 3);
 }
+
+// ── Wave 78H: Sense / Legend engine parity regressions ──
+
+#[test]
+fn legend_repeat_next_immunity_saiko_kessaku_1798758140() {
+    // Live trace 氷渡香名江【メタモルフォーゼ】-produce-final-1798758140 T4-T5:
+    // T4: 国民的アイドル+ -> 最高傑作 (legend). 最高傑作 fires 1x (NOT 2x), installs only ONE
+    // 3-turn trigger stack (plays_left=2 on T6, NOT 3), and leaves RepeatNext unconsumed so T5
+    // 鳴り止まない拍手+ (SSR) fires 2x (granting half_cost=5 vs engine's buggy 2).
+    let cards = load_cards(repeat_test_rules_dir()).expect("load cards.json");
+    let kokumin = cards.get("国民的アイドル+").expect("国民的アイドル+").clone();
+    let saiko = cards.get("最高傑作").expect("最高傑作").clone();
+    let hakushu = cards.get("鳴り止まない拍手+").expect("鳴り止まない拍手+").clone();
+    assert!(saiko.rarity.eq_ignore_ascii_case("legend"));
+    assert!(hakushu.rarity.eq_ignore_ascii_case("SSR"));
+
+    let (mut s, mut rng) = make_state(
+        vec![kokumin, saiko, hakushu],
+        &[10.0; 8],
+        30,
+        10,
+        Some(&cards),
+    );
+    s.good = 10;
+    s.focus = 20;
+    s.turn = 4;
+
+    // Play 国民的アイドル+: installs 1-use RepeatNext + extra play.
+    play(&mut s, 0, &mut rng);
+    assert_eq!(s.repeat.len(), 1);
+    assert_eq!(s.plays_left, 1);
+
+    // Play 最高傑作 (legend): must fire ONCE, leave RepeatNext intact, and install 1 trigger.
+    let score_before_saiko = s.score;
+    let triggers_before = s.triggers.len();
+    play(&mut s, 1, &mut rng);
+    let saiko_gain = s.score - score_before_saiko;
+    // Compare against a fresh identical state without RepeatNext to prove exact 1x score.
+    let (mut s_ctrl, mut rng_ctrl) = make_state(
+        vec![cards.get("最高傑作").unwrap().clone()],
+        &[10.0; 8],
+        30,
+        10,
+        Some(&cards),
+    );
+    s_ctrl.good = 9; // 国民的アイドル+ consumed 1 good
+    s_ctrl.focus = 20;
+    s_ctrl.turn = 4;
+    play(&mut s_ctrl, 0, &mut rng_ctrl);
+    assert_eq!(
+        saiko_gain, s_ctrl.score,
+        "最高傑作 must score exact 1x under RepeatNext (not 2x)"
+    );
+    assert_eq!(
+        s.repeat.len(),
+        1,
+        "Legend card must leave pending RepeatNext unconsumed"
+    );
+    assert_eq!(
+        s.triggers.len() - triggers_before,
+        s_ctrl.triggers.len(),
+        "Legend card must install only one 3-turn trigger stack"
+    );
+
+    // Next turn: 鳴り止まない拍手+ (SSR) MUST consume the preserved RepeatNext and fire 2x.
+    // Put 鳴り止まない拍手+ back in hand on T5 and check half_cost / repeat consumption.
+    end_turn(&mut s, &mut rng);
+    assert_eq!(
+        s.repeat.len(),
+        1,
+        "RepeatNext without turn limit must survive to T5"
+    );
+    assert_eq!(
+        s.plays_left, 2,
+        "single 最高傑作 trigger grants +1 play (plays_left=2), not +2 (plays_left=3)"
+    );
+    // Ensure inst 2 (鳴り止まない拍手+) is in hand for deterministic T5 play.
+    if !s.hand.contains(&2) {
+        s.discard.retain(|i| *i != 2);
+        s.deck.retain(|i| *i != 2);
+        s.hand.push(2);
+    }
+    let hc_before = s.tbuff(TurnBuff::HalfCost);
+    play(&mut s, 2, &mut rng);
+    assert!(
+        s.repeat.is_empty(),
+        "T5 non-Legend SSR card must consume the preserved RepeatNext"
+    );
+    assert!(
+        s.tbuff(TurnBuff::HalfCost) - hc_before >= 4,
+        "鳴り止まない拍手+ fired 2x must grant doubled half_cost turns (got {})",
+        s.tbuff(TurnBuff::HalfCost) - hc_before
+    );
+}
+
+#[test]
+fn legend_repeat_next_immunity_tenka_musou_kanzen_muketsu_and_active_only() {
+    // Live traces:
+    // - 1798545687 & 1797101489: 国民的アイドル+ -> 天下無双 (legend) fires 1x, next card consumes RepeatNext.
+    // - 1798027601: 国民的アイドル+ -> 完全無欠 (legend) fires 1x, next card consumes RepeatNext.
+    // - Active-only RepeatNext (特製ハツボシエキス) also skips Legend active cards.
+    let cards = load_cards(repeat_test_rules_dir()).expect("load cards.json");
+    let kokumin = cards.get("国民的アイドル+").expect("国民的アイドル+").clone();
+    let tenka = cards.get("天下無双").expect("天下無双").clone();
+    let kanzen = cards.get("完全無欠").expect("完全無欠").clone();
+    let step_basic = cards.get("ステップの基本").expect("ステップの基本").clone();
+    let perf_basic = cards.get("パフォーマンスの基本").expect("パフォーマンスの基本").clone();
+    assert!(tenka.rarity.eq_ignore_ascii_case("legend"));
+    assert!(kanzen.rarity.eq_ignore_ascii_case("legend"));
+
+    // 1) 国民的アイドル+ -> 天下無双 -> ステップの基本
+    let (mut s1, mut rng1) = make_state(
+        vec![kokumin.clone(), tenka.clone(), step_basic.clone()],
+        &[1.0; 6],
+        30,
+        10,
+        Some(&cards),
+    );
+    s1.good = 5;
+    s1.focus = 10;
+    s1.plays_left = 2;
+    play(&mut s1, 0, &mut rng1); // 国民的アイドル+ -> plays_left = 2, repeat = 1
+    let before_tenka = s1.score;
+    play(&mut s1, 1, &mut rng1); // 天下無双 (legend) -> 1x, repeat preserved
+    let tenka_score = s1.score - before_tenka;
+    assert_eq!(s1.repeat.len(), 1, "天下無双 must not consume RepeatNext");
+
+    let (mut s1_ctrl, mut rng1_ctrl) = make_state(vec![tenka.clone()], &[1.0; 6], 30, 10, Some(&cards));
+    s1_ctrl.good = 4; // after 国民的アイドル+ consumed 1 good
+    s1_ctrl.focus = 10;
+    play(&mut s1_ctrl, 0, &mut rng1_ctrl);
+    assert_eq!(tenka_score, s1_ctrl.score, "天下無双 must score exact 1x");
+
+    let mut s1_step_ctrl = s1.clone();
+    s1_step_ctrl.repeat.clear();
+    let mut rng1_step_ctrl = rng1.clone();
+    let good_before_step = s1.good;
+    let before_step = s1.score;
+    play(&mut s1, 2, &mut rng1); // ステップの基本 (N) consumes RepeatNext -> 2x (+4 good), plus 1x 天下無双 used trigger
+    assert!(s1.repeat.is_empty(), "ステップの基本 must consume preserved RepeatNext");
+    play(&mut s1_step_ctrl, 2, &mut rng1_step_ctrl);
+    assert_eq!(
+        s1.good - good_before_step,
+        (s1_step_ctrl.good - good_before_step) * 2,
+        "ステップの基本 must apply its +2 good effect twice under preserved RepeatNext"
+    );
+    assert_eq!(
+        s1.score - before_step,
+        116,
+        "2x ステップの基本 (31 + 34) + 1x 天下無双 used trigger (51) == 116 (1x control={})",
+        s1_step_ctrl.score - before_step
+    );
+
+    // 2) 国民的アイドル+ -> 完全無欠 -> パフォーマンスの基本
+    let (mut s2, mut rng2) = make_state(
+        vec![kokumin, kanzen.clone(), perf_basic.clone()],
+        &[1.0; 6],
+        30,
+        10,
+        Some(&cards),
+    );
+    s2.good = 5;
+    s2.focus = 10;
+    s2.plays_left = 2;
+    play(&mut s2, 0, &mut rng2);
+    let focus_before_kanzen = s2.focus;
+    let score_before_kanzen = s2.score;
+    play(&mut s2, 1, &mut rng2);
+    assert_eq!(s2.repeat.len(), 1, "完全無欠 must not consume RepeatNext");
+
+    let (mut s2_ctrl, mut rng2_ctrl) = make_state(vec![kanzen], &[1.0; 6], 30, 10, Some(&cards));
+    s2_ctrl.good = 4;
+    s2_ctrl.focus = focus_before_kanzen;
+    play(&mut s2_ctrl, 0, &mut rng2_ctrl);
+    assert_eq!(s2.score - score_before_kanzen, s2_ctrl.score, "完全無欠 must score exact 1x");
+    assert_eq!(s2.focus, s2_ctrl.focus, "完全無欠 must gain focus exact 1x");
+
+    let before_perf = s2.score;
+    play(&mut s2, 2, &mut rng2);
+    assert!(s2.repeat.is_empty(), "パフォーマンスの基本 must consume preserved RepeatNext");
+    assert!(s2.score > before_perf, "パフォーマンスの基本 fired after 完全無欠");
+
+    // 3) Active-only RepeatNext (e.g. 特製ハツボシエキス) must also ignore Legend Active cards.
+    let active_repeat = mk_card(
+        "active_repeat",
+        vec![
+            Effect::RepeatNext {
+                n: 1,
+                active_only: true,
+                turns: Some(1),
+                uses: 1,
+                filter: String::new(),
+            },
+            Effect::ExtraPlay { n: 2 },
+        ],
+    );
+    let normal_active = mk_card("normal_active", vec![score_eff(10)]);
+    let (mut s3, mut rng3) = make_state(
+        vec![active_repeat, tenka, normal_active],
+        &[1.0; 6],
+        30,
+        10,
+        Some(&cards),
+    );
+    play(&mut s3, 0, &mut rng3);
+    assert_eq!(s3.repeat.len(), 1);
+    play(&mut s3, 1, &mut rng3); // Legend active card
+    assert_eq!(s3.repeat.len(), 1, "active_only RepeatNext must not be consumed by Legend card");
+    let before_norm = s3.score;
+    play(&mut s3, 2, &mut rng3);
+    assert!(s3.repeat.is_empty());
+    // 2x normal_active (2 * 10 = 20) + 1x 天下無双 used trigger (2) == 22
+    assert_eq!(s3.score - before_norm, 22, "normal active card fires 2x (+2 from 天下無双 trigger)");
+}
+
+#[test]
+fn trigger_limit_not_burned_by_false_leading_if_tsutsumareru_yasashisa() {
+    // Bug 3: 包まれるやさしさ (`s_card-3-0064`), 想定外のチケット (`s_card-3-0097`), and 27 other
+    // items encode `【ビジュアルターンのみ】ターン開始時、好調が10ターン以上の場合、… (レッスン内1回)`
+    // as Trigger { cond: Some(TurnType(Vi)), limit: Some(1), then: [If { cond: Good>=10, then: [...] }] }.
+    // A false leading `Effect::If` MUST NOT burn `limit`, `fired_this_turn`, or `fired_log`.
+    let items_db = gk_rules::load_item_db(repeat_test_rules_dir()).expect("load items.json");
+    let yasashisa = items_db.get("包まれるやさしさ").expect("包まれるやさしさ");
+    let ticket = items_db.get("想定外のチケット").expect("想定外のチケット");
+    let startline = items_db.get("夢へのスタートライン").expect("夢へのスタートライン");
+
+    // 1) 包まれるやさしさ without MetaPhase:
+    //    T1 vi (good=0) -> must NOT burn limit!
+    //    T2 da (good=10) -> wrong turn type, must NOT burn limit!
+    //    T3 vi (good=10) -> MUST fire once (+4 perfect, +10 genki) and expire!
+    //    T4 vi (good=10) -> already expired, must NOT fire again!
+    let mut rng = Rng::seed_from_u64(0);
+    let deck = vec![filler(); 12];
+    let mut s = new_state(&deck, &[1.0; 6], 30, &mut rng, None, None, false);
+    add_stage(
+        &mut s,
+        &BTreeMap::new(),
+        &[yasashisa.rules.clone()],
+        Some(&[TurnType::Vi, TurnType::Da, TurnType::Vi, TurnType::Vi, TurnType::Vo, TurnType::Da]),
+        0,
+        0,
+    );
+    begin(&mut s, &mut rng);
+    assert_eq!(s.turn, 1);
+    assert_eq!(s.perfect, 0);
+    assert_eq!(s.genki, 0);
+    assert_eq!(s.triggers.len(), 1, "包まれるやさしさ must survive T1 vi with good=0");
+    assert_eq!(s.triggers[0].left, Some(1), "limit must stay 1 when leading If is false");
+
+    // T2 da with good=10: still must not fire or burn limit
+    s.good = 11; // decays to 10 at T1 end -> 10 on T2
+    end_turn(&mut s, &mut rng);
+    assert_eq!(s.turn, 2);
+    assert_eq!(s.perfect, 0);
+    assert_eq!(s.genki, 0);
+    assert_eq!(s.triggers.len(), 1);
+    assert_eq!(s.triggers[0].left, Some(1));
+
+    // T3 vi with good=10: MUST fire (+4 perfect, +10 genki) and consume its 1 use!
+    s.good = 11; // decays to 10 at T2 end -> 10 on T3
+    end_turn(&mut s, &mut rng);
+    assert_eq!(s.turn, 3);
+    assert_eq!(s.perfect, 4, "包まれるやさしさ must grant +4 絶好調 on T3 vi");
+    assert_eq!(s.genki, 10, "包まれるやさしさ must grant +10 元気 on T3 vi");
+    assert!(s.triggers.is_empty(), "包まれるやさしさ must be removed after its 1 real fire");
+
+    // T4 vi with good=10: must NOT fire a second time
+    s.good = 11;
+    let genki_t3 = s.genki;
+    end_turn(&mut s, &mut rng);
+    assert_eq!(s.turn, 4);
+    assert_eq!(s.perfect, 3, "perfect decays 4 -> 3 with no second fire");
+    assert_eq!(s.genki, genki_t3);
+
+    // 2) 包まれるやさしさ under メタモルフォーゼ（支度） grants +5 絶好調 (+4 + 1) and +10 元気!
+    let mut rng_m = Rng::seed_from_u64(0);
+    let mut sm = new_state(&deck, &[1.0; 12], 30, &mut rng_m, None, None, false);
+    let yokan = items_db.get("なにかが変わる予感").expect("なにかが変わる予感");
+    add_stage(
+        &mut sm,
+        &BTreeMap::new(),
+        &[yokan.rules.clone(), yasashisa.rules.clone()],
+        Some(&[TurnType::Vi; 12]),
+        0,
+        0,
+    );
+    begin(&mut sm, &mut rng_m);
+    assert_eq!(sm.meta, MetaPhase::Prep);
+    assert_eq!(sm.perfect, 0);
+    sm.good = 11;
+    end_turn(&mut sm, &mut rng_m);
+    assert_eq!(sm.turn, 2);
+    assert_eq!(sm.perfect, 5, "包まれるやさしさ under 支度 grants +5 絶好調");
+    assert_eq!(sm.genki, 10, "包まれるやさしさ grants +10 元気");
+
+    // 3) 想定外のチケット (TurnDrawn, limit=1, vi + good>=10) survives T1 vi good=0 and fires on T2 vi good=10.
+    let mut rng_t = Rng::seed_from_u64(0);
+    let mut st = new_state(&deck, &[1.0; 6], 30, &mut rng_t, None, None, false);
+    add_stage(
+        &mut st,
+        &BTreeMap::new(),
+        &[ticket.rules.clone()],
+        Some(&[TurnType::Vi; 6]),
+        0,
+        0,
+    );
+    begin(&mut st, &mut rng_t);
+    assert_eq!(st.plays_left, 1);
+    assert_eq!(st.triggers.len(), 1, "想定外のチケット must survive T1 vi with good=0");
+    assert_eq!(st.triggers[0].left, Some(1));
+    st.good = 11;
+    end_turn(&mut st, &mut rng_t);
+    assert_eq!(st.turn, 2);
+    assert_eq!(st.good, 13, "想定外のチケット grants +3 好調");
+    assert_eq!(st.plays_left, 2, "想定外のチケット grants +1 play");
+    assert!(st.triggers.is_empty());
+
+    // 4) Multi-limit trigger (夢へのスタートライン: da + good>=3, limit=2) survives false da turns and fires twice.
+    let mut rng_s = Rng::seed_from_u64(0);
+    let mut ss = new_state(&deck, &[1.0; 6], 30, &mut rng_s, None, None, false);
+    add_stage(
+        &mut ss,
+        &BTreeMap::new(),
+        &[startline.rules.clone()],
+        Some(&[TurnType::Da; 6]),
+        0,
+        0,
+    );
+    begin(&mut ss, &mut rng_s);
+    assert_eq!(ss.triggers.len(), 1);
+    assert_eq!(ss.triggers[0].left, Some(2), "limit=2 untouched on T1 da with good=0");
+    ss.good = 4; // decays to 3 at T1 end
+    end_turn(&mut ss, &mut rng_s);
+    assert_eq!(ss.triggers.len(), 1);
+    assert_eq!(ss.triggers[0].left, Some(1), "limit decremented 2 -> 1 on first true fire");
+    ss.good = 4;
+    end_turn(&mut ss, &mut rng_s);
+    assert!(ss.triggers.is_empty(), "limit decremented 1 -> 0 and removed on second true fire");
+}
+
+#[test]
+fn metamorphosis_stage_after_ordering_invariant_to_item_order() {
+    // Bug 4: なにかが変わる予感 (`開始後、メタモルフォーゼ（支度）集中+1`) must execute AFTER
+    // all `開始時` / Challenge focus/good grants regardless of `items[]` order.
+    // Live Metamorphose finals (7/7):
+    // - ガラスはつみ（橙） (+5) + Challenge school_end (+3) + every3 (+5) + なにかが変わる予感 (1+1=2) => T1 focus=15.
+    // - はつぼしメダル（橙） (+5 good) + Challenge (+3, +5) + なにかが変わる予感 (1+1=2) => T1 focus=10, good=5 (1798578181).
+    // - Idol Road (なにかが変わる予感 alone) => T1 focus=2.
+    let items_db = gk_rules::load_item_db(repeat_test_rules_dir()).expect("load items.json");
+    let yokan = items_db.get("なにかが変わる予感").expect("なにかが変わる予感").rules.clone();
+    let glass = items_db.get("ガラスはつみ（橙）").expect("ガラスはつみ（橙）").rules.clone();
+    let medal = items_db.get("はつぼしメダル（橙）").expect("はつぼしメダル（橙）").rules.clone();
+    let challenge_school = vec![Effect::StageStart {
+        then: vec![gain_eff(Resource::Focus, 3.0)],
+    }];
+    let challenge_every3 = vec![Effect::StageStart {
+        then: vec![
+            gain_eff(Resource::Focus, 5.0),
+            Effect::Buff {
+                kind: "score_boost".to_string(),
+                value: 15.0,
+                turns: None,
+                per: String::new(),
+            },
+        ],
+    }];
+
+    // Deck of 22 R cards so ガラスはつみ / はつぼしメダル (`deck_rarity_ge 21 R`) trigger.
+    let deck = vec![filler(); 22];
+
+    let run_case = |stage_items: Vec<Vec<Effect>>| -> (i32, i32, MetaPhase) {
+        let mut rng = Rng::seed_from_u64(0);
+        let mut s = new_state(&deck, &[1.0; 12], 30, &mut rng, None, None, false);
+        add_stage(&mut s, &BTreeMap::new(), &stage_items, Some(&[TurnType::Vi; 12]), 0, 0);
+        begin(&mut s, &mut rng);
+        (s.focus, s.good, s.meta)
+    };
+
+    // Order A: なにかが変わる予感 FIRST (Runs #26, #27, #29 — previously leaked +3 focus -> 18!)
+    let (f_first, g_first, m_first) = run_case(vec![
+        yokan.clone(),
+        glass.clone(),
+        challenge_school.clone(),
+        challenge_every3.clone(),
+    ]);
+    // Order B: なにかが変わる予感 LAST (Dec 31 1798757710 / 1798758140)
+    let (f_last, g_last, m_last) = run_case(vec![
+        glass,
+        challenge_school.clone(),
+        challenge_every3.clone(),
+        yokan.clone(),
+    ]);
+    assert_eq!((f_first, g_first, m_first), (15, 0, MetaPhase::Prep));
+    assert_eq!((f_last, g_last, m_last), (15, 0, MetaPhase::Prep));
+
+    // Order C: はつぼしメダル（橙） (+5 good) with なにかが変わる予感 FIRST vs LAST (1798578181)
+    let (fm_first, gm_first, _) = run_case(vec![
+        yokan.clone(),
+        medal.clone(),
+        challenge_school.clone(),
+        challenge_every3.clone(),
+    ]);
+    let (fm_last, gm_last, _) = run_case(vec![medal, challenge_school, challenge_every3, yokan.clone()]);
+    assert_eq!((fm_first, gm_first), (10, 5), "はつぼしメダル good+5 must not become +6");
+    assert_eq!((fm_last, gm_last), (10, 5));
+
+    // Order D: Idol Road standalone (なにかが変わる予感 alone) => focus=2 (1 base + 1 Prep)
+    let (f_solo, g_solo, m_solo) = run_case(vec![yokan]);
+    assert_eq!((f_solo, g_solo, m_solo), (2, 0, MetaPhase::Prep));
+}

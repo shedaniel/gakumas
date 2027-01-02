@@ -670,4 +670,106 @@ mod tests {
         let ticket_strong = price_retry(&o, &strong_scores, &strong_scores, &[]).unwrap();
         assert!(ticket_strong.retry && ticket_strong.lower_gain > 0.0);
     }
+
+    #[test]
+    fn final_retry_does_not_repeat_legend_card_and_uses_observed_rivals() {
+        // Wave 78H: evaluate_final_retry must parameterize BattleUtility with obs.rivals
+        // (not generic legend_final()) and must respect Legend RepeatNext immunity.
+        let mut cards = BTreeMap::new();
+        cards.insert(
+            "国民的アイドル+".to_string(),
+            Card {
+                name: "国民的アイドル+".to_string(),
+                plan: "センス".to_string(),
+                card_type: gk_rules::CardType::Mental,
+                rarity: "SSR".to_string(),
+                upgraded: true,
+                cost: 0,
+                direct: false,
+                res_costs: vec![],
+                conds: vec![],
+                effects: vec![
+                    gk_rules::Effect::RepeatNext {
+                        n: 1,
+                        active_only: false,
+                        turns: None,
+                        uses: 1,
+                        filter: String::new(),
+                    },
+                    gk_rules::Effect::ExtraPlay { n: 1 },
+                ],
+                once: true,
+                unique: false,
+                start_in_hand: false,
+                lines: vec![],
+                unknown: vec![],
+                tags: std::collections::BTreeSet::new(),
+            },
+        );
+        cards.insert(
+            "最高傑作".to_string(),
+            Card {
+                name: "最高傑作".to_string(),
+                plan: "センス".to_string(),
+                card_type: gk_rules::CardType::Active,
+                rarity: "legend".to_string(),
+                upgraded: false,
+                cost: 0,
+                direct: false,
+                res_costs: vec![],
+                conds: vec![],
+                effects: vec![gk_rules::Effect::Score {
+                    value: 100,
+                    times: 1,
+                    focus_mult: 1.0,
+                    good_mult: 1.0,
+                    enth_mult: 1.0,
+                    fp_pct: 0,
+                    per_used: None,
+                }],
+                once: true,
+                unique: false,
+                start_in_hand: false,
+                lines: vec![],
+                unknown: vec![],
+                tags: std::collections::BTreeSet::new(),
+            },
+        );
+        let drinks = BTreeMap::new();
+        // Deck of 1x 国民的アイドル+ + 5x 最高傑作 (all once, 12 turns at 10x mult):
+        // With Legend RepeatNext immunity, max total score across the whole battle is 5 * 100 * 10 = 5,000.
+        // Without immunity, 国民的アイドル+ would double one 最高傑作 to 6,000!
+        let spec: ProduceStageSpec = serde_json::from_value(serde_json::json!({
+            "plan": "センス",
+            "exam_kind": "final",
+            "deck": ["国民的アイドル+", "最高傑作", "最高傑作", "最高傑作", "最高傑作", "最高傑作"],
+            "stamina": 30,
+            "max_stamina": 30,
+            "turns": vec!["vo", "da", "vi", "vo", "da", "vi", "vo", "da", "vi", "vo", "da", "vi"],
+            "mults": {"vo": 10.0, "da": 10.0, "vi": 10.0}
+        }))
+        .unwrap();
+        let obs = FinalObservation {
+            score: Some(5_000),
+            rank: 4,
+            rivals: vec![400_000, 270_000, 140_000, 4_000],
+            pre_final_stats: [1500, 1200, 2000],
+            rival_mult: Some(2.25),
+            ..Default::default()
+        };
+        let opts = RolloutOptions {
+            deals: 4,
+            seed0: 7,
+            workers: 1,
+        };
+        let res = evaluate_final_retry(&spec, &obs, &cards, &drinks, None, opts, None).unwrap();
+        for sc in &res.scenarios {
+            assert!(
+                sc.mean_score <= 5_000.0,
+                "Legend card must not repeat under 国民的アイドル+ (got mean_score={})",
+                sc.mean_score
+            );
+        }
+        assert!(!res.retry, "cannot beat 5,000 ceiling without Legend repeat hallucination");
+    }
 }

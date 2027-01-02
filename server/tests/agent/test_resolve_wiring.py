@@ -174,3 +174,77 @@ def test_run_battle_does_not_lock_battle_items_verified_when_tower_item_rejected
         assert st.battle_items_verified is True
     finally:
         resolve.use_resolver(None)
+
+
+def test_road_produce_item_guards_drop_non_produce_tower_items():
+    """Wave 78H (Bug 2): road.py Produce battle item resolution (`drop_non_produce_items`,
+    `merge_spec_items`, `_spec_verified_items`) must reject non-produce Idol Road / Contest
+    tower P-items (`初星オブジェ（銀）`, `初星バッチ（赤）`) while preserving Idol Road mode
+    (`battle_spec=None`) and all legal Produce items."""
+    catalog = [
+        {"id": "pitem_01-3-030-1", "name": "なにかが変わる予感", "plan": "センス", "rarity": "Ssr"},
+        {"id": "pitem_s_card-3-0064", "name": "包まれるやさしさ", "plan": "センス", "rarity": "Ssr"},
+        {"id": "pitem_01-0-001-0-000", "name": "初星オブジェ（銀）", "plan": "センス", "rarity": "N"},
+        {"id": "pitem_00-0-004-0-000", "name": "初星バッチ（赤）", "plan": "フリー", "rarity": "N"},
+    ]
+    resolve.use_resolver(resolve.build_resolver({"item": catalog}))
+    try:
+        items = {
+            "なにかが変わる予感": "試験・ステージ開始後、メタモルフォーゼ（支度）集中+1（試験・ステージ内1回）",
+            "包まれるやさしさ": "【ビジュアルターンのみ】ターン開始時、好調が10ターン以上の場合、絶好調4ターン元気+10（試験・ステージ内1回）",
+            "初星オブジェ（銀）": "8ターン目開始時、集中2倍（試験・ステージ内1回）",
+            "初星バッチ（赤）": "ターン開始時、集中+1",
+        }
+        dropped = road.drop_non_produce_items(items, plan="センス")
+        assert list(dropped) == ["初星オブジェ（銀）", "初星バッチ（赤）"]
+        assert list(items) == ["なにかが変わる予感", "包まれるやさしさ"]
+
+        # merge_spec_items skips non-produce tower items when battle_spec is present (Produce mode)
+        prod_items: dict[str, str] = {}
+        road.merge_spec_items(
+            prod_items,
+            battle_spec={
+                "plan": "センス",
+                "items": {
+                    "なにかが変わる予感": "試験・ステージ開始後、メタモルフォーゼ（支度）集中+1（試験・ステージ内1回）",
+                    "初星オブジェ（銀）": "8ターン目開始時、集中2倍（試験・ステージ内1回）",
+                },
+            },
+        )
+        assert list(prod_items) == ["なにかが変わる予感"]
+
+        # Idol Road mode (battle_spec=None) keeps tower stage items intact
+        tower_items: dict[str, str] = {}
+        road.merge_spec_items(
+            tower_items,
+            battle_spec=None,
+            passed_items={"初星オブジェ（銀）": "8ターン目開始時、集中2倍（試験・ステージ内1回）"},
+        )
+        assert list(tower_items) == ["初星オブジェ(銀)"]
+
+        # _spec_verified_items filters out non-produce tower items and fails closed if none remain
+        verified = road._spec_verified_items(
+            {
+                "plan": "センス",
+                "items_verified": True,
+                "items": {
+                    "なにかが変わる予感": "試験・ステージ開始後、メタモルフォーゼ（支度）集中+1（試験・ステージ内1回）",
+                    "初星オブジェ（銀）": "8ターン目開始時、集中2倍（試験・ステージ内1回）",
+                },
+            }
+        )
+        assert verified == {
+            "なにかが変わる予感": "試験・ステージ開始後、メタモルフォーゼ(支度)集中+1(試験・ステージ内1回)"
+        }
+        assert (
+            road._spec_verified_items(
+                {
+                    "plan": "センス",
+                    "items_verified": True,
+                    "items": {"初星オブジェ（銀）": "8ターン目開始時、集中2倍（試験・ステージ内1回）"},
+                }
+            )
+            is None
+        )
+    finally:
+        resolve.use_resolver(None)

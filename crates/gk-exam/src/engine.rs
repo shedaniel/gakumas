@@ -587,8 +587,8 @@ fn next_card_filter_matches(c: &Card, filter: &str) -> bool {
 
 #[inline]
 fn repeat_matches(c: &Card, r: &RepeatEntry) -> bool {
-    // Legend-rarity skill cards (e.g. 最高傑作, 天下無双, 最強パフォーマー) are exempt
-    // from スキルカード追加発動 (RepeatNext) and never consume an active repeat entry.
+    // Legend skill cards (`rarity == "legend"`) are immune to `スキルカード追加発動` (`RepeatNext`)
+    // and leave pending repeat entries unconsumed for the next matching non-Legend card.
     !c.rarity.eq_ignore_ascii_case("legend")
         && (!r.active_only || c.card_type == CardType::Active)
         && next_card_filter_matches(c, &r.filter)
@@ -2745,6 +2745,25 @@ fn fire_triggers<R: ExamRng>(
                 continue;
             }
         }
+        // Unwrap leading single-element `Effect::If` guards (used when multi-condition triggers
+        // place `conds[0]` on `Trigger.cond` and nest `conds[1:]` in `then`) before burning
+        // `fired_this_turn`, logging `FiredRecord::Trigger`, or decrementing `left`.
+        let mut leading_if_depth = 0usize;
+        {
+            let mut body: &[Effect] = &s.triggers[pos].trigger.then;
+            let mut ok = true;
+            while let [Effect::If { cond, then }] = body {
+                if !eval_cond(s, cond) {
+                    ok = false;
+                    break;
+                }
+                body = then;
+                leading_if_depth += 1;
+            }
+            if !ok {
+                continue;
+            }
+        }
         s.triggers.counters()[pos].fired_this_turn += 1;
         *dirty |= DIRTY_TRIGGERS;
         let trig_arc = Arc::clone(&s.triggers[pos].trigger);
@@ -2760,7 +2779,13 @@ fn fire_triggers<R: ExamRng>(
                 replay_card(s, pool, rng, owner_inst, depth, dirty);
             }
         } else {
-            run_effects_inner(s, pool, &trig_arc.then, rng, inst, depth, None, false, false, false, dirty);
+            let mut body: &[Effect] = &trig_arc.then;
+            for _ in 0..leading_if_depth {
+                if let [Effect::If { then, .. }] = body {
+                    body = then;
+                }
+            }
+            run_effects_inner(s, pool, body, rng, inst, depth, None, false, false, false, dirty);
         }
         let cur_pos = if s.triggers.get(pos).is_some_and(|t| t.id == tid) {
             Some(pos)
@@ -3260,6 +3285,16 @@ pub fn add_stage(
     add_stage_opt(s, events, items, opt_types.as_deref(), extra_draw, now);
 }
 
+fn effects_contain_metamorphosis(effects: &[Effect]) -> bool {
+    let mut found = false;
+    gk_rules::walk_effects(effects, &mut |e| {
+        if matches!(e, Effect::Buff { kind, .. } if kind == "metamorphosis") {
+            found = true;
+        }
+    });
+    found
+}
+
 /// Install stage events, P items, optional per-turn types (`None` for unknown), and extra draw.
 pub fn add_stage_opt(
     s: &mut State,
@@ -3274,11 +3309,20 @@ pub fn add_stage_opt(
         s.turn_types.extend_from_slice(tts);
     }
     s.extra_draw += extra_draw;
-    for (&turn, effs) in events {
-        schedule_stage_effects(s, effs, turn, now);
-    }
-    for effs in items {
-        schedule_stage_effects(s, effs, 1, now);
+    // Stage-after (`開始後`) metamorphosis setup (`なにかが変わる予感`) runs after all
+    // stage-start (`開始時` / Challenge) grants so `メタモルフォーゼ（支度）`'s `+1` gain delta
+    // never leaks onto earlier `開始時` items regardless of `items[]` ordering.
+    for want_meta in [false, true] {
+        for (&turn, effs) in events {
+            if effects_contain_metamorphosis(effs) == want_meta {
+                schedule_stage_effects(s, effs, turn, now);
+            }
+        }
+        for effs in items {
+            if effects_contain_metamorphosis(effs) == want_meta {
+                schedule_stage_effects(s, effs, 1, now);
+            }
+        }
     }
 }
 

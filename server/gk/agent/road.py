@@ -3111,10 +3111,14 @@ def merge_spec_items(
                 pass
 
     master_items = (data_dir / "master" / "items.json") if data_dir is not None else None
+    spec_plan = battle_plan(battle_spec)
+    is_produce = battle_spec is not None
     merged: list[tuple[str, str]] = []
     for name, txt, _is_fallback in candidates:
         k = name_key(name)
         if not k:
+            continue
+        if is_produce and not resolve.is_produce_legal_item(name, plan=spec_plan):
             continue
         existing_by_key = {name_key(ek): ek for ek in items}
         base = k.rstrip("+")
@@ -3158,16 +3162,10 @@ def battle_plan(battle_spec: dict | None) -> str | None:
 
 
 def _filter_produce_items(items: Mapping[str, str], *, plan: str | None = None) -> tuple[dict[str, str], list[str]]:
-    """Drop Idol Road / Tower stage-only P-items (e.g. `初星オブジェ（銀）`) snapped from
-    an in-battle Produce pile scan while keeping every Produce-legal item intact."""
-    kept: dict[str, str] = {}
-    dropped: list[str] = []
-    for name, text in items.items():
-        if resolve.is_produce_legal_item(name, plan=plan):
-            kept[name] = text
-        else:
-            dropped.append(name)
-    return kept, dropped
+    """Non-mutating wrapper around `drop_non_produce_items` returning `(kept, dropped_names)`."""
+    kept = dict(items)
+    dropped = drop_non_produce_items(kept, plan=plan)
+    return kept, list(dropped)
 
 
 def split_map_items(items: dict[str, str]) -> dict[str, str]:
@@ -3178,6 +3176,16 @@ def split_map_items(items: dict[str, str]) -> dict[str, str]:
     for k in moved:
         del items[k]
     return moved
+
+
+def drop_non_produce_items(items: dict[str, str], *, plan: str | None = None) -> dict[str, str]:
+    """Remove Idol Road tower and Contest stage-only P-items (e.g. `初星オブジェ（銀）`, `初星バッチ（*）`)
+    that masterdata (`resolve.is_produce_legal_item`) marks as non-produce. Mutates `items` in place and
+    returns the removed entries so callers can log them."""
+    dropped = {k: v for k, v in items.items() if not resolve.is_produce_legal_item(k, plan=plan)}
+    for k in dropped:
+        del items[k]
+    return dropped
 
 
 def parse_items(pages: list[list[dict]], names: list[str]) -> dict[str, str]:
@@ -6979,11 +6987,14 @@ def _spec_verified_items(
         if all(name_key(name) != name_key(existing) for existing, _ in candidates):
             candidates.append((name, txt))
     master_items = (data_dir / "master" / "items.json") if data_dir is not None else None
+    spec_plan = battle_plan(battle_spec)
     resolved: dict[str, str] = {}
     for name, txt in candidates:
         k = name_key(name)
         if not k:
             return None
+        if not resolve.is_produce_legal_item(name, plan=spec_plan):
+            continue
         full_text = txt or _lookup_item_text(name, master_items, zukan_items)
         if not full_text:
             return None
@@ -8577,6 +8588,8 @@ async def play_battle(
         if full:
             await _notify_inventory(r, [name for _, name, _ in icons], "toolbar")
     plan = battle_plan(battle_spec)
+    if r.road_produce:
+        item_names = [n for n in item_names if resolve.is_produce_legal_item(n, plan=plan)]
     cached = cached_lesson_opening(r, hud, battle_spec) if is_lesson and battle_spec else None
     verified_drinks = None
     if (not is_lesson and battle_spec and getattr(r, "verified_exam", None)
@@ -8682,13 +8695,14 @@ async def play_battle(
         await r.step(f"P items: skipped Pアイテム tab using {len(items)} verified battle_spec items")
     else:
         items = dict(piles.get("items", {}))
-        if battle_spec is not None:
-            items, dropped = _filter_produce_items(items, plan=plan)
-            if dropped:
-                await r.step(
-                    "P items: dropped non-produce stage items from pile scan: " + ", ".join(dropped),
-                    "warn",
-                )
+    dropped_non_produce: dict[str, str] = {}
+    if r.road_produce or battle_spec is not None:
+        dropped_non_produce = drop_non_produce_items(items, plan=plan)
+        if dropped_non_produce:
+            await r.step(
+                "P items rejected as non-produce tower/stage items: " + ", ".join(dropped_non_produce),
+                "warn",
+            )
     for name, note in complete_items(items, r.service.cfg.data / "master" / "items.json"):
         await r.step(f"P item {name}: cut off on screen, completed from master data: {note}", "warn")
     for name, note in merge_spec_items(
@@ -9962,7 +9976,12 @@ async def play_battle(
         "read_deck_complete": bool(handoff_deck and deck_read.get("complete") and deck_read["opening"]),
         "items": list(items) + [k for k in map_items if k not in items],
         "items_skipped": bool(piles.get("items_skipped")),
-        "items_scanned": bool(not cached and piles.get("items_scanned") and not piles.get("items_skipped")),
+        "items_scanned": bool(
+            not cached
+            and piles.get("items_scanned")
+            and not piles.get("items_skipped")
+            and not dropped_non_produce
+        ),
         "turns": int(total),
         "is_lesson": bool(is_lesson),
     }
