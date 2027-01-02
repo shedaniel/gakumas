@@ -16,21 +16,21 @@
 
 Read the [third Agitato campaign review](agitato-third-review.md) for the SS+ result, the near miss at SSS and the next scoring tests.
 
-## Recent Produce, Road & Public Release milestones (Waves 14C–69, Live Runs #1–#27)
+## Recent Produce, Road & Public Release milestones (Waves 14C–77, Live Runs #1–#43)
 
 - **All-Time Overall PB (`葛城リーリヤ【Agitato】`, `初` Legend `センス 好調`, Run #22):** **`SSS+` — `評価値 23,070`** (first `SSS+` ever; Midterm 1st **`99,312 Pt`**, Final 1st **`617,667 Pt`** on Attempt 1 with `0` retries, post-Final stats **`5,469`**, `0017 + 0093` LB4 `loadout_agitato.json`).
-- **All-Time `メタモルフォーゼ` PB (`氷渡香名江【メタモルフォーゼ】`, `初` Legend `センス 集中`, Run #27):** **`SS+` — `評価値 18,984`** (Midterm 1st **`39,845 Pt`**, Final 2nd **`377,028 Pt`**, `0` retries, verified `s_card-3-0093` LB4 rental via Wave 67G), plus **`SS+` / `18,960`** on `葛城リーリヤ【白線】` (`ロジック 好印象`, Run #12) and **`SS` / `16,977`** on `花海佑芽【The Rolling Riceball】` (`ロジック やる気`, Run #15).
+- **Per-Idol PBs across 14 completed `初` Legend idols (`0` guardrail violations):** **`SSS` / `21,450`** on `氷渡香名江【メタモルフォーゼ】` (`センス 集中`, Run #29, Midterm 1st `52,785 Pt`, Final 1st `457,267 Pt`), **`SS+` / `19,064`** on `藤田ことね【ガラクタロード】` (`ロジック やる気`, Run #41, Midterm 1st `57,883 Pt`, Final 2nd `366,711 Pt`, `0` retries), **`SS+` / `18,960`** on `葛城リーリヤ【白線】` (`ロジック 好印象`, Run #12; plus **`5,208` post-Final stat PB** and **`72.5m` active** in Run #42), **`SS` / `17,640`** on `藤田ことね【世界一可愛い私】` (`ロジック 好印象`, Run #40 — first **1-segment `100%` active** zero-pause run in **`1h 12m` IRL / `Battle 23.3m`**), and **`SS` / `16,977`** on `花海佑芽【The Rolling Riceball】` (`ロジック やる気`, Run #15).
 - **Speed & Idol Road milestones:**
-  - New `初` レジェンド speed records: **`70.7m` active** and **`Think 16.8m`** in Run #27, and **`Battle 26.1m`** in Run #26 (down from `100m+` active / `43.9m` Think earlier in the series).
+  - New `初` レジェンド speed records: **`59.1m` active** (Runs #36 & #37, `memory=finish`), **`71.7m` active / `1h 12m` IRL (1 seg, `100%` active)** and **`Battle 23.3m`** in Run #40, **`72.5m` active** on `白線` (Run #42), and **`Think 16.4m–16.8m`** on full-reroll runs (down from `100m+` active / `43.9m` Think earlier in the series).
   - **Idol Road Stage 24 cleared at `1,326,124 Pt`**, alongside Waves 66C–67C hardening of Road `選択` copy overlays and post-stage ranking/clear exits.
-- **Waves 64–69 engine, console & live-ops highlights:**
+- **Waves 64–77 engine, console & live-ops highlights:**
   - **Live-ops web `予測評価値` (Wave 69A):** The web console's weekly forecast now derives directly from live ops (`produce_terminal` W1–W17 and `produce_final_retry` W18) with zero separate web-only background predictor.
   - **Lossless terminal option deduplication (Wave 69B):** `terminal.py` deduplicates provably identical post-action states (matching drink multisets, duplicate card offers, and label-only event duplicates while failing closed on active `DrinkGet` triggers), cutting deduplicated states by `-36.7%` options (`1.17×` faster) with `+0.0000` Eval delta.
-  - **Battle & HUD hardening (Waves 64–67):** Core-ROI `pixel_stable` battle settle (`89.1%` accept rate, `0%` false accepts), slots-first hand reads, merged-HUD & clipped-stamina recovery, `rental_picker` refresh/verify gates, `特別指導` receipt hardening, and guarded post-final landscape MV skip.
+  - **Battle, HUD & Guard hardening (Waves 64–77):** Core-ROI `pixel_stable` battle settle (`89.1%` accept rate, `0%` false accepts), slots-first hand reads, merged-HUD & icon-trimmed stat recovery, `rental_picker` refresh/verify gates, `特別指導` receipt & blurred-HUD exit hardening, `相談` card-receipt & cross-kind tile guards, bounded anchor-relative `Pドリンク所持上限` overflow scrolling, post-`再挑戦` battle intro transitions, capability-based `AccountGuard` rollout, and hermetic saved-pause regression replays.
 - **Public Release two-piece stack (Waves 68A–69C):**
   - **100% static Computed Wiki & client-side WASM Optimizer (`site/`):** Compiles the shared Rust core to `wasm32-unknown-unknown` (`crates/gk-wasm`, **`1.62 MiB` gzipped** + **`0.36 MiB` (`375 KB`) gzipped** masterdata bundle), pairs it with the compact `#box=v1.<payload>` codec (`box_v1`) and offline CRN Computed Wiki generator (`tools/build_computed_wiki.py`), and runs completely in the browser with zero backend compute and zero manual card/ability ticking UI.
   - **Strictly read-only Android Companion Scanner (`crates/gk-ffi` + `android/`):** Passive `MediaProjection` scanner over the shared Rust parser/resolver with **zero** `AccessibilityService`, **zero** game input injection, and **zero** `INTERNET` permission.
-- **Full progress & run logs:** See [docs/waves/README.md](../docs/waves/README.md) for the reverse-chronological wave index and [docs/runs/README.md](../docs/runs/README.md) for all 27 live `初` Legend runs and personal bests.
+- **Full progress & run logs:** See [docs/waves/README.md](../docs/waves/README.md) for the reverse-chronological wave index and [docs/runs/README.md](../docs/runs/README.md) for all 43 live `初` Legend runs and personal bests.
 
 ## Which decisions still rely on estimates?
 
