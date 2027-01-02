@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     master::{ProduceMaster, RivalEntry, LEGEND_STAT_CAP},
     pick::{
-        battle_utility_for_week, infer_plan, normalize_stage_spec, resolve_drink_slots,
+        battle_utility_for_exam, infer_plan, normalize_stage_spec, resolve_drink_slots,
         should_use_heuristic_for_deck, ProduceError, ProduceStageSpec, RolloutOptions,
     },
     rating::{apply_exam_rank_stat_bonus, eval_legend},
@@ -90,6 +90,7 @@ pub struct RetryDecision {
     pub expected_evaluation: f64,
     pub delta: f64,
     pub se: f64,
+    pub opportunity_cost: f64,
     pub improve_probability: f64,
     pub lower_gain: f64,
     pub scenarios: Vec<Scenario>,
@@ -254,31 +255,46 @@ pub fn price_retry(
         .min_by(|a, b| a.lower_gain.total_cmp(&b.lower_gain))
         .unwrap();
     let retry = limiting.lower_gain > 0.;
+    let cost_note = if obs.opportunity_cost > 0. {
+        format!(", cost {:.0}", obs.opportunity_cost)
+    } else {
+        String::new()
+    };
     Ok(RetryDecision {
         retry,
-        reason: format!("{}: limiting {} turns / {} opponents, mean gain {:+.1}, SE {:.1}, lower net gain {:+.1}",
-            if retry {"retry"} else {"keep"}, limiting.turns, limiting.opponents,
-            limiting.delta, limiting.se, limiting.lower_gain),
+        reason: format!(
+            "{}: limiting {} turns / {} opponents, mean gain {:+.1}, SE {:.1}{}, lower net gain {:+.1}",
+            if retry { "retry" } else { "keep" },
+            limiting.turns,
+            limiting.opponents,
+            limiting.delta,
+            limiting.se,
+            cost_note,
+            limiting.lower_gain,
+        ),
         semantics: obs.semantics,
-        deals: n, rollouts_per_move: SEARCH_ROLLOUTS, current_score_bound: bound,
-        score_is_bound: obs.score.is_none(), current_evaluation: current,
+        deals: n,
+        rollouts_per_move: SEARCH_ROLLOUTS,
+        current_score_bound: bound,
+        score_is_bound: obs.score.is_none(),
+        current_evaluation: current,
         midterm_included: obs.midterm_score.zip(obs.midterm_rank).is_some(),
-        expected_evaluation: limiting.expected_evaluation, delta: limiting.delta, se: limiting.se,
-        lower_gain: limiting.lower_gain, improve_probability: limiting.improve_probability,
+        expected_evaluation: limiting.expected_evaluation,
+        delta: limiting.delta,
+        se: limiting.se,
+        opportunity_cost: obs.opportunity_cost,
+        lower_gain: limiting.lower_gain,
+        improve_probability: limiting.improve_probability,
         scenarios,
     })
 }
 
-fn fresh_opponents(
-    obs: &FinalObservation,
-    ranges: &[RivalEntry],
-    opts: RolloutOptions,
-) -> Vec<Vec<i64>> {
-    if ranges.len() < 3 || ranges.len() > 5 {
-        return vec![];
+/// Scale master rival bands to the observed field using the recorded Challenge
+/// multiplier when known, otherwise normalizing the top-three master medians.
+fn rival_scale(obs: &FinalObservation, ranges: &[RivalEntry]) -> Option<f64> {
+    if !(3..=5).contains(&ranges.len()) {
+        return None;
     }
-    // Use the recorded Challenge multiplier if known. Otherwise normalize
-    // the aggregate of the top three master medians to the same observed field.
     let mut centers: Vec<f64> = ranges.iter().map(|r| (r.min + r.max) as f64 / 2.).collect();
     centers.sort_by(|a, b| b.total_cmp(a));
     let mut rivals = obs.rivals.clone();
@@ -287,9 +303,40 @@ fn fresh_opponents(
     let scale = obs.rival_mult.unwrap_or_else(|| {
         rivals.iter().take(3).map(|x| *x as f64).sum::<f64>() / centers[..3].iter().sum::<f64>()
     });
-    if !scale.is_finite() || scale <= 0. {
-        return vec![];
+    (scale.is_finite() && scale > 0.).then_some(scale)
+}
+
+/// Build scaled rival score bands for the final exam's [`BattleUtility`] curve so search
+/// optimizes against the observed field placements (matching live `road.py`), falling back
+/// to observed point rivals when master bands are unavailable.
+fn exam_rival_bands(obs: &FinalObservation, ranges: Option<&[RivalEntry]>) -> Vec<(i64, i64)> {
+    if let Some(ranges) = ranges {
+        if let Some(scale) = rival_scale(obs, ranges) {
+            let mut bands: Vec<(i64, i64)> = ranges
+                .iter()
+                .map(|r| {
+                    let lo = (r.min as f64 * scale).round() as i64;
+                    let hi = (r.max as f64 * scale).round() as i64;
+                    (lo.min(hi), lo.max(hi))
+                })
+                .collect();
+            bands.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+            return bands;
+        }
     }
+    let mut rivals = obs.rivals.clone();
+    rivals.sort_unstable_by(|a, b| b.cmp(a));
+    rivals.into_iter().map(|r| (r, r)).collect()
+}
+
+fn fresh_opponents(
+    obs: &FinalObservation,
+    ranges: &[RivalEntry],
+    opts: RolloutOptions,
+) -> Vec<Vec<i64>> {
+    let Some(scale) = rival_scale(obs, ranges) else {
+        return vec![];
+    };
     let mut rng = Rng::seed_from_u64(opts.seed0 ^ 0x726976616c73);
     (0..opts.deals)
         .map(|_| {
@@ -340,17 +387,9 @@ pub fn evaluate_final_retry(
     let (pool, ids) = CardPool::build(&deck, cards);
     let pool = Arc::new(pool);
     let slots = resolve_drink_slots(&norm.drinks, drinks)?;
-    let util = battle_utility_for_week(
-        18,
-        18,
-        10,
-        false,
-        norm.setup.stamina,
-        norm.setup.max_stamina.unwrap_or(norm.setup.stamina),
-        0,
-        0,
-        None,
-    );
+    let exam_spec = master.and_then(|m| m.exam_spec("final", spec.idol.as_deref(), None, None));
+    let rival_bands = exam_rival_bands(obs, exam_spec.as_ref().map(|ex| ex.rivals.as_slice()));
+    let util = battle_utility_for_exam(18, 18, &rival_bands, 0, None);
     let deal = |i: usize| {
         let seed = opts.seed0.wrapping_add(i as u64);
         let mut stage = norm.setup.clone();
@@ -402,8 +441,7 @@ pub fn evaluate_final_retry(
         })
     };
     let (same, shuffled): (Vec<_>, Vec<_>) = results.into_iter().unzip();
-    let fresh = master
-        .and_then(|m| m.exam_spec("final", spec.idol.as_deref(), None, None))
+    let fresh = exam_spec
         .map(|ex| fresh_opponents(obs, &ex.rivals, opts))
         .unwrap_or_default();
     price_retry(obs, &same, &shuffled, &fresh)
@@ -568,5 +606,68 @@ mod tests {
             sense_distilled_res.is_err(),
             "battle_policy=distilled must fail closed when model is None"
         );
+    }
+
+    #[test]
+    fn final_retry_exam_rival_bands_scales_master_and_falls_back_to_observed() {
+        let mut o = observed();
+        let ranges = vec![
+            RivalEntry { place: 1, min: 120_000, max: 140_000 },
+            RivalEntry { place: 2, min: 80_000, max: 90_000 },
+            RivalEntry { place: 3, min: 45_000, max: 55_000 },
+        ];
+        // Explicit rival_mult scales master bands directly and sorts descending.
+        o.rival_mult = Some(2.5);
+        let explicit = exam_rival_bands(&o, Some(&ranges));
+        assert_eq!(explicit, vec![(300_000, 350_000), (200_000, 225_000), (112_500, 137_500)]);
+
+        // Missing rival_mult infers scale from top-3 observed rivals / top-3 master centers.
+        o.rival_mult = None;
+        let inferred = exam_rival_bands(&o, Some(&ranges));
+        let expected_scale: f64 =
+            (387_596.0 + 256_693.0 + 143_025.0) / (130_000.0 + 85_000.0 + 50_000.0);
+        assert_eq!(
+            inferred[0],
+            (
+                (120_000.0 * expected_scale).round() as i64,
+                (140_000.0 * expected_scale).round() as i64
+            )
+        );
+
+        // Missing master falls back to sorted observed point bands.
+        let fallback = exam_rival_bands(&o, None);
+        assert_eq!(
+            fallback,
+            vec![
+                (387_596, 387_596),
+                (256_693, 256_693),
+                (143_025, 143_025),
+                (121_901, 121_901),
+                (60_000, 60_000),
+            ]
+        );
+    }
+
+    #[test]
+    fn final_retry_opportunity_cost_separates_free_and_ticket_decisions() {
+        let mut o = observed();
+        // Scores that improve modestly (~+448 Eval with zero SE): free approves, ticket rejects.
+        let marginal_scores = [205_000; 8];
+        let free = price_retry(&o, &marginal_scores, &marginal_scores, &[]).unwrap();
+        assert_eq!(free.opportunity_cost, 0.0);
+        assert!(free.retry && free.lower_gain > 0.0 && free.lower_gain < 600.0);
+        assert!(!free.reason.contains("cost "));
+
+        o.opportunity_cost = 600.0;
+        let ticket_marginal = price_retry(&o, &marginal_scores, &marginal_scores, &[]).unwrap();
+        assert_eq!(ticket_marginal.opportunity_cost, 600.0);
+        assert!(!ticket_marginal.retry);
+        assert!((ticket_marginal.lower_gain - (free.lower_gain - 600.0)).abs() < 1e-6);
+        assert!(ticket_marginal.reason.contains("cost 600"));
+
+        // Strong rescue (1st place) still clears the ticket opportunity cost.
+        let strong_scores = [420_000; 8];
+        let ticket_strong = price_retry(&o, &strong_scores, &strong_scores, &[]).unwrap();
+        assert!(ticket_strong.retry && ticket_strong.lower_gain > 0.0);
     }
 }

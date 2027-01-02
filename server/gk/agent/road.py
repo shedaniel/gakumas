@@ -3157,6 +3157,19 @@ def battle_plan(battle_spec: dict | None) -> str | None:
     return str(plan) if plan else None
 
 
+def _filter_produce_items(items: Mapping[str, str], *, plan: str | None = None) -> tuple[dict[str, str], list[str]]:
+    """Drop Idol Road / Tower stage-only P-items (e.g. `初星オブジェ（銀）`) snapped from
+    an in-battle Produce pile scan while keeping every Produce-legal item intact."""
+    kept: dict[str, str] = {}
+    dropped: list[str] = []
+    for name, text in items.items():
+        if resolve.is_produce_legal_item(name, plan=plan):
+            kept[name] = text
+        else:
+            dropped.append(name)
+    return kept, dropped
+
+
 def split_map_items(items: dict[str, str]) -> dict[str, str]:
     """Move P items whose effect only fires on the produce map (強化時, 選択時, プロデュース中N回, …;
     `resolve.is_map_only`) out of `items` (in place) and return them: they have no battle rule, so in the
@@ -8668,7 +8681,14 @@ async def play_battle(
         items = dict(verified_spec_items)
         await r.step(f"P items: skipped Pアイテム tab using {len(items)} verified battle_spec items")
     else:
-        items = piles.get("items", {})
+        items = dict(piles.get("items", {}))
+        if battle_spec is not None:
+            items, dropped = _filter_produce_items(items, plan=plan)
+            if dropped:
+                await r.step(
+                    "P items: dropped non-produce stage items from pile scan: " + ", ".join(dropped),
+                    "warn",
+                )
     for name, note in complete_items(items, r.service.cfg.data / "master" / "items.json"):
         await r.step(f"P item {name}: cut off on screen, completed from master data: {note}", "warn")
     for name, note in merge_spec_items(

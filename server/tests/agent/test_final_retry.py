@@ -2837,3 +2837,103 @@ def test_wave77g_resume_campaign_after_confirmed_final_retry_enters_attempt2(tmp
     resumed_saved = json.loads(new_files[-1].read_text())
     assert resumed_saved["campaign_parent"] == origin_id
     assert resumed_saved["final_retries_used"] == 1
+
+
+def test_ticket_opportunity_cost_applies_only_to_non_free_retries(monkeypatch, tmp_path):
+    """POLICY[RETRY-01]: expiring daily free retries (`本日あと1回無料`) carry zero
+    opportunity cost, while single-ticket / remaining-allowance retries (`amount == 1`)
+    pass `TICKET_OPPORTUNITY_COST` without mutating `ctx['observation']`."""
+    assert retry.TICKET_OPPORTUNITY_COST > 0.0
+    assert retry.payment_opportunity_cost({"currency": "free", "amount": 0, "display": retry.FREE}) == 0.0
+    assert retry.payment_opportunity_cost({"currency": "item-produce_continue-1", "amount": 1}) == retry.TICKET_OPPORTUNITY_COST
+    assert retry.payment_opportunity_cost({"currency": "retry_allowance", "amount": 1, "display": "あと3回"}) == retry.TICKET_OPPORTUNITY_COST
+
+    seen_obs = []
+
+    def marginal_forecast(context, observed):
+        seen_obs.append(dict(observed))
+        cost = float(observed.get("opportunity_cost", 0.0))
+        lower_gain = 400.0 - cost
+        return dict(
+            retry=lower_gain > 0.0,
+            reason=f"marginal gain (cost {cost:.0f})",
+            semantics="last",
+            delta=700.0,
+            lower_gain=lower_gain,
+            opportunity_cost=cost,
+            midterm_included=True,
+            current_evaluation=17000,
+            score_is_bound=False,
+            scenarios=[
+                dict(ss_plus_probability=0.5, worse_probability=0.2),
+                dict(ss_plus_probability=0.5, worse_probability=0.2),
+            ],
+        )
+
+    monkeypatch.setattr(retry, "_evaluate", marginal_forecast)
+
+    # 1. Free daily retry approves marginal +400 Eval LCB and passes zero opportunity cost.
+    st_free = setup()
+    rep_free, fresh_free = plan(st_free, tmp_path, ranking(retry.FREE), ranking(retry.FREE))
+    assert seen_obs[-1].get("opportunity_cost") is None
+    assert "opportunity_cost" not in rep_free["retry_review"]["observed"]
+    assert rep_free["recommendation"]["action"] == "retry_final"
+    assert authorize(st_free, tmp_path, rep_free, fresh_free)["payment"]["amount"] == 0
+
+    # 2. Ticket retry (`再挑戦チケット×1`) rejects the same +400 Eval LCB (`400 - cost <= 0`) and keeps final.
+    st_ticket = setup()
+    st_ticket.campaign_origin = "ticket-marginal"
+    st_ticket.retry_context["origin"] = "ticket-marginal"
+    rep_ticket, _ = plan(st_ticket, tmp_path, ranking(TICKET), ranking(TICKET))
+    assert seen_obs[-1]["opportunity_cost"] == retry.TICKET_OPPORTUNITY_COST
+    assert "opportunity_cost" not in rep_ticket["retry_review"]["observed"]
+    assert rep_ticket["recommendation"]["action"] == "keep_final"
+    assert rep_ticket["planned_tap"]["label"] == "次へ"
+
+    # 3. Remaining-allowance badge (`あと3回`) also carries TICKET_OPPORTUNITY_COST.
+    st_allow = setup()
+    st_allow.campaign_origin = "allowance-marginal"
+    st_allow.retry_context["origin"] = "allowance-marginal"
+    rep_allow, _ = plan(st_allow, tmp_path, ranking("あと3回"), ranking("あと3回"))
+    assert seen_obs[-1]["opportunity_cost"] == retry.TICKET_OPPORTUNITY_COST
+    assert rep_allow["recommendation"]["action"] == "keep_final"
+
+    # 4. Strong EV rescue (+1500 LCB) still clears TICKET_OPPORTUNITY_COST and authorizes ticket retry.
+    def strong_forecast(context, observed):
+        cost = float(observed.get("opportunity_cost", 0.0))
+        lower_gain = 1500.0 - cost
+        return dict(
+            retry=lower_gain > 0.0,
+            reason=f"strong rescue (cost {cost:.0f})",
+            semantics="last",
+            delta=2200.0,
+            lower_gain=lower_gain,
+            opportunity_cost=cost,
+            midterm_included=True,
+            current_evaluation=15500,
+            score_is_bound=False,
+            scenarios=[dict(ss_plus_probability=0.8, worse_probability=0.05)],
+        )
+
+    monkeypatch.setattr(retry, "_evaluate", strong_forecast)
+    st_strong = setup()
+    st_strong.campaign_origin = "ticket-strong"
+    st_strong.retry_context["origin"] = "ticket-strong"
+    rep_strong, fresh_strong = plan(st_strong, tmp_path, ranking(TICKET), ranking(TICKET))
+    assert rep_strong["recommendation"]["action"] == "retry_final"
+    assert authorize(st_strong, tmp_path, rep_strong, fresh_strong)["payment"]["amount"] == 1
+
+
+def test_filter_produce_items_drops_stage_only_items():
+    """Defense-in-depth in road.py: non-Produce Idol Road/Tower stage items snapped on
+    an in-battle P-item scan (such as Run #29's `初星オブジェ（銀）`) are stripped from
+    Produce battles and final-retry stage configs while Produce-legal items remain."""
+    kept, dropped = produce.road._filter_produce_items(
+        {
+            "初星オブジェ（銀）": "8ターン目開始時、集中2倍（試験・ステージ内1回）",
+            "はつぼしブレスレット": "試験・ステージ開始時、集中+5",
+        },
+        plan="センス",
+    )
+    assert dropped == ["初星オブジェ（銀）"]
+    assert list(kept.keys()) == ["はつぼしブレスレット"]

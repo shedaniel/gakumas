@@ -587,7 +587,11 @@ fn next_card_filter_matches(c: &Card, filter: &str) -> bool {
 
 #[inline]
 fn repeat_matches(c: &Card, r: &RepeatEntry) -> bool {
-    (!r.active_only || c.card_type == CardType::Active) && next_card_filter_matches(c, &r.filter)
+    // Legend-rarity skill cards (e.g. 最高傑作, 天下無双, 最強パフォーマー) are exempt
+    // from スキルカード追加発動 (RepeatNext) and never consume an active repeat entry.
+    !c.rarity.eq_ignore_ascii_case("legend")
+        && (!r.active_only || c.card_type == CardType::Active)
+        && next_card_filter_matches(c, &r.filter)
 }
 
 #[inline]

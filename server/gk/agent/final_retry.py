@@ -20,6 +20,10 @@ from gk.exam import _rust, produce_master, resolve, sim
 
 FREE = "本日あと1回無料"
 _FREE_PAYMENT = {"currency": "free", "amount": 0, "display": FREE}
+# POLICY[RETRY-01] Non-zero opportunity cost (in Eval points) for consuming a scarce
+# non-free retry ticket (`再挑戦チケット` / `あと[1-9]回`) vs an expiring daily free retry
+# (`本日あと1回無料`, cost 0.0).
+TICKET_OPPORTUNITY_COST = 600.0
 FAILED_EXIT_FREE_RETRY_REASON_PREFIX = "verified free final retry on 再挑戦確認"
 BLOCK = ("ガシャ", "ガチャ", "購入", "不足", "チャージ", "補充", "ショップ", "交換", "ジュエル",
          "マニー", "コイン", "有償", "無償", "課金", "AP", "回復する", "同じ編成", "中間試験", "レッスン終了",
@@ -683,6 +687,29 @@ def capture(state, stage, result, started):
                            **({"trace_score": trace_score} if trace_score is not None else {})}
 
 
+def payment_opportunity_cost(payment: dict | None) -> float:
+    """Return the opportunity cost (in Eval points) for `payment`: 0.0 for the
+    expiring daily free retry (`本日あと1回無料`), `TICKET_OPPORTUNITY_COST` for a
+    verified single-ticket or remaining-allowance retry."""
+    if not isinstance(payment, dict):
+        return 0.0
+    if payment.get("currency") == "free" and payment.get("amount") == 0:
+        return 0.0
+    if payment.get("amount") == 1:
+        return TICKET_OPPORTUNITY_COST
+    return 0.0
+
+
+def _with_opportunity_cost(observation: dict, payment: dict | None) -> dict:
+    obs = dict(observation)
+    cost = payment_opportunity_cost(payment)
+    if cost > 0.0:
+        obs["opportunity_cost"] = cost
+    else:
+        obs.pop("opportunity_cost", None)
+    return obs
+
+
 # POLICY[RETRY-01] Price replacement using a fixed 24-deal sample.
 def _evaluate(context, observation):
     bounded = _bound_failed_observation(observation, trace_score=context.get("trace_score"))
@@ -737,8 +764,9 @@ async def plan_failed_exit_free_retry(root, state, guard, view, report) -> bool:
     if not ctx or ctx.get("restriction") or not obs or (obs.get("rank") or 0) < 4:
         return False
     bounded_obs = _bound_failed_observation(obs, trace_score=ctx.get("trace_score"))
+    eval_obs = _with_opportunity_cost(bounded_obs, payment)
     try:
-        decision = await asyncio.to_thread(_evaluate, ctx, bounded_obs)
+        decision = await asyncio.to_thread(_evaluate, ctx, eval_obs)
     except (ValueError, RuntimeError, AttributeError, TypeError, OSError):
         return False
     summary = summarize(decision, bounded_obs["rank"], payment=payment)
@@ -834,8 +862,9 @@ async def review(r, root, state, guard, view, report):
             if not observation:
                 return hold("unverified final ranking")
             observation = _bound_failed_observation(observation, trace_score=ctx.get("trace_score"))
+            eval_obs = _with_opportunity_cost(observation, payment)
             try:
-                decision = await asyncio.to_thread(_evaluate, ctx, observation)
+                decision = await asyncio.to_thread(_evaluate, ctx, eval_obs)
             except (ValueError, RuntimeError, AttributeError, TypeError, OSError) as exc:
                 return hold(f"final retry forecast unavailable ({exc})")
             ctx.update(observation=observation, decision=decision, payment=payment,
@@ -856,8 +885,9 @@ async def review(r, root, state, guard, view, report):
         observation = _ranking(view, ctx)
         if not observation:
             return hold("unverified final ranking")
+        eval_obs = _with_opportunity_cost(observation, payment)
         try:
-            decision = await asyncio.to_thread(_evaluate, ctx, observation)
+            decision = await asyncio.to_thread(_evaluate, ctx, eval_obs)
         except (ValueError, RuntimeError, AttributeError, TypeError, OSError) as exc:
             return hold(f"final retry forecast unavailable ({exc})")
         ctx.update(observation=observation, decision=decision, payment=payment, summary=summarize(decision, observation["rank"], payment=payment))

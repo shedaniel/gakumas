@@ -2065,6 +2065,69 @@ fn repeat_next_filtered_matches_named_and_mental_without_blocking() {
 }
 
 #[test]
+fn repeat_next_skips_legend_rarity_cards_without_consuming() {
+    // Live traces (e.g. 国民的アイドル+ -> 最高傑作 / 天下無双 / 完全無欠) confirm that
+    // Legend-rarity cards never trigger スキルカード追加発動 and leave the repeat charge intact
+    // for the next eligible non-Legend card.
+    let legend_active = mk_card_full(
+        "LegendActive",
+        "センス",
+        CardType::Active,
+        "legend",
+        0,
+        vec![score_eff(10), gain_eff(Resource::Focus, 2.0)],
+    );
+    let ssr_active = mk_card_full(
+        "SsrActive+",
+        "センス",
+        CardType::Active,
+        "SSR",
+        0,
+        vec![score_eff(10)],
+    );
+    let (mut s, mut rng) = make_state(vec![legend_active, ssr_active], &[1.0; 4], 30, 5, None);
+    s.plays_left = 2;
+
+    // Untimed repeat (e.g. 国民的アイドル+) and timed active-only repeat (e.g. 特製ハツボシエキス).
+    apply_effects(
+        &mut s,
+        &[
+            Effect::RepeatNext {
+                n: 1,
+                active_only: false,
+                uses: 1,
+                turns: None,
+                filter: String::new(),
+            },
+            Effect::RepeatNext {
+                n: 1,
+                active_only: true,
+                uses: 1,
+                turns: Some(2),
+                filter: String::new(),
+            },
+        ],
+        &mut rng,
+        None,
+        0,
+    );
+    assert_eq!(s.repeat.len(), 2);
+
+    let leg_inst = s.hand.iter().copied().find(|&i| s.card(i).name == "LegendActive").unwrap();
+    step(&mut s, Action::Play(leg_inst), &mut rng);
+    assert_eq!(s.score, 10, "Legend card must fire only once under RepeatNext");
+    assert_eq!(s.focus, 2, "Legend card effects must not double under RepeatNext");
+    assert_eq!(s.repeat.len(), 2, "Legend card must not consume RepeatNext entries");
+
+    // Next eligible non-Legend active card consumes the queued untimed repeat and fires twice.
+    let ssr_inst = s.hand.iter().copied().find(|&i| s.card(i).name == "SsrActive+").unwrap();
+    step(&mut s, Action::Play(ssr_inst), &mut rng);
+    // Focus is 2, so each hit scores 10 + 2 = 12; repeated once -> +24 (total 34).
+    assert_eq!(s.score, 34, "subsequent SSR card must consume RepeatNext and fire twice");
+    assert_eq!(s.repeat.len(), 1);
+}
+
+#[test]
 fn impression_scoring_ignores_good_perfect_focus_and_enthusiasm() {
     // Bug L1: %好印象 cards and end-of-turn 好印象 ticks do NOT receive 好調 / 絶好調 / 集中 / 熱意,
     // while still receiving パラメータ上昇量増加 (score_boost) and 好印象強化 (boost_impression, EoT only).
